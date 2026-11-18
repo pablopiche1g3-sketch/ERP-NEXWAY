@@ -77,6 +77,62 @@
     --tint-glow-2: 234 179 8;
     --tint-text: 252 211 77;
   }
+
+  /* Estilo Empresarial Claro (Ejecutivo / Stripe / Fiori Moderno) */
+  :root[data-ui-style='empresarial'] {
+    --background: 220 20% 97%;
+    --foreground: 222 33% 12%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 33% 12%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 33% 12%;
+    --primary: 215 55% 24%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 220 16% 94%;
+    --secondary-foreground: 222 30% 18%;
+    --muted: 220 16% 94%;
+    --muted-foreground: 220 12% 44%;
+    --accent: 220 18% 92%;
+    --accent-foreground: 222 33% 12%;
+    --destructive: 0 70% 48%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 220 15% 88%;
+    --input: 220 15% 85%;
+    --ring: 215 55% 28%;
+    --radius: 0.5rem;
+
+    --tint-glow-1: 27 54 93;
+    --tint-glow-2: 71 85 105;
+    --tint-text: 27 54 93;
+  }
+
+  /* Estilo Empresarial Noche (Grafito Ejecutivo) */
+  .dark[data-ui-style='empresarial'] {
+    --background: 222 18% 9%;
+    --foreground: 214 25% 94%;
+    --card: 222 17% 12%;
+    --card-foreground: 214 25% 94%;
+    --popover: 222 17% 12%;
+    --popover-foreground: 214 25% 94%;
+    --primary: 213 55% 58%;
+    --primary-foreground: 222 30% 10%;
+    --secondary: 222 15% 17%;
+    --secondary-foreground: 214 25% 92%;
+    --muted: 222 15% 16%;
+    --muted-foreground: 215 14% 66%;
+    --accent: 222 16% 19%;
+    --accent-foreground: 214 25% 94%;
+    --destructive: 0 58% 42%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 220 14% 21%;
+    --input: 220 14% 22%;
+    --ring: 213 55% 55%;
+    --radius: 0.5rem;
+
+    --tint-glow-1: 89 143 209;
+    --tint-glow-2: 100 116 139;
+    --tint-text: 147 182 227;
+  }
 }
 
 @layer base {
@@ -101,4 +157,29 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+/* Refinamientos arquitectónicos para el estilo Empresarial */
+[data-ui-style='empresarial'] table,
+[data-ui-style='empresarial'] td,
+[data-ui-style='empresarial'] th {
+  font-variant-numeric: tabular-nums;
+}
+
+[data-ui-style='empresarial'] .rounded-3xl {
+  border-radius: 1rem;
+}
+
+[data-ui-style='empresarial'] .rounded-2xl {
+  border-radius: 0.75rem;
+}
+
+[data-ui-style='empresarial'] .shadow-lg,
+[data-ui-style='empresarial'] .shadow-xl {
+  box-shadow: 0 4px 14px -2px rgb(15 23 42 / 0.08), 0 2px 6px -2px rgb(15 23 42 / 0.04);
+}
+
+.dark[data-ui-style='empresarial'] .shadow-lg,
+.dark[data-ui-style='empresarial'] .shadow-xl {
+  box-shadow: 0 6px 18px -4px rgb(0 0 0 / 0.45);
 }

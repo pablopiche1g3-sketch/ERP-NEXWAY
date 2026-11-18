@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useUser, getTenantName, ROLE_PERMISSIONS } from '@/supabase/use-user';
 import { Button } from '@/components/ui/button';
+import { useUiStyle } from '@/components/theme-provider';
 import { supabase } from '@/supabase/client';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
@@ -37,6 +38,8 @@ interface SidebarProps {
 export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   const pathname = usePathname();
   const { user, role, isAdmin, permissions } = useUser();
+  const { uiStyle } = useUiStyle();
+  const isEnterprise = uiStyle === 'empresarial';
   const activeTenant = getTenantName();
 
   const [branches, setBranches] = useState<any[]>([]);
@@ -142,15 +145,21 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
         <>
           <div className="p-6 flex items-center justify-between border-b border-border">
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-white text-lg tracking-wider shadow-md shadow-indigo-500/10 font-headline relative group-hover:scale-105 transition-transform duration-200">
-                <div className="w-4 h-4 rounded-full border-2 border-white/95 flex items-center justify-center">
-                  <div className="w-1.5 h-1.5 rounded-full bg-white/95 animate-pulse"></div>
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-black text-lg tracking-wider font-headline relative transition-transform duration-200 ${
+                isEnterprise
+                  ? 'bg-primary text-primary-foreground shadow-none'
+                  : 'bg-gradient-to-tr from-blue-600 to-indigo-500 text-white shadow-md shadow-indigo-500/10 group-hover:scale-105'
+              }`}>
+                <div className="w-4 h-4 rounded-full border-2 border-current/90 flex items-center justify-center">
+                  <div className={`w-1.5 h-1.5 rounded-full bg-current/90 ${isEnterprise ? '' : 'animate-pulse'}`}></div>
                 </div>
               </div>
               <div className="flex flex-col">
                 <span className="text-sm font-black text-foreground tracking-wide font-headline">NexWay ERP</span>
                 {activeTenant && (
-                  <span className="text-[9px] font-black uppercase text-indigo-600 dark:text-indigo-400 tracking-widest mt-0.5">
+                  <span className={`text-[9px] font-black uppercase tracking-widest mt-0.5 ${
+                    isEnterprise ? 'text-primary' : 'text-indigo-600 dark:text-indigo-400'
+                  }`}>
                     {activeTenant}
                   </span>
                 )}
@@ -167,13 +176,15 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
             </Button>
           </div>
           <div className="px-6 py-3 border-b border-border space-y-1.5 animate-in fade-in duration-200 shrink-0">
-            <div className="text-[9px] font-black uppercase text-indigo-600 dark:text-indigo-400 tracking-widest px-0.5">
+            <div className={`text-[9px] font-black uppercase tracking-widest px-0.5 ${
+              isEnterprise ? 'text-primary' : 'text-indigo-600 dark:text-indigo-400'
+            }`}>
               Sucursal Activa
             </div>
             <Select value={activeBranch} onValueChange={handleBranchChange}>
               <SelectTrigger className="h-9 w-full bg-accent/40 border border-border hover:bg-accent rounded-xl text-xs font-bold text-foreground flex items-center justify-between transition-colors focus:ring-0 focus:ring-offset-0">
                 <div className="flex items-center gap-2 truncate">
-                  <Building size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <Building size={14} className={`${isEnterprise ? 'text-primary' : 'text-indigo-600 dark:text-indigo-400'} shrink-0`} />
                   <SelectValue placeholder="Seleccionar sucursal..." />
                 </div>
               </SelectTrigger>
@@ -188,9 +199,13 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
       ) : (
         <>
           <div className="p-4 flex flex-col items-center border-b border-border gap-3 shrink-0">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-white text-lg tracking-wider shadow-md shadow-indigo-500/10 font-headline">
-              <div className="w-4 h-4 rounded-full border-2 border-white/95 flex items-center justify-center">
-                <div className="w-1.5 h-1.5 rounded-full bg-white/95"></div>
+            <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-black text-lg tracking-wider font-headline ${
+              isEnterprise
+                ? 'bg-primary text-primary-foreground shadow-none'
+                : 'bg-gradient-to-tr from-blue-600 to-indigo-500 text-white shadow-md shadow-indigo-500/10'
+            }`}>
+              <div className="w-4 h-4 rounded-full border-2 border-current/90 flex items-center justify-center">
+                <div className="w-1.5 h-1.5 rounded-full bg-current/90"></div>
               </div>
             </div>
             <Button
@@ -203,7 +218,9 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
               <ChevronRight size={15} />
             </Button>
           </div>
-          <div className="py-2.5 border-b border-border flex justify-center text-indigo-600 dark:text-indigo-400 animate-in fade-in duration-200 shrink-0" title={branches.find(b => b.id === activeBranch)?.name || 'Sucursal'}>
+          <div className={`py-2.5 border-b border-border flex justify-center animate-in fade-in duration-200 shrink-0 ${
+            isEnterprise ? 'text-primary' : 'text-indigo-600 dark:text-indigo-400'
+          }`} title={branches.find(b => b.id === activeBranch)?.name || 'Sucursal'}>
             <Building size={18} />
           </div>
         </>
@@ -225,14 +242,18 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
               isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-2.5'
             } ${
               pathname === '/' 
-                ? 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-white font-bold shadow-sm' 
+                ? isEnterprise
+                  ? 'bg-primary/10 border border-primary/20 text-primary dark:text-foreground font-bold shadow-none'
+                  : 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-white font-bold shadow-sm' 
                 : 'hover:bg-accent text-muted-foreground hover:text-foreground'
             }`}
           >
             <div className="flex items-center gap-3">
               <span className={`transition-all duration-200 ${
                 pathname === '/' 
-                  ? 'text-indigo-600 dark:text-indigo-400 scale-105' 
+                  ? isEnterprise
+                    ? 'text-primary'
+                    : 'text-indigo-600 dark:text-indigo-400 scale-105' 
                   : 'text-muted-foreground group-hover:text-foreground'
               }`}>
                 <Building size={18} />
@@ -240,7 +261,9 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
               {!isCollapsed && (
                 <span className={`transition-all duration-200 ${
                   pathname === '/' 
-                    ? 'text-indigo-900 dark:text-white font-black' 
+                    ? isEnterprise
+                      ? 'text-foreground font-bold'
+                      : 'text-indigo-900 dark:text-white font-black' 
                     : 'text-muted-foreground group-hover:text-foreground'
                 }`}>
                   Inicio
@@ -264,14 +287,18 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
                 isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-2.5'
               } ${
                 isActive 
-                  ? 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-white font-bold shadow-sm' 
+                  ? isEnterprise
+                    ? 'bg-primary/10 border border-primary/20 text-primary dark:text-foreground font-bold shadow-none'
+                    : 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-white font-bold shadow-sm' 
                   : 'hover:bg-accent text-muted-foreground hover:text-foreground'
               }`}
             >
               <div className="flex items-center gap-3 min-w-0">
                 <span className={`transition-all duration-200 ${
                   isActive 
-                    ? 'text-indigo-600 dark:text-indigo-400 scale-105' 
+                    ? isEnterprise
+                      ? 'text-primary'
+                      : 'text-indigo-600 dark:text-indigo-400 scale-105' 
                     : 'text-muted-foreground group-hover:text-foreground'
                 }`}>
                   {item.icon}
@@ -279,7 +306,9 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
                 {!isCollapsed && (
                   <span className={`truncate transition-all duration-200 ${
                     isActive 
-                      ? 'text-indigo-900 dark:text-white font-black' 
+                      ? isEnterprise
+                        ? 'text-foreground font-bold'
+                        : 'text-indigo-900 dark:text-white font-black' 
                       : 'text-muted-foreground group-hover:text-foreground'
                   }`}>
                     {item.title}
@@ -298,7 +327,11 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
       {/* Profile Card / Sign Out */}
       {isCollapsed ? (
         <div className="p-3 flex flex-col items-center gap-3 bg-muted/40 border-t border-border">
-          <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-black uppercase text-xs border border-indigo-500/20" title={user?.email || 'Usuario'}>
+          <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-black uppercase text-xs border ${
+            isEnterprise
+              ? 'bg-primary/10 text-primary border-primary/20'
+              : 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-500/20'
+          }`} title={user?.email || 'Usuario'}>
             {user?.email?.slice(0, 2) || 'US'}
           </div>
           <Button 
@@ -314,7 +347,11 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
       ) : (
         <div className="p-4 bg-muted/40 border-t border-border flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-black uppercase text-xs border border-indigo-500/20">
+            <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-black uppercase text-xs border ${
+              isEnterprise
+                ? 'bg-primary/10 text-primary border-primary/20'
+                : 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-500/20'
+            }`}>
               {user?.email?.slice(0, 2) || 'US'}
             </div>
             <div className="flex flex-col min-w-0">

@@ -46,6 +46,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { ModeToggle } from '@/components/mode-toggle';
+import { useUiStyle } from '@/components/theme-provider';
 import { useToast } from '@/hooks/use-toast';
 import { useRouter } from 'next/navigation';
 import { AsistenteGuiaERP } from '@/components/AsistenteGuiaERP';
@@ -66,6 +67,8 @@ export default function Home() {
   const router = useRouter();
   const { toast } = useToast();
   const { user, role } = useUser();
+  const { uiStyle } = useUiStyle();
+  const isEnterprise = uiStyle === 'empresarial';
   const { tasks: bmsTasks } = useBms();
   const bmsPendingCount = useMemo(
     () => (bmsTasks || []).filter(t => t.status === 'pending').length,
@@ -309,7 +312,7 @@ description: 'Movimiento entre bodegas',
               title="Abrir paleta de comandos rápidos (Ctrl + K)"
               className="h-9 px-3 bg-card/80 border-border text-foreground hover:bg-accent font-bold text-xs rounded-xl shadow-sm flex items-center gap-1.5"
             >
-              <Command size={14} className="text-indigo-500" />
+              <Command size={14} className={isEnterprise ? "text-primary" : "text-indigo-500"} />
               <span className="hidden md:inline">Comandos</span>
               <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-[10px] rounded bg-muted border border-border font-mono text-muted-foreground">
                 Ctrl+K
@@ -338,7 +341,11 @@ description: 'Movimiento entre bodegas',
               size="sm"
               onClick={() => window.dispatchEvent(new CustomEvent('nexway:open-nexbot'))}
               title="Abrir asistente NexBot"
-              className="h-9 px-3.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-sm flex items-center gap-1.5"
+              className={`h-9 px-3.5 font-bold text-xs rounded-xl shadow-sm flex items-center gap-1.5 ${
+                isEnterprise
+                  ? 'bg-primary hover:bg-primary/90 text-primary-foreground'
+                  : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+              }`}
             >
               <Bot size={15} />
               <span>NexBot</span>
@@ -371,14 +378,18 @@ description: 'Movimiento entre bodegas',
           <div className="flex items-center gap-3 w-full">
             {/* Buscador de Stock con Autocompletado */}
             <div className="relative flex-1">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-indigo-500 dark:text-indigo-400 w-4 h-4" />
+              <Search className={`absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 ${
+                isEnterprise ? 'text-primary' : 'text-indigo-500 dark:text-indigo-400'
+              }`} />
               <Input 
                 type="text" 
                 placeholder="🔍 Búsqueda rápida de existencia (Nombre, SKU, Código de Barras)..." 
                 value={stockQuery}
                 onChange={(e) => setStockQuery(e.target.value)}
                 onFocus={() => setIsSearchFocused(true)}
-                className="h-12 pl-10 pr-10 bg-card text-xs font-bold rounded-2xl focus-visible:ring-indigo-500 transition-all w-full border-border shadow-md"
+                className={`h-12 pl-10 pr-10 bg-card text-xs font-bold rounded-2xl transition-all w-full border-border shadow-md ${
+                  isEnterprise ? 'focus-visible:ring-primary' : 'focus-visible:ring-indigo-500'
+                }`}
               />
               {stockQuery && (
                 <button 
@@ -393,7 +404,11 @@ description: 'Movimiento entre bodegas',
             {/* Botón Lupa / Catálogo Completo */}
             <Button 
               onClick={() => setIsStockSearchOpen(true)}
-              className="h-12 px-5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black rounded-2xl shadow-lg shadow-indigo-600/20 transition-all flex items-center gap-2 shrink-0"
+              className={`h-12 px-5 text-xs font-black rounded-2xl transition-all flex items-center gap-2 shrink-0 ${
+                isEnterprise
+                  ? 'bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm'
+                  : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg shadow-indigo-600/20'
+              }`}
             >
               <Boxes size={16} />
               <span className="hidden sm:inline">Consultar Existencias</span>
@@ -504,10 +519,18 @@ description: 'Movimiento entre bodegas',
                 <div 
                   key={m.id}
                   onClick={() => handleModuleClick(m.id, m.path, m.title)}
-                  className={`bg-card border border-border shadow-sm p-5 rounded-xl flex items-center justify-between gap-4 cursor-pointer group transition-all duration-200 relative overflow-hidden ${m.glowClass}`}
+                  className={`bg-card border border-border shadow-sm p-5 rounded-xl flex items-center justify-between gap-4 cursor-pointer group transition-all duration-200 relative overflow-hidden ${
+                    isEnterprise
+                      ? 'hover:border-primary/40 hover:bg-accent/40'
+                      : m.glowClass
+                  }`}
                 >
                   <div className="flex items-center gap-4 min-w-0">
-                    <div className={`w-12 h-12 shrink-0 ${m.iconBg} rounded-xl flex items-center justify-center transition-transform duration-200 group-hover:scale-105`}>
+                    <div className={`w-12 h-12 shrink-0 rounded-xl flex items-center justify-center transition-transform duration-200 group-hover:scale-105 ${
+                      isEnterprise
+                        ? 'bg-secondary text-primary border border-border/80'
+                        : m.iconBg
+                    }`}>
                       {m.icon}
                     </div>
                     <div className="min-w-0">
