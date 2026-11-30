@@ -6868,7 +6868,7 @@ export default function BillingPage() {
       {/* MODAL DE VENTA COMPLETADA E IMPRESIÓN DE DTE */}
       <Dialog open={completedSaleData !== null} onOpenChange={(open) => !open && setCompletedSaleData(null)}>
         {completedSaleData && (
-          <DialogContent className="rounded-2xl max-w-md p-6 bg-card border shadow-2xl">
+          <DialogContent className="rounded-2xl max-w-lg p-6 bg-card border shadow-2xl">
             <DialogHeader className="text-center">
               <div className="w-14 h-14 rounded-full bg-emerald-500/20 text-emerald-500 flex items-center justify-center mx-auto mb-2">
                 <CheckCircle2 size={36} />
@@ -6957,7 +6957,7 @@ export default function BillingPage() {
               )}
             </div>
 
-            <DialogFooter className="flex flex-col gap-2">
+            <DialogFooter className="flex flex-col sm:flex-col sm:space-x-0 gap-2.5 w-full pt-2">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full">
                 <Button
                   onClick={async () => {
