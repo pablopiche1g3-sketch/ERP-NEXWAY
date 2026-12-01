@@ -371,3 +371,100 @@ export async function savePackagingPresets(presets: PackagingBomPreset[]): Promi
 
   return presets;
 }
+
+export interface CustomFractionPreset {
+  fractionText: string;
+  factor: number;
+  label?: string;
+  createdAt?: string;
+}
+
+const CUSTOM_FRACTIONS_LOCAL_KEY = 'nexway_custom_fractions_catalog';
+const CUSTOM_FRACTIONS_CONFIG_KEY = 'custom_fractions_catalog';
+
+export async function loadCustomFractions(): Promise<CustomFractionPreset[]> {
+  let localList: CustomFractionPreset[] = [];
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(CUSTOM_FRACTIONS_LOCAL_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) localList = parsed;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  try {
+    const { data } = await supabase
+      .from('system_config')
+      .select('value')
+      .eq('key', CUSTOM_FRACTIONS_CONFIG_KEY)
+      .maybeSingle();
+
+    if (Array.isArray(data?.value)) {
+      const remoteList = data.value as CustomFractionPreset[];
+      const mergedMap = new Map<string, CustomFractionPreset>();
+      for (const item of [...localList, ...remoteList]) {
+        if (item?.fractionText && Number(item.factor) > 0) {
+          mergedMap.set(item.fractionText.trim(), {
+            fractionText: item.fractionText.trim(),
+            factor: Number(item.factor),
+            label: item.label,
+            createdAt: item.createdAt,
+          });
+        }
+      }
+      const merged = Array.from(mergedMap.values());
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(CUSTOM_FRACTIONS_LOCAL_KEY, JSON.stringify(merged));
+      }
+      return merged;
+    }
+  } catch (e) {
+    console.warn('Error cargando catálogo de fracciones personalizadas:', e);
+  }
+
+  return localList;
+}
+
+export async function saveCustomFractions(
+  list: CustomFractionPreset[]
+): Promise<CustomFractionPreset[]> {
+  const dedupedMap = new Map<string, CustomFractionPreset>();
+  for (const item of list) {
+    const key = (item?.fractionText || '').trim();
+    if (key && Number(item.factor) > 0 && isFinite(Number(item.factor))) {
+      dedupedMap.set(key, {
+        fractionText: key,
+        factor: Number(item.factor),
+        label: item.label || key,
+        createdAt: item.createdAt || new Date().toISOString(),
+      });
+    }
+  }
+  const cleanList = Array.from(dedupedMap.values());
+
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(CUSTOM_FRACTIONS_LOCAL_KEY, JSON.stringify(cleanList));
+    } catch {
+      // ignore
+    }
+  }
+
+  try {
+    await supabase.from('system_config').upsert(
+      {
+        key: CUSTOM_FRACTIONS_CONFIG_KEY,
+        value: cleanList,
+      },
+      { onConflict: 'key' }
+    );
+  } catch (e) {
+    console.warn('Error guardando catálogo de fracciones personalizadas en Supabase:', e);
+  }
+
+  return cleanList;
+}

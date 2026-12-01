@@ -9,6 +9,7 @@ import {
   Layers,
   Loader2,
   PackagePlus,
+  Plus,
   RefreshCw,
   Search,
   Sparkles,
@@ -23,7 +24,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
-import type { PackagingBomPreset } from '@/lib/product-fraction-rules';
+import {
+  parseFractionExpression,
+  type CustomFractionPreset,
+  type PackagingBomPreset,
+} from '@/lib/product-fraction-rules';
 
 export interface BatchIngredient {
   id: string;
@@ -45,6 +50,8 @@ interface VisualProductionMixerProps {
   inventory: any[];
   stockMap: Record<string, number>; // sku -> stock in selected warehouse
   packagingPresets: PackagingBomPreset[];
+  customFractions?: CustomFractionPreset[];
+  onAddCustomFraction?: (fractionText: string, factor: number) => void;
   operatorName: string;
   onCompleted: (summary: {
     actionType: 'NEW_SKU' | 'REFILL' | 'INTERNAL';
@@ -100,15 +107,80 @@ export default function VisualProductionMixer({
   inventory,
   stockMap,
   packagingPresets,
+  customFractions = [],
+  onAddCustomFraction,
   operatorName,
   onCompleted,
 }: VisualProductionMixerProps) {
   const { toast } = useToast();
 
-  // Paso 1: búsqueda de insumos
+  // Paso 1: búsqueda de insumos y medida personalizada
   const [searchQuery, setSearchQuery] = useState('');
+  const [customMeasureInput, setCustomMeasureInput] = useState('');
   const [ingredients, setIngredients] = useState<BatchIngredient[]>([]);
   const [activeIngredientId, setActiveIngredientId] = useState<string | null>(null);
+
+  const mergedTargetMeasures = useMemo(() => {
+    const list: { label: string; value: string; isCustom?: boolean }[] = [...TARGET_MEASURE_PRESETS];
+    for (const cf of customFractions) {
+      const clean = (cf.fractionText || '').trim();
+      const val = Number(cf.factor);
+      if (!clean || !(val > 0)) continue;
+      const alreadyExists = list.some(
+        (m) => m.label.toLowerCase() === clean.toLowerCase() || Math.abs(Number(m.value) - val) < 0.00005
+      );
+      if (!alreadyExists) {
+        list.push({
+          label: clean,
+          value: String(Number(val.toFixed(6))),
+          isCustom: true,
+        });
+      }
+    }
+    return list;
+  }, [customFractions]);
+
+  const mergedFractionOptions = useMemo(() => {
+    const list: { label: string; value: number; desc: string; isCustom?: boolean }[] = [...FRACTION_OPTIONS];
+    for (const cf of customFractions) {
+      const clean = (cf.fractionText || '').trim();
+      const val = Number(cf.factor);
+      if (!clean || !(val > 0)) continue;
+      const alreadyExists = list.some(
+        (f) => f.label.toLowerCase() === clean.toLowerCase() || Math.abs(f.value - val) < 0.00005
+      );
+      if (!alreadyExists) {
+        list.push({
+          label: clean,
+          value: val,
+          desc: `${Number(val.toFixed(4))} (${Number((val * 100).toFixed(2))}%)`,
+          isCustom: true,
+        });
+      }
+    }
+    return list;
+  }, [customFractions]);
+
+  const handleAddInlineCustomMeasure = () => {
+    const clean = customMeasureInput.trim();
+    if (!clean) return;
+    const parsed = parseFractionExpression(clean, 'GALON');
+    if (!parsed.isValid) {
+      toast({
+        variant: 'destructive',
+        title: 'Fracción inválida',
+        description: 'Usa formato como 3/8, 3/32, 1/3 o decimal 0.375.',
+      });
+      return;
+    }
+    onAddCustomFraction?.(clean, parsed.factor);
+    setTargetBatchSize(String(Number(parsed.factor.toFixed(6))));
+    setCustomMeasureInput('');
+    toast({
+      title: 'Medida agregada',
+      description: `Se añadió "${clean}" (${parsed.factor < 0.1 ? parsed.factor.toFixed(4) : parsed.factor.toFixed(3)}) al Mezclador Visual.`,
+    });
+  };
 
   // Paso 3: Lote objetivo y Presets de Envase/Tapa/Extra (conservando BOM de envasado)
   const [targetBatchSize, setTargetBatchSize] = useState<string>('1');
@@ -206,7 +278,7 @@ export default function VisualProductionMixer({
     }
   };
 
-  const batchTargetNum = Math.max(0.01, parseFloat(targetBatchSize) || 1);
+  const batchTargetNum = Math.max(0.0001, parseFloat(targetBatchSize) || 1);
   const pkgUnitsNum = Math.max(1, parseInt(packagingUnits) || 1);
 
   const totalVolume = useMemo(
@@ -459,20 +531,46 @@ export default function VisualProductionMixer({
                 <span className="font-mono">{targetBatchSize} ud/gal</span>
               </div>
               <div className="grid grid-cols-4 gap-1">
-                {TARGET_MEASURE_PRESETS.map(m => (
+                {mergedTargetMeasures.map(m => (
                   <button
                     key={m.label}
                     type="button"
                     onClick={() => setTargetBatchSize(m.value)}
-                    className={`py-1 px-1 rounded-lg text-[10px] font-bold transition-all border ${
-                      Number(targetBatchSize) === Number(m.value)
+                    title={m.isCustom ? `Fracción personalizada (${m.value})` : m.label}
+                    className={`py-1 px-1 rounded-lg text-[10px] font-bold transition-all border truncate ${
+                      Math.abs(Number(targetBatchSize) - Number(m.value)) < 0.00005
                         ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                        : 'bg-background/80 border-border text-foreground hover:border-indigo-400'
+                        : m.isCustom
+                          ? 'bg-violet-500/15 border-violet-500/40 text-violet-700 dark:text-violet-300 hover:border-indigo-400'
+                          : 'bg-background/80 border-border text-foreground hover:border-indigo-400'
                     }`}
                   >
                     {m.label}
                   </button>
                 ))}
+              </div>
+              <div className="flex gap-1 pt-0.5">
+                <Input
+                  value={customMeasureInput}
+                  onChange={(e) => setCustomMeasureInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddInlineCustomMeasure();
+                    }
+                  }}
+                  placeholder="Otra medida (ej. 3/8, 3/32)..."
+                  className="h-7 text-[10.5px] font-mono rounded-lg bg-background/80"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleAddInlineCustomMeasure}
+                  className="h-7 px-2 bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold rounded-lg shrink-0"
+                  title="Agregar medida personalizada"
+                >
+                  <Plus size={12} />
+                </Button>
               </div>
             </div>
 
@@ -584,10 +682,11 @@ export default function VisualProductionMixer({
                     <div className="space-y-1.5">
                       <Label className="text-[10px] font-bold uppercase text-muted-foreground">Fracción Rápida</Label>
                       <div className="grid grid-cols-3 gap-1.5">
-                        {FRACTION_OPTIONS.map((opt) => (
+                        {mergedFractionOptions.map((opt) => (
                           <button
                             key={opt.label}
                             type="button"
+                            title={opt.desc}
                             onClick={() =>
                               updateActiveIngredient({
                                 mode: 'FRACTION',
@@ -599,7 +698,9 @@ export default function VisualProductionMixer({
                             className={`py-2 px-2 rounded-xl border text-xs font-black transition-all ${
                               activeIngredient.mode === 'FRACTION' && activeIngredient.fractionLabel === opt.label
                                 ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                                : 'bg-background border-border hover:border-indigo-500/50 text-foreground'
+                                : opt.isCustom
+                                  ? 'bg-violet-500/15 border-violet-500/40 text-violet-700 dark:text-violet-300 hover:border-indigo-500/50'
+                                  : 'bg-background border-border hover:border-indigo-500/50 text-foreground'
                             }`}
                           >
                             {opt.label}

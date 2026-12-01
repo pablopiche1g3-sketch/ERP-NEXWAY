@@ -57,6 +57,9 @@ import {
   PackagingBomPreset,
   loadPackagingPresets,
   savePackagingPresets,
+  CustomFractionPreset,
+  loadCustomFractions,
+  saveCustomFractions,
 } from '@/lib/product-fraction-rules';
 import VisualProductionMixer from './VisualProductionMixer';
 
@@ -241,6 +244,7 @@ export default function FractionAndDischargesTab() {
 
   // Presets guardables de Envase / Tapa / Insumo Extra (para Consumo en Producción)
   const [packagingPresets, setPackagingPresets] = useState<PackagingBomPreset[]>([]);
+  const [customFractions, setCustomFractions] = useState<CustomFractionPreset[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState<string>('none');
   const [presetNameInput, setPresetNameInput] = useState<string>('');
   const [isSavingPreset, setIsSavingPreset] = useState<boolean>(false);
@@ -274,6 +278,7 @@ export default function FractionAndDischargesTab() {
     resolveActiveOperator();
     loadProductFractionRules().then(rules => setProductRules(rules));
     loadPackagingPresets().then(list => setPackagingPresets(list));
+    loadCustomFractions().then(list => setCustomFractions(list));
   }, []);
 
   const getPresetEstimatedCost = (preset: PackagingBomPreset): number => {
@@ -730,6 +735,43 @@ export default function FractionAndDischargesTab() {
     }
   };
 
+  const handleAddSharedCustomFraction = (fractionText: string, factor: number, label?: string) => {
+    const clean = fractionText.trim();
+    if (!clean || !(factor > 0)) return;
+    setCustomFractions((prev) => {
+      if (prev.some((f) => f.fractionText === clean)) return prev;
+      const updated: CustomFractionPreset[] = [
+        ...prev,
+        { fractionText: clean, factor, label: label || clean, createdAt: new Date().toISOString() },
+      ];
+      void saveCustomFractions(updated);
+      return updated;
+    });
+  };
+
+  const sharedCustomFractions = useMemo<CustomFractionPreset[]>(() => {
+    const map = new Map<string, CustomFractionPreset>();
+    const addEntry = (fractionText: string, factor: number, label?: string) => {
+      const clean = (fractionText || '').trim();
+      if (!clean || !(Number(factor) > 0)) return;
+      if (!map.has(clean)) {
+        map.set(clean, { fractionText: clean, factor: Number(factor), label: label || clean });
+      }
+    };
+    for (const f of customFractions) {
+      addEntry(f.fractionText, f.factor, f.label);
+    }
+    for (const f of enabledProductFractions) {
+      addEntry(f.fractionText, f.factor, f.label);
+    }
+    for (const rule of Object.values(productRules)) {
+      for (const f of rule?.enabledFractions || []) {
+        addEntry(f.fractionText, f.factor, f.label);
+      }
+    }
+    return Array.from(map.values());
+  }, [customFractions, enabledProductFractions, productRules]);
+
   const handleAddFractionToProduct = () => {
     const clean = newFractionToAdd.trim();
     if (!clean) return;
@@ -750,9 +792,10 @@ export default function FractionAndDischargesTab() {
     };
     const nextList = [...enabledProductFractions, newOpt];
     setEnabledProductFractions(nextList);
+    handleAddSharedCustomFraction(clean, parsed.factor, parsed.label);
     setNewFractionToAdd('');
     handleSelectFraction(clean);
-    toast({ title: 'Fracción agregada', description: `Se habilitó "${parsed.label}" para este producto. Recuerda pulsar Guardar Regla.` });
+    toast({ title: 'Fracción agregada', description: `Se habilitó "${parsed.label}" aquí y también en el Mezclador Visual.` });
   };
 
   const handleRemoveFractionFromProduct = (fracText: string) => {
@@ -1574,6 +1617,8 @@ export default function FractionAndDischargesTab() {
                 products.map((p) => [p.sku, Number(stockMap[`${p.sku}:${selectedWarehouseId}`] || 0)])
               )}
               packagingPresets={packagingPresets}
+              customFractions={sharedCustomFractions}
+              onAddCustomFraction={(fracText, factor) => handleAddSharedCustomFraction(fracText, factor)}
               operatorName={operatorName || user?.email || 'Operador'}
               onCompleted={async (summary) => {
                 const whObj = warehouses.find((w) => w.id === selectedWarehouseId);
