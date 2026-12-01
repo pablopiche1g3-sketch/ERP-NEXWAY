@@ -1403,25 +1403,38 @@ export function buildSalesByTaxTypeReportHtml(params: {
 }
 
 /* ============================================================================
- * 5. ESTADO DE CUENTA DE CLIENTE (GLOBAL O DESGLOSADO CON ABONOS Y FECHAS)
+ * 5. ESTADO DE CUENTA DE CLIENTE MODERNO
+ *    - GLOBAL: Saldos Pendientes al Corte + Cuadro Resumen por Vencimiento (Aging)
+ *    - DESGLOSADO: Auxiliar Cronológico con Saldo Acumulado + Cuadro de Vencimiento
  * ============================================================================ */
 export function buildAccountStatementHtml(params: {
   branding: PrintBranding;
   mode: 'GLOBAL' | 'DESGLOSADO';
   customerName: string;
+  customerCode?: string;
   customerNit?: string;
+  customerNrc?: string;
   customerPhone?: string;
+  customerAddress?: string;
+  creditDays?: number;
+  dateFrom?: string;
+  dateTo?: string;
   generatedDateStr?: string;
   invoices: Array<{
     correlative: string;
+    docType?: string;
+    customerName?: string;
     dateStr: string;
+    isoDate?: string;
     dueDateStr?: string;
+    dueIsoDate?: string;
     total: number;
     paid: number;
     balance: number;
     status: string;
     payments?: Array<{
       dateStr: string;
+      isoDate?: string;
       method: string;
       reference?: string;
       amount: number;
@@ -1430,98 +1443,412 @@ export function buildAccountStatementHtml(params: {
   }>;
 }): string {
   const { branding, mode, invoices } = params;
-  const dateStr = params.generatedDateStr || new Date().toLocaleDateString('es-SV');
-  const totalBilled = invoices.reduce((s, inv) => s + Number(inv.total || 0), 0);
-  const totalPaid = invoices.reduce((s, inv) => s + Number(inv.paid || 0), 0);
-  const totalBalance = invoices.reduce((s, inv) => s + Number(inv.balance || 0), 0);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const fmtSlash = (iso?: string) => {
+    if (!iso) return new Date().toLocaleDateString('es-SV');
+    if (iso.includes('-')) return iso.slice(0, 10).split('-').reverse().join('/');
+    return iso;
+  };
 
-  const rowsHtml = invoices
-    .map(inv => {
-      const mainRow = `
-        <tr>
-          <td class="mono"><strong>${esc(inv.correlative)}</strong></td>
-          <td>${esc(inv.dateStr)}</td>
-          <td>${esc(inv.dueDateStr || '—')}</td>
-          <td class="num">$${Number(inv.total || 0).toFixed(2)}</td>
-          <td class="num" style="color:#15803d;">$${Number(inv.paid || 0).toFixed(2)}</td>
-          <td class="num"><strong>$${Number(inv.balance || 0).toFixed(2)}</strong></td>
-          <td class="ctr">${esc(inv.status)}</td>
-        </tr>`;
-
-      if (mode !== 'DESGLOSADO' || !inv.payments || inv.payments.length === 0) {
-        return mainRow;
+  const toDateMs = (iso?: string, fallbackStr?: string): number => {
+    if (iso) {
+      const d = new Date(iso.length === 10 ? `${iso}T12:00:00` : iso);
+      if (!isNaN(d.getTime())) return d.getTime();
+    }
+    if (fallbackStr) {
+      const parts = fallbackStr.split('/');
+      if (parts.length === 3) {
+        const d = new Date(`${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}T12:00:00`);
+        if (!isNaN(d.getTime())) return d.getTime();
       }
+      const d2 = new Date(fallbackStr);
+      if (!isNaN(d2.getTime())) return d2.getTime();
+    }
+    return Date.now();
+  };
 
-      const subRows = inv.payments
-        .map(
-          p => `
-          <tr style="background:#f8fafc;font-size:10px;color:#475569;">
-            <td colspan="2" style="padding-left:20px;">↳ Abono (${esc(p.dateStr)})</td>
-            <td colspan="2">${esc(p.method)}${p.reference ? ` · Ref: ${esc(p.reference)}` : ''}${p.notes ? ` — ${esc(p.notes)}` : ''}</td>
-            <td class="num" style="color:#15803d;font-weight:700;">+$${Number(p.amount || 0).toFixed(2)}</td>
-            <td colspan="2"></td>
+  const dateToIso = params.dateTo || todayIso;
+  const dateFromIso = params.dateFrom || `${dateToIso.slice(0, 4)}-01-01`;
+  const cutoffDateDisplay = params.generatedDateStr || fmtSlash(dateToIso);
+  const cutoffMs = toDateMs(dateToIso);
+
+  // Calcular Aging Buckets (Cuadro Resumen por Vencimiento) sobre todos los documentos con saldo > 0
+  const openInvoices = invoices.filter((inv) => Number(inv.balance || 0) > 0.009);
+  const aging = {
+    normal: 0,
+    d30: 0,
+    d60: 0,
+    d90: 0,
+    d120: 0,
+    dOver120: 0,
+  };
+
+  for (const inv of openInvoices) {
+    const bal = Number(inv.balance || 0);
+    const dueMs = toDateMs(inv.dueIsoDate, inv.dueDateStr);
+    const daysOverdue = Math.floor((cutoffMs - dueMs) / (1000 * 60 * 60 * 24));
+    if (daysOverdue <= 0) aging.normal += bal;
+    else if (daysOverdue <= 30) aging.d30 += bal;
+    else if (daysOverdue <= 60) aging.d60 += bal;
+    else if (daysOverdue <= 90) aging.d90 += bal;
+    else if (daysOverdue <= 120) aging.d120 += bal;
+    else aging.dOver120 += bal;
+  }
+
+  const agingTotal = Number(
+    (aging.normal + aging.d30 + aging.d60 + aging.d90 + aging.d120 + aging.dOver120).toFixed(2)
+  );
+  const pct = (val: number) => (agingTotal > 0 ? ((val / agingTotal) * 100).toFixed(2) : '0.00');
+
+  // Totales generales según vista
+  const pendingOrAll = mode === 'GLOBAL' ? (openInvoices.length > 0 ? openInvoices : invoices) : invoices;
+  const totalBilled = pendingOrAll.reduce((s, inv) => s + Number(inv.total || 0), 0);
+  const totalPaid = pendingOrAll.reduce((s, inv) => s + Number(inv.paid || 0), 0);
+  const totalBalance = pendingOrAll.reduce((s, inv) => s + Number(inv.balance || 0), 0);
+
+  // Construir tabla principal según el modo
+  let mainTableHtml = '';
+
+  if (mode === 'DESGLOSADO') {
+    // MODO AUXILIAR CRONOLÓGICO CON SALDO ACUMULADO (estilo Imagen 1 modernizado)
+    interface LedgerMovement {
+      sortMs: number;
+      orderRank: number; // 0 = cargo, 1 = abono
+      dateStr: string;
+      doc: string;
+      typeLabel: string;
+      charge: number;
+      payment: number;
+    }
+
+    const allMovements: LedgerMovement[] = [];
+    for (const inv of invoices) {
+      const invMs = toDateMs(inv.isoDate, inv.dateStr);
+      const docTypeTxt = inv.docType || 'Comprobante';
+      const multiCustPrefix = inv.customerName && params.customerName.startsWith('Cartera') ? `${inv.customerName} · ` : '';
+      allMovements.push({
+        sortMs: invMs,
+        orderRank: 0,
+        dateStr: inv.dateStr,
+        doc: inv.correlative,
+        typeLabel: `${multiCustPrefix}${docTypeTxt}`,
+        charge: Number(inv.total || 0),
+        payment: 0,
+      });
+
+      for (const p of inv.payments || []) {
+        const payMs = toDateMs(p.isoDate, p.dateStr);
+        const refTxt = p.reference ? ` - ${p.reference}` : '';
+        allMovements.push({
+          sortMs: payMs,
+          orderRank: 1,
+          dateStr: p.dateStr,
+          doc: `${inv.correlative}${refTxt}`,
+          typeLabel: `Abono Factura${p.method ? ` (${p.method})` : ''}`,
+          charge: 0,
+          payment: Number(p.amount || 0),
+        });
+      }
+    }
+
+    allMovements.sort((a, b) => (a.sortMs !== b.sortMs ? a.sortMs - b.sortMs : a.orderRank - b.orderRank));
+
+    const rangeStartMs = params.dateFrom ? toDateMs(params.dateFrom) : 0;
+    const rangeEndMs = params.dateTo ? toDateMs(params.dateTo) + 86399999 : Number.MAX_SAFE_INTEGER;
+
+    let initialBalance = 0;
+    const inRangeMovements: LedgerMovement[] = [];
+
+    for (const m of allMovements) {
+      if (params.dateFrom && m.sortMs < rangeStartMs) {
+        initialBalance += m.charge - m.payment;
+      } else if (m.sortMs <= rangeEndMs) {
+        inRangeMovements.push(m);
+      }
+    }
+
+    let running = Number(initialBalance.toFixed(2));
+    let sumCharges = initialBalance > 0 ? initialBalance : 0;
+    let sumPayments = 0;
+
+    const initialRowHtml =
+      params.dateFrom && Math.abs(initialBalance) > 0.009
+        ? `<tr class="initial-row">
+            <td></td>
+            <td></td>
+            <td><strong>Saldo al ${esc(fmtSlash(dateFromIso))}</strong></td>
+            <td class="num">${initialBalance.toFixed(2)}</td>
+            <td class="num">0.00</td>
+            <td class="num bold">${running.toFixed(2)}</td>
           </tr>`
-        )
-        .join('');
+        : '';
 
-      return mainRow + subRows;
-    })
-    .join('');
+    const ledgerRowsHtml = inRangeMovements
+      .map((m) => {
+        running = Number((running + m.charge - m.payment).toFixed(2));
+        sumCharges += m.charge;
+        sumPayments += m.payment;
+        const isPay = m.payment > 0;
+        return `
+          <tr class="${isPay ? 'abono-row' : ''}">
+            <td class="ctr">${esc(m.dateStr)}</td>
+            <td class="mono">${esc(m.doc)}</td>
+            <td>${esc(m.typeLabel)}</td>
+            <td class="num">${m.charge.toFixed(2)}</td>
+            <td class="num ${isPay ? 'green bold' : ''}">${m.payment.toFixed(2)}</td>
+            <td class="num bold">${running.toFixed(2)}</td>
+          </tr>`;
+      })
+      .join('');
+
+    mainTableHtml = `
+      <table class="ledger">
+        <thead>
+          <tr>
+            <th class="ctr" style="width:76px;">Fecha</th>
+            <th style="width:130px;">Documento</th>
+            <th>Tipo Documento / Concepto</th>
+            <th class="num" style="width:82px;">Cargo</th>
+            <th class="num" style="width:82px;">Abono</th>
+            <th class="num" style="width:94px;">Saldo Acumulado</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${initialRowHtml}
+          ${ledgerRowsHtml || '<tr><td colspan="6" class="ctr" style="padding:18px;color:#64748b;">No hay movimientos registrados en este período.</td></tr>'}
+          <tr class="totals-row">
+            <td colspan="3" style="text-align:right;padding-right:10px;">TOTALES DEL PERÍODO (${inRangeMovements.length} mov.):</td>
+            <td class="num">$${sumCharges.toFixed(2)}</td>
+            <td class="num green">$${sumPayments.toFixed(2)}</td>
+            <td class="num">$${running.toFixed(2)}</td>
+          </tr>
+        </tbody>
+      </table>`;
+  } else {
+    // MODO SALDOS PENDIENTES AL CORTE (estilo Imagen 2 modernizado)
+    const sortedPending = [...pendingOrAll].sort(
+      (a, b) => toDateMs(a.isoDate, a.dateStr) - toDateMs(b.isoDate, b.dateStr)
+    );
+
+    const pendingRowsHtml = sortedPending
+      .map((inv) => {
+        const dueMs = toDateMs(inv.dueIsoDate, inv.dueDateStr);
+        const daysOverdue = Math.floor((cutoffMs - dueMs) / (1000 * 60 * 60 * 24));
+        const statusBadge =
+          inv.balance <= 0.009
+            ? '<span class="pill pill-ok">PAGADO</span>'
+            : daysOverdue > 0
+            ? `<span class="pill pill-late">${daysOverdue}d mora</span>`
+            : '<span class="pill pill-normal">Vigente</span>';
+        const multiCustPrefix = inv.customerName && params.customerName.startsWith('Cartera') ? `${inv.customerName} · ` : '';
+
+        return `
+          <tr>
+            <td class="ctr">${esc(inv.dateStr)}</td>
+            <td class="mono bold">${esc(inv.correlative)}</td>
+            <td>${esc(`${multiCustPrefix}${inv.docType || 'Comprobante'}`)}</td>
+            <td class="num">${Number(inv.total || 0).toFixed(2)}</td>
+            <td class="num ${Number(inv.paid || 0) > 0 ? 'green' : ''}">${Number(inv.paid || 0) > 0 ? Number(inv.paid).toFixed(2) : ''}</td>
+            <td class="num bold">${Number(inv.balance || 0).toFixed(2)}</td>
+            <td class="ctr">${esc(inv.dueDateStr || '—')}</td>
+            <td class="ctr">${statusBadge}</td>
+          </tr>`;
+      })
+      .join('');
+
+    mainTableHtml = `
+      <table class="ledger">
+        <thead>
+          <tr>
+            <th class="ctr" style="width:74px;">Fecha</th>
+            <th style="width:120px;">Documento</th>
+            <th>Tipo Documento</th>
+            <th class="num" style="width:76px;">Cargo</th>
+            <th class="num" style="width:76px;">Abono</th>
+            <th class="num" style="width:82px;">Saldo</th>
+            <th class="ctr" style="width:74px;">Fecha Vence</th>
+            <th class="ctr" style="width:72px;">Estado</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${pendingRowsHtml || '<tr><td colspan="8" class="ctr" style="padding:18px;color:#64748b;">El cliente no presenta documentos pendientes al corte.</td></tr>'}
+          <tr class="totals-row">
+            <td colspan="3" style="text-align:right;padding-right:10px;">TOTALES (${sortedPending.length} doc.):</td>
+            <td class="num">$${totalBilled.toFixed(2)}</td>
+            <td class="num green">$${totalPaid.toFixed(2)}</td>
+            <td class="num">$${totalBalance.toFixed(2)}</td>
+            <td colspan="2"></td>
+          </tr>
+        </tbody>
+      </table>`;
+  }
+
+  // Barra proporcional de salud de cartera
+  const pctNormalNum = agingTotal > 0 ? (aging.normal / agingTotal) * 100 : 100;
+  const pctMidNum = agingTotal > 0 ? ((aging.d30 + aging.d60) / agingTotal) * 100 : 0;
+  const pctHighNum = agingTotal > 0 ? ((aging.d90 + aging.d120 + aging.dOver120) / agingTotal) * 100 : 0;
+
+  const clientCodeOrNrc = params.customerCode || params.customerNrc || params.customerNit || 'CLIENTE';
+  const titleLine =
+    mode === 'DESGLOSADO'
+      ? `Estado Detallado de Cuentas del ${esc(fmtSlash(dateFromIso))} al ${esc(fmtSlash(dateToIso))}`
+      : `Estado de Cuentas al ${esc(cutoffDateDisplay)}`;
 
   return `<!DOCTYPE html>
   <html lang="es">
   <head>
     <meta charset="utf-8" />
     <title>Estado de Cuenta - ${esc(params.customerName)}</title>
-    <style>${baseLetterStyles(branding.accentColor, 'letter')}</style>
+    <style>
+      @page { size: letter portrait; margin: 10mm 11mm; }
+      * { box-sizing: border-box; }
+      body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; color: #0f172a; margin: 0; font-size: 9.5px; line-height: 1.3; }
+      .top-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px; }
+      .company-name { font-size: 15px; font-weight: 900; letter-spacing: 0.4px; color: #0f172a; }
+      .report-title { font-size: 12px; font-weight: 700; color: #334155; margin-top: 2px; }
+      .top-meta { text-align: right; font-size: 8.5px; color: #64748b; }
+      .mode-chip { display: inline-block; background: ${branding.accentColor || '#4f46e5'}; color: #fff; font-weight: 800; font-size: 8.5px; padding: 3px 9px; border-radius: 999px; letter-spacing: 0.4px; margin-bottom: 3px; }
+      .client-pill { display: flex; justify-content: space-between; align-items: center; border: 1.4px solid #1e293b; border-radius: 10px; padding: 6px 14px; background: #f8fafc; margin-bottom: 6px; }
+      .client-code { font-family: ui-monospace, Consolas, monospace; font-size: 11px; font-weight: 900; color: #334155; }
+      .client-name { font-size: 12px; font-weight: 900; color: #0f172a; letter-spacing: 0.3px; }
+      .client-meta-grid { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 6px 14px; font-size: 9px; padding: 4px 4px 7px 4px; border-bottom: 2px double #0f172a; margin-bottom: 8px; color: #334155; }
+      .client-meta-grid strong { color: #0f172a; }
+      .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+      .kpi-card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px 10px; background: #fff; }
+      .kpi-lbl { font-size: 8px; text-transform: uppercase; font-weight: 700; color: #64748b; letter-spacing: 0.4px; }
+      .kpi-val { font-family: ui-monospace, Consolas, monospace; font-size: 13px; font-weight: 900; margin-top: 1px; color: #0f172a; }
+      table.ledger { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin-bottom: 12px; }
+      table.ledger thead th { border-top: 1.3px solid #0f172a; border-bottom: 1.3px solid #0f172a; background: #f1f5f9; padding: 4.5px 5px; font-size: 8.5px; font-weight: 800; text-align: left; color: #0f172a; }
+      table.ledger td { padding: 3px 5px; border-bottom: 1px solid #f1f5f9; font-size: 9px; }
+      .num { text-align: right; font-family: ui-monospace, Consolas, monospace; }
+      .ctr { text-align: center; }
+      .mono { font-family: ui-monospace, Consolas, monospace; }
+      .bold { font-weight: 700; }
+      .green { color: #15803d; }
+      .red { color: #b91c1c; }
+      .initial-row td { background: #f8fafc; border-bottom: 1px solid #cbd5e1; }
+      .abono-row td { background: #f0fdf4; }
+      .totals-row td { border-top: 1.3px solid #0f172a; border-bottom: 2px double #0f172a; background: #f8fafc; font-weight: 900; font-size: 9.5px; padding: 5px; }
+      .pill { display: inline-block; padding: 1.5px 6px; border-radius: 999px; font-size: 7.5px; font-weight: 800; }
+      .pill-ok { background: #dcfce7; color: #166534; }
+      .pill-normal { background: #e0f2fe; color: #075985; }
+      .pill-late { background: #fee2e2; color: #991b1b; }
+      .aging-wrap { page-break-inside: avoid; margin-top: 10px; }
+      .aging-title { font-size: 9.5px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.4px; color: #0f172a; margin-bottom: 4px; }
+      .aging-box { border: 1.2px solid #1e293b; border-radius: 10px; overflow: hidden; }
+      .aging-grid { display: grid; grid-template-columns: repeat(7, 1fr); text-align: right; }
+      .aging-cell { padding: 6px 7px; border-right: 1px solid #e2e8f0; }
+      .aging-cell:last-child { border-right: none; background: #f1f5f9; }
+      .aging-head { font-size: 8px; font-weight: 800; color: #475569; margin-bottom: 3px; }
+      .aging-amt { font-family: ui-monospace, Consolas, monospace; font-size: 10px; font-weight: 900; color: #0f172a; }
+      .aging-pct { font-family: ui-monospace, Consolas, monospace; font-size: 8px; color: #64748b; margin-top: 1px; }
+      .aging-bar { display: flex; height: 5px; width: 100%; background: #e2e8f0; }
+      .signatures { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 28px; page-break-inside: avoid; }
+      .sig-line { border-top: 1px solid #334155; padding-top: 4px; text-align: center; font-size: 8.5px; color: #475569; }
+      .footer { margin-top: 12px; border-top: 1px solid #e2e8f0; padding-top: 4px; display: flex; justify-content: space-between; font-size: 8px; color: #64748b; }
+    </style>
   </head>
   <body>
-    <div class="doc">
-      ${renderLetterHeader(
-        branding,
-        mode === 'DESGLOSADO' ? 'ESTADO DE CUENTA DESGLOSADO' : 'ESTADO DE CUENTA GLOBAL',
-        params.customerName,
-        dateStr
-      )}
+    <div class="top-header">
+      <div>
+        <div class="company-name">${esc(branding.companyName)}</div>
+        <div class="report-title">${titleLine}</div>
+      </div>
+      <div class="top-meta">
+        <div class="mode-chip">${mode === 'DESGLOSADO' ? 'AUXILIAR CON SALDO ACUMULADO' : 'SALDOS PENDIENTES Y ANTIGÜEDAD'}</div>
+        <div>Emitido: ${esc(new Date().toLocaleString('es-SV'))}</div>
+        <div>Expresado en Dólares (USD)</div>
+      </div>
+    </div>
 
-      <div class="grid-2">
-        <div class="info-card">
-          <h4>Datos del Cliente</h4>
-          <div class="info-row"><strong>Cliente:</strong> ${esc(params.customerName)}</div>
-          ${params.customerNit ? `<div class="info-row"><strong>NIT:</strong> <span class="mono">${esc(params.customerNit)}</span></div>` : ''}
-          ${params.customerPhone ? `<div class="info-row"><strong>Teléfono:</strong> ${esc(params.customerPhone)}</div>` : ''}
+    <div class="client-pill">
+      <div class="client-code">${esc(clientCodeOrNrc)}</div>
+      <div class="client-name">${esc(params.customerName.toUpperCase())}</div>
+    </div>
+
+    <div class="client-meta-grid">
+      <div><strong>Razón Soc.:</strong> ${esc(params.customerName)}</div>
+      <div><strong>Teléfono:</strong> ${esc(params.customerPhone || '—')}</div>
+      <div><strong>Registro (NRC):</strong> <span class="mono">${esc(params.customerNrc || params.customerNit || '—')}</span></div>
+      <div><strong>Dirección:</strong> ${esc(params.customerAddress || 'Según ficha comercial')}</div>
+      <div><strong>NIT:</strong> <span class="mono">${esc(params.customerNit || '—')}</span></div>
+      <div><strong>Plazo Crédito:</strong> ${params.creditDays ? `${params.creditDays} días` : '30 días'}</div>
+    </div>
+
+    <div class="kpi-row">
+      <div class="kpi-card">
+        <div class="kpi-lbl">${mode === 'DESGLOSADO' ? 'Total Cargos (Documentos)' : 'Total Facturado Pendiente'}</div>
+        <div class="kpi-val">$${totalBilled.toFixed(2)}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">Total Abonado / Recuperado</div>
+        <div class="kpi-val green">$${totalPaid.toFixed(2)}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">Saldo Pendiente al Corte</div>
+        <div class="kpi-val ${agingTotal > 0 ? (aging.d30 + aging.d60 + aging.d90 + aging.d120 + aging.dOver120 > 0 ? 'red' : '') : 'green'}">$${(mode === 'GLOBAL' ? totalBalance : agingTotal).toFixed(2)}</div>
+      </div>
+    </div>
+
+    ${mainTableHtml}
+
+    <!-- CUADRO RESUMEN POR VENCIMIENTO (ANTIGÜEDAD DE SALDOS) -->
+    <div class="aging-wrap">
+      <div class="aging-title">Cuadro Resumen por Vencimiento (Antigüedad de Saldos)</div>
+      <div class="aging-box">
+        <div class="aging-grid">
+          <div class="aging-cell">
+            <div class="aging-head" style="color:#15803d;">Saldo Normal</div>
+            <div class="aging-amt">$${aging.normal.toFixed(2)}</div>
+            <div class="aging-pct">${pct(aging.normal)} %</div>
+          </div>
+          <div class="aging-cell">
+            <div class="aging-head" style="color:#b45309;">Saldo 30</div>
+            <div class="aging-amt">$${aging.d30.toFixed(2)}</div>
+            <div class="aging-pct">${pct(aging.d30)} %</div>
+          </div>
+          <div class="aging-cell">
+            <div class="aging-head" style="color:#c2410c;">Saldo 60</div>
+            <div class="aging-amt">$${aging.d60.toFixed(2)}</div>
+            <div class="aging-pct">${pct(aging.d60)} %</div>
+          </div>
+          <div class="aging-cell">
+            <div class="aging-head" style="color:#dc2626;">Saldo 90</div>
+            <div class="aging-amt">$${aging.d90.toFixed(2)}</div>
+            <div class="aging-pct">${pct(aging.d90)} %</div>
+          </div>
+          <div class="aging-cell">
+            <div class="aging-head" style="color:#b91c1c;">Saldo 120</div>
+            <div class="aging-amt">$${aging.d120.toFixed(2)}</div>
+            <div class="aging-pct">${pct(aging.d120)} %</div>
+          </div>
+          <div class="aging-cell">
+            <div class="aging-head" style="color:#7f1d1d;">Saldo +120</div>
+            <div class="aging-amt">$${aging.dOver120.toFixed(2)}</div>
+            <div class="aging-pct">${pct(aging.dOver120)} %</div>
+          </div>
+          <div class="aging-cell">
+            <div class="aging-head" style="color:#0f172a;">TOTAL</div>
+            <div class="aging-amt" style="font-size:11px;">$${agingTotal.toFixed(2)}</div>
+            <div class="aging-pct">100.00 %</div>
+          </div>
         </div>
-        <div class="info-card">
-          <h4>Resumen de Saldo</h4>
-          <div class="info-row"><strong>Total Facturado:</strong> <span class="mono">$${totalBilled.toFixed(2)}</span></div>
-          <div class="info-row"><strong>Total Abonado:</strong> <span class="mono" style="color:#15803d;">$${totalPaid.toFixed(2)}</span></div>
-          <div class="info-row"><strong>Saldo Pendiente:</strong> <strong class="mono" style="color:${totalBalance > 0 ? '#b91c1c' : '#15803d'};">$${totalBalance.toFixed(2)}</strong></div>
+        <div class="aging-bar">
+          <div style="width:${pctNormalNum.toFixed(1)}%;background:#22c55e;"></div>
+          <div style="width:${pctMidNum.toFixed(1)}%;background:#f59e0b;"></div>
+          <div style="width:${pctHighNum.toFixed(1)}%;background:#ef4444;"></div>
         </div>
       </div>
+    </div>
 
-      <table>
-        <thead>
-          <tr>
-            <th>Documento</th>
-            <th>Fecha</th>
-            <th>Vencimiento</th>
-            <th class="num">Total</th>
-            <th class="num">Abonado</th>
-            <th class="num">Saldo</th>
-            <th class="ctr">Estado</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsHtml || '<tr><td colspan="7" class="ctr" style="padding:16px;color:#94a3b8;">No hay documentos de crédito registrados.</td></tr>'}
-        </tbody>
-      </table>
+    <div class="signatures">
+      <div class="sig-line"><strong>Emitido por Créditos y Cobros</strong><br/>${esc(branding.companyName)}</div>
+      <div class="sig-line"><strong>Recibido Conforme (Cliente)</strong><br/>Nombre, Firma y Fecha</div>
+    </div>
 
-      <div class="signatures">
-        <div class="sig-line"><strong>Emitido por Administración / Créditos</strong><br/>${esc(branding.companyName)}</div>
-        <div class="sig-line"><strong>Recibido Conforme (Cliente)</strong><br/>Firma y Fecha</div>
-      </div>
-
-      <div class="footer">${esc(branding.companyName)} — Estado de Cuenta (${mode === 'DESGLOSADO' ? 'Desglosado por abonos' : 'Resumen global'}) generado el ${esc(dateStr)}.</div>
+    <div class="footer">
+      <span>${esc(branding.companyName)} · ERP NEXWAY — Estado de Cuenta Oficial</span>
+      <span>Corte al ${esc(cutoffDateDisplay)}</span>
     </div>
   </body>
   </html>`;

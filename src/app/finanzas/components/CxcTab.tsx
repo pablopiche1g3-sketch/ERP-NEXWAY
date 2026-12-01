@@ -20,11 +20,17 @@ import {
   Clock,
   Calendar,
   History,
-  Plus
+  Plus,
+  Printer
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
+import {
+  buildAccountStatementHtml,
+  loadPrintBranding,
+  printHtmlDocument
+} from '@/lib/print-engine';
 
 export default function CxcTab() {
   const { toast } = useToast();
@@ -68,7 +74,7 @@ export default function CxcTab() {
           .from('sales')
           .select('*, customers(name, phone, email, credit_limit, credit_days)')
           .order('created_at', { ascending: false }),
-        supabase.from('customers').select('id, name, phone, email, credit_limit, credit_days').order('name'),
+        supabase.from('customers').select('*').order('name'),
         supabase.from('journal').select('*').order('created_at', { ascending: false }),
         supabase
           .from('system_config')
@@ -368,6 +374,83 @@ export default function CxcTab() {
     }
   };
 
+  const handlePrintCxcStatement = async (
+    mode: 'GLOBAL' | 'DESGLOSADO',
+    customerFilterName?: string
+  ) => {
+    try {
+      const branding = await loadPrintBranding('billing');
+      const sourceList = customerFilterName
+        ? processedSales.filter(
+            (s) =>
+              String(s.customer_name || s.customers?.name || '')
+                .trim()
+                .toLowerCase() === customerFilterName.trim().toLowerCase()
+          )
+        : filteredSales;
+
+      const resolvedName =
+        customerFilterName ||
+        (sourceList.length > 0 &&
+        new Set(sourceList.map((s) => String(s.customer_name || s.customers?.name || '').trim().toLowerCase())).size === 1
+          ? String(sourceList[0].customer_name || sourceList[0].customers?.name || 'Cliente')
+          : searchTerm.trim()
+          ? `Filtro: ${searchTerm.trim()}`
+          : 'Cartera General de Clientes');
+
+      const custObj = customersList.find(
+        (c) => String(c?.name || '').trim().toLowerCase() === resolvedName.trim().toLowerCase()
+      );
+      const todayIso = new Date().toISOString().slice(0, 10);
+
+      const invoices = sourceList.map((s) => {
+        const saleDate = s.created_at ? new Date(s.created_at) : new Date();
+        const dueDate = s.dueDate ? new Date(s.dueDate) : new Date(saleDate.getTime() + 30 * 86400000);
+        const pays = (paymentsMap[s.id] || []).map((p: any) => ({
+          dateStr: p.created_at ? new Date(p.created_at).toLocaleDateString('es-SV') : '—',
+          isoDate: p.created_at ? String(p.created_at).slice(0, 10) : undefined,
+          method: p.method || 'Abono',
+          reference: p.reference || (p.id ? String(p.id).slice(-5) : undefined),
+          amount: Number(p.amount || 0),
+          notes: p.notes || '',
+        }));
+
+        return {
+          correlative: s.correlative || String(s.id || '').slice(0, 8),
+          docType: s.doc_type || 'Comprobante',
+          customerName: s.customer_name || s.customers?.name || 'Cliente',
+          dateStr: saleDate.toLocaleDateString('es-SV'),
+          isoDate: saleDate.toISOString().slice(0, 10),
+          dueDateStr: dueDate.toLocaleDateString('es-SV'),
+          dueIsoDate: dueDate.toISOString().slice(0, 10),
+          total: Number(s.total || 0),
+          paid: Number(s.totalAbonado || 0),
+          balance: Number(s.saldoPendiente || 0),
+          status: s.computedStatus || 'PENDIENTE',
+          payments: pays,
+        };
+      });
+
+      const html = buildAccountStatementHtml({
+        branding,
+        mode,
+        customerName: resolvedName,
+        customerCode: custObj?.nrc || custObj?.nit || undefined,
+        customerNit: custObj?.nit || undefined,
+        customerNrc: custObj?.nrc || undefined,
+        customerPhone: custObj?.phone || undefined,
+        customerAddress: custObj?.address || custObj?.direccion || undefined,
+        creditDays: Number(custObj?.credit_days || 30),
+        dateFrom: `${todayIso.slice(0, 4)}-01-01`,
+        dateTo: todayIso,
+        invoices,
+      });
+      printHtmlDocument(html, `Estado_Cuenta_CXC_${mode}_${resolvedName}`);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al imprimir', description: err?.message || 'No se pudo generar el estado de cuenta.' });
+    }
+  };
+
   const sendWhatsappReminder = (sale: any) => {
     const phone = sale.customers?.phone || '';
     const name = sale.customer_name || sale.customers?.name || 'Estimado cliente';
@@ -479,6 +562,24 @@ export default function CxcTab() {
               </SelectContent>
             </Select>
             <Button
+              type="button"
+              variant="outline"
+              onClick={() => handlePrintCxcStatement('GLOBAL')}
+              className="h-9 text-xs font-bold rounded-xl gap-1.5"
+              title="Imprimir Estado de Cuenta con Cuadro de Antigüedad de Saldos (30/60/90/120+)"
+            >
+              <Printer size={14} /> Saldos y Antigüedad
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => handlePrintCxcStatement('DESGLOSADO')}
+              className="h-9 text-xs font-bold rounded-xl gap-1.5 border-indigo-400/50 text-indigo-600 dark:text-indigo-300"
+              title="Imprimir Auxiliar Cronológico con Saldo Acumulado"
+            >
+              <FileText size={14} /> Auxiliar Detallado
+            </Button>
+            <Button
               onClick={() => setIsNewCxcOpen(true)}
               className="h-9 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl gap-1.5 shadow-sm"
             >
@@ -565,6 +666,24 @@ export default function CxcTab() {
                               <PlusCircle size={13} className="mr-1" /> Abonar
                             </Button>
                           )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handlePrintCxcStatement('GLOBAL', s.customer_name || s.customers?.name)}
+                            className="h-8 text-xs font-bold rounded-xl"
+                            title="Estado de Cuenta (Saldos y Antigüedad) de este cliente"
+                          >
+                            <Printer size={13} />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handlePrintCxcStatement('DESGLOSADO', s.customer_name || s.customers?.name)}
+                            className="h-8 text-xs font-bold rounded-xl border-indigo-400/50 text-indigo-600 dark:text-indigo-300"
+                            title="Auxiliar Detallado (Saldo Acumulado) de este cliente"
+                          >
+                            <FileText size={13} />
+                          </Button>
                           <Button
                             size="sm"
                             variant="outline"

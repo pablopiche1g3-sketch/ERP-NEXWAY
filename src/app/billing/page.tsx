@@ -969,6 +969,20 @@ export default function BillingPage() {
         return !d.includes('CIERRE DIARIO DE CAJA') && !d.includes('ARQUEO');
       });
 
+      const resolvedCustomerName =
+        customerFilterName ||
+        (allCreditSales.length > 0 &&
+        new Set(allCreditSales.map((s) => String(s.customer || '').trim().toLowerCase())).size === 1
+          ? String(allCreditSales[0].customer || '')
+          : creditSearchTerm.trim()
+          ? `Filtro: ${creditSearchTerm.trim()}`
+          : 'Cartera General de Clientes');
+
+      const matchedCustomer = (customers || []).find(
+        (c) => String(c?.name || '').trim().toLowerCase() === resolvedCustomerName.trim().toLowerCase()
+      );
+      const defaultCreditDays = Number(matchedCustomer?.credit_days || 30);
+
       const invoices = allCreditSales.map(s => {
         const matchingPays = onlyAbonos.filter(j =>
           String(j.description || '').includes(`[${s.correlative}]`)
@@ -977,33 +991,62 @@ export default function BillingPage() {
         const total = Number(s.total || 0);
         const balance = Math.max(0, Number((total - paid).toFixed(2)));
         const saleDate = s.timestamp ? new Date(s.timestamp) : new Date();
+        const saleCust = (customers || []).find(
+          (c) => String(c?.name || '').trim().toLowerCase() === String(s.customer || '').trim().toLowerCase()
+        );
+        const daysTerm = Number(saleCust?.credit_days || defaultCreditDays || 30);
         const dueDate = new Date(saleDate);
-        dueDate.setDate(dueDate.getDate() + 30);
+        dueDate.setDate(dueDate.getDate() + daysTerm);
 
         return {
           correlative: s.correlative || s.id?.slice(0, 8) || 'S/N',
+          docType: s.docType || 'Comprobante',
+          customerName: s.customer || 'Cliente',
           dateStr: saleDate.toLocaleDateString('es-SV'),
+          isoDate: saleDate.toISOString().slice(0, 10),
           dueDateStr: dueDate.toLocaleDateString('es-SV'),
+          dueIsoDate: dueDate.toISOString().slice(0, 10),
           total,
           paid,
           balance,
           status: balance <= 0.01 ? 'PAGADO' : dueDate < new Date() ? 'VENCIDO' : 'PENDIENTE',
-          payments: matchingPays.map(p => ({
-            dateStr: p.created_at ? new Date(p.created_at).toLocaleDateString('es-SV') : '—',
-            method: 'Abono en Caja',
-            amount: parseFloat(p.amount) || 0,
-            notes: p.description,
-          })),
+          payments: matchingPays.map(p => {
+            const desc = String(p.description || '');
+            const methodLabel = desc.toLowerCase().includes('transfer')
+              ? 'Transferencia'
+              : desc.toLowerCase().includes('tarjeta')
+              ? 'Tarjeta'
+              : desc.toLowerCase().includes('cheque')
+              ? 'Cheque'
+              : 'Efectivo';
+            return {
+              dateStr: p.created_at ? new Date(p.created_at).toLocaleDateString('es-SV') : '—',
+              isoDate: p.created_at ? String(p.created_at).slice(0, 10) : undefined,
+              method: methodLabel,
+              reference: p.id ? String(p.id).slice(-5) : undefined,
+              amount: parseFloat(p.amount) || 0,
+              notes: p.description,
+            };
+          }),
         };
       });
 
+      const todayIso = new Date().toISOString().slice(0, 10);
       const html = buildAccountStatementHtml({
         branding,
         mode,
-        customerName: customerFilterName || (creditSearchTerm.trim() ? `Filtro: ${creditSearchTerm.trim()}` : 'Cartera General de Clientes'),
+        customerName: resolvedCustomerName,
+        customerCode: matchedCustomer?.nrc || matchedCustomer?.code || undefined,
+        customerNit: matchedCustomer?.nit || undefined,
+        customerNrc: matchedCustomer?.nrc || undefined,
+        customerPhone: matchedCustomer?.phone || undefined,
+        customerAddress: matchedCustomer?.address || matchedCustomer?.direccion || undefined,
+        creditDays: defaultCreditDays,
+        dateFrom: `${todayIso.slice(0, 4)}-01-01`,
+        dateTo: todayIso,
         invoices,
       });
-      printHtmlDocument(html, `Estado_Cuenta_${mode}_${customerFilterName || 'General'}`);
+      printHtmlDocument(html, `Estado_Cuenta_${mode}_${resolvedCustomerName}`);
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Error al generar PDF', description: err?.message || 'No se pudo generar el estado de cuenta.' });
     }
@@ -6707,8 +6750,9 @@ export default function BillingPage() {
                           variant="outline"
                           onClick={() => handlePrintCreditStatement('GLOBAL')}
                           className="h-8 rounded-xl text-[11px] font-bold gap-1"
+                          title="Estado de Cuenta al Corte con Cuadro de Antigüedad de Saldos (30/60/90/120+)"
                         >
-                          <Printer size={12} /> PDF Global
+                          <Printer size={12} /> Saldos y Antigüedad
                         </Button>
                         <Button
                           type="button"
@@ -6716,8 +6760,9 @@ export default function BillingPage() {
                           variant="outline"
                           onClick={() => handlePrintCreditStatement('DESGLOSADO')}
                           className="h-8 rounded-xl text-[11px] font-bold gap-1 border-indigo-300 text-indigo-600 dark:text-indigo-400"
+                          title="Auxiliar Cronológico con Saldo Acumulado línea por línea + Antigüedad"
                         >
-                          <FileText size={12} /> PDF Desglosado
+                          <FileText size={12} /> Auxiliar Detallado
                         </Button>
                         <Badge variant="outline" className="border-indigo-500/30 text-indigo-400 bg-indigo-500/10 font-bold text-xs px-3 py-1">
                           Pendientes: {salesAll?.filter(s => s.paymentMethod === 'Credito' && s.status === 'PENDIENTE').length || 0}
@@ -6810,11 +6855,21 @@ export default function BillingPage() {
                                         type="button"
                                         size="icon"
                                         variant="outline"
-                                        title={`Estado de Cuenta Desglosado de ${s.customer}`}
-                                        onClick={() => handlePrintCreditStatement('DESGLOSADO', s.customer)}
+                                        title={`Estado de Cuenta (Saldos y Antigüedad) de ${s.customer}`}
+                                        onClick={() => handlePrintCreditStatement('GLOBAL', s.customer)}
                                         className="h-8 w-8 rounded-lg"
                                       >
                                         <Printer size={12} />
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="outline"
+                                        title={`Auxiliar Detallado (Saldo Acumulado) de ${s.customer}`}
+                                        onClick={() => handlePrintCreditStatement('DESGLOSADO', s.customer)}
+                                        className="h-8 w-8 rounded-lg border-indigo-300 text-indigo-600 dark:text-indigo-400"
+                                      >
+                                        <FileText size={12} />
                                       </Button>
                                       <Button 
                                         onClick={() => {
