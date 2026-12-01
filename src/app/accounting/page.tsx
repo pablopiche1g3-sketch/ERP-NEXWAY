@@ -58,6 +58,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { useRouter } from 'next/navigation';
 import { ModeToggle } from '@/components/mode-toggle';
+import {
+  buildSalesByTaxTypeReportHtml,
+  loadPrintBranding,
+  printHtmlDocument,
+  type TaxTypeDocumentRow
+} from '@/lib/print-engine';
 
 // Catálogo de Cuentas Estándar de El Salvador
 const DEFAULT_CATALOG = [
@@ -1191,6 +1197,109 @@ export default function AccountingPage() {
     }
   };
 
+  // Imprimir Listado Oficial de Facturas por Tipo de Impuesto + Cuadro Resumen del período seleccionado
+  const handlePrintTaxTypeSummary = async () => {
+    try {
+      const branding = await loadPrintBranding('billing');
+      const yearNum = Number(filterYear) || new Date().getFullYear();
+      const monthNum = filterMonth === 'ALL' ? 1 : Number(filterMonth) || (new Date().getMonth() + 1);
+      const lastDay = filterMonth === 'ALL'
+        ? `${yearNum}-12-31`
+        : `${yearNum}-${String(monthNum).padStart(2, '0')}-${String(new Date(yearNum, monthNum, 0).getDate()).padStart(2, '0')}`;
+      const firstDay = filterMonth === 'ALL'
+        ? `${yearNum}-01-01`
+        : `${yearNum}-${String(monthNum).padStart(2, '0')}-01`;
+
+      const startMs = new Date(`${firstDay}T00:00:00`).getTime();
+      const endMs = new Date(`${lastDay}T23:59:59.999`).getTime();
+      const ivaDiv = 1 + (settings.ivaRate || 13) / 100;
+
+      const rows: TaxTypeDocumentRow[] = [];
+
+      // 1. Abonos / Recuperaciones desde journal
+      for (const j of journal || []) {
+        const desc = String(j.description || '').toUpperCase();
+        if (desc.includes('CIERRE DIARIO DE CAJA') || desc.includes('ARQUEO')) continue;
+        if (!desc.includes('ABONO') && !desc.includes('COBRO') && !desc.includes('RECUPERAC')) continue;
+        const ts = j.created_at ? new Date(j.created_at).getTime() : 0;
+        if (ts < startMs || ts > endMs) continue;
+        const amt = Number(j.amount || 0);
+        if (!(amt > 0)) continue;
+        const dl = String(j.description || '').toLowerCase();
+        const isCheque = dl.includes('cheque');
+        const isCardTrans = dl.includes('transfer') || dl.includes('tarjeta') || dl.includes('pos') || dl.includes('banco');
+        const isCash = !isCheque && !isCardTrans;
+        const neto = Number((amt / ivaDiv).toFixed(2));
+        const iva = Number((amt - neto).toFixed(2));
+        const docMatch = String(j.description || '').match(/\[([^\]]+)\]/);
+        rows.push({
+          group: 'ABONO',
+          customerName: String(j.description || 'Abono').slice(0, 34),
+          nrcOrNit: '',
+          dateStr: j.created_at ? new Date(j.created_at).toLocaleDateString('es-SV') : firstDay,
+          documentNumber: docMatch ? docMatch[1] : `AB-${String(j.id || '').slice(0, 6)}`,
+          neto,
+          impuesto: iva,
+          exento: 0,
+          noSujeto: 0,
+          percRet: 0,
+          total: amt,
+          credito: 0,
+          efectivo: isCash ? amt : 0,
+          tarjetaTransferencia: isCardTrans ? amt : 0,
+          cheque: isCheque ? amt : 0,
+          isNull: false,
+        });
+      }
+
+      // 2. Ventas CCF y CF filtradas del período
+      const mapSale = (s: any, group: 'CCF' | 'CF'): TaxTypeDocumentRow => {
+        const total = Number(s.total || 0);
+        const neto = Number((total / ivaDiv).toFixed(2));
+        const iva = Number((total - neto).toFixed(2));
+        const statusRaw = String(s.status || '').toUpperCase();
+        const isNull = statusRaw.includes('ANUL') || statusRaw.includes('NUL');
+        const pm = String(s.payment_method || s.paymentMethod || 'Efectivo').toLowerCase();
+        const isCredit = pm.includes('crédito') || pm.includes('credito') || statusRaw === 'PENDIENTE';
+        const isCheque = !isCredit && pm.includes('cheque');
+        const isCardTrans = !isCredit && !isCheque && (pm.includes('tarjeta') || pm.includes('transfer') || pm.includes('pos') || pm.includes('depósito'));
+        const isCash = !isCredit && !isCheque && !isCardTrans;
+        return {
+          group,
+          customerName: String(s.customer || (group === 'CCF' ? 'Contribuyente' : 'Consumidor Final')),
+          nrcOrNit: s.nrc || s.customer_nrc || '',
+          dateStr: s.timestamp ? new Date(s.timestamp).toLocaleDateString('es-SV') : firstDay,
+          documentNumber: String(s.correlative || s.id?.slice(0, 10) || 'S/N'),
+          neto,
+          impuesto: iva,
+          exento: 0,
+          noSujeto: 0,
+          percRet: 0,
+          total,
+          credito: isCredit ? total : 0,
+          efectivo: isCash ? total : 0,
+          tarjetaTransferencia: isCardTrans ? total : 0,
+          cheque: isCheque ? total : 0,
+          isNull,
+        };
+      };
+
+      for (const s of filteredSalesCCF) rows.push(mapSale(s, 'CCF'));
+      for (const s of filteredSalesCF) rows.push(mapSale(s, 'CF'));
+
+      const html = buildSalesByTaxTypeReportHtml({
+        branding,
+        stationName: 'Consolidado',
+        dateFrom: firstDay,
+        dateTo: lastDay,
+        rows,
+      });
+      printHtmlDocument(html, `Listado_Facturas_Impuesto_${filterMonth}_${filterYear}`);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al imprimir', description: err?.message || 'No se pudo generar el listado.' });
+    }
+  };
+
   // Exportar anexo CSV
   const handleExportCSV = (type: 'vcf' | 'vc' | 'compras') => {
     let headers: string[] = [];
@@ -1281,6 +1390,16 @@ export default function AccountingPage() {
         
         <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
           <ModeToggle />
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handlePrintTaxTypeSummary}
+            className="rounded-xl text-xs h-10 font-bold gap-1.5 border-indigo-200 dark:border-indigo-900 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/30 dark:text-indigo-300 dark:hover:bg-indigo-950/60"
+            title="Imprimir Listado de Facturas por Tipo de Impuesto (Abonos, CCF, CF + Cuadro Resumen)"
+          >
+            <Printer size={14} />
+            <span>Listado Impuestos</span>
+          </Button>
           <Button
             type="button"
             variant="outline"

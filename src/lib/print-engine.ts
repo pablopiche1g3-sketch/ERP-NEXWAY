@@ -739,12 +739,23 @@ export function buildPurchaseOrderDocumentHtml(params: {
 }
 
 /* ============================================================================
- * 4. CORTE / ARQUEO DE CAJA (HOJA CARTA)
+ * 4. REPORTE DE CUADRE DE CAJA OFICIAL (HOJA CARTA — ESTILO TECNICOLOR)
  * ============================================================================ */
+export interface CashDeliveryEntry {
+  concept: string;
+  document: string;
+  bankOrExpense: number;
+  income: number;
+  distribution: number;
+  date?: string;
+}
+
 export function buildCashClosingDocumentHtml(params: {
   branding: PrintBranding;
   stationName: string;
   dateStr: string;
+  dateFrom?: string;
+  dateTo?: string;
   outgoingCashier: string;
   incomingCashier?: string;
   salesCash: number;
@@ -752,65 +763,640 @@ export function buildCashClosingDocumentHtml(params: {
   salesTransfer: number;
   salesCredit: number;
   salesCheck: number;
+  salesAutoCort?: number;
+  recoveryCash?: number;
+  recoveryCard?: number;
+  recoveryTransfer?: number;
+  recoveryCheck?: number;
   totalSales: number;
   baseFloat: number;
   physicalCash: number;
   expensesTotal: number;
   difference: number;
+  denominations?: Record<string, number>;
+  baseFloatDenominations?: Record<string, number>;
+  deliveriesAndVouchers?: CashDeliveryEntry[];
   notes?: string;
 }): string {
   const { branding } = params;
+  const shortDate = (params.dateFrom || params.dateStr || new Date().toLocaleDateString('es-SV')).slice(0, 10);
+  const shortDateTo = (params.dateTo || shortDate).slice(0, 10);
+  const displayDate = shortDate.includes('-') ? shortDate.split('-').reverse().join('/') : shortDate;
+  const displayDateTo = shortDateTo.includes('-') ? shortDateTo.split('-').reverse().join('/') : shortDateTo;
+
+  const totalCashIncome = Number((params.salesCash + (params.recoveryCash || 0)).toFixed(2));
+  const totalCardIncome = Number((params.salesCard + (params.recoveryCard || 0)).toFixed(2));
+  const totalTransferIncome = Number((params.salesTransfer + (params.recoveryTransfer || 0)).toFixed(2));
+  const totalCheckIncome = Number((params.salesCheck + (params.recoveryCheck || 0)).toFixed(2));
+  const totalAutoCort = Number((params.salesAutoCort || 0).toFixed(2));
+  const totalVentaYRecup = Number(
+    (totalAutoCort + totalCheckIncome + totalCashIncome + totalCardIncome + totalTransferIncome).toFixed(2)
+  );
+
+  // Combinar denominaciones de fondo base + entrega (o usar las disponibles)
+  const denomKeys = ['100.00', '50.00', '20.00', '10.00', '5.00', '1.00', '0.25', '0.10', '0.05', '0.01'];
+  const combinedDenoms: Record<string, number> = {};
+  const hasBaseDenoms = params.baseFloatDenominations && Object.values(params.baseFloatDenominations).some((v) => Number(v) > 0);
+  const hasCashDenoms = params.denominations && Object.values(params.denominations).some((v) => Number(v) > 0);
+
+  for (const key of denomKeys) {
+    const qBase = hasBaseDenoms ? Number(params.baseFloatDenominations?.[key] || 0) : 0;
+    const qCash = hasCashDenoms ? Number(params.denominations?.[key] || 0) : 0;
+    combinedDenoms[key] = qBase + qCash;
+  }
+
+  let totalDenomDist = 0;
+  const denomRowsHtml = denomKeys
+    .map((key) => {
+      const qty = combinedDenoms[key] || 0;
+      const val = parseFloat(key);
+      const sub = Number((qty * val).toFixed(2));
+      totalDenomDist += sub;
+      const denLabel = val >= 1 ? `$${val.toFixed(0)}` : `$${val.toFixed(2)}`;
+      return `
+        <tr>
+          <td class="indent">Billetes y Monedas ${qty} x ${denLabel}</td>
+          <td></td>
+          <td class="num">0.00</td>
+          <td class="num">0.00</td>
+          <td class="num">${sub.toFixed(2)}</td>
+          <td class="ctr">${esc(displayDate)}</td>
+        </tr>`;
+    })
+    .join('');
+
+  if (totalDenomDist === 0 && (params.baseFloat > 0 || params.physicalCash > 0)) {
+    totalDenomDist = Number((params.baseFloat + params.physicalCash).toFixed(2));
+  }
+
+  // Detalle de entregas, remesas, transferencias, vouchers POS y gastos
+  const detailEntries: CashDeliveryEntry[] = [...(params.deliveriesAndVouchers || [])];
+  if (detailEntries.length === 0) {
+    if (params.physicalCash > 0) {
+      detailEntries.push({
+        concept: 'ENTREGA DE EFECTIVO',
+        document: 'EFECTIVO RECAUDADO EN TURNO',
+        bankOrExpense: params.physicalCash,
+        income: 0,
+        distribution: params.physicalCash,
+        date: displayDate,
+      });
+    }
+    if (totalTransferIncome > 0) {
+      detailEntries.push({
+        concept: 'Transferencias Bancarias',
+        document: 'Depósitos / Transferencias del Día',
+        bankOrExpense: totalTransferIncome,
+        income: 0,
+        distribution: totalTransferIncome,
+        date: displayDate,
+      });
+    }
+    if (totalCardIncome > 0) {
+      detailEntries.push({
+        concept: 'Ventas / Cobros POS Tarjeta',
+        document: 'Vouchers Tarjeta del Día',
+        bankOrExpense: 0,
+        income: 0,
+        distribution: totalCardIncome,
+        date: displayDate,
+      });
+    }
+    if (params.expensesTotal > 0) {
+      detailEntries.push({
+        concept: 'Egresos / Gastos de Caja Menor',
+        document: 'Vales de Caja Chica',
+        bankOrExpense: params.expensesTotal,
+        income: 0,
+        distribution: params.expensesTotal,
+        date: displayDate,
+      });
+    }
+  }
+
+  const totalDetailBanks = detailEntries.reduce((s, e) => s + Number(e.bankOrExpense || 0), 0);
+  const totalDetailIncome = detailEntries.reduce((s, e) => s + Number(e.income || 0), 0);
+  const totalDetailDist = detailEntries.reduce((s, e) => s + Number(e.distribution || 0), 0);
+
+  const detailRowsHtml = detailEntries
+    .map(
+      (e) => `
+      <tr>
+        <td class="indent">${esc(e.concept)}</td>
+        <td>${esc(e.document)}</td>
+        <td class="num">${Number(e.bankOrExpense || 0).toFixed(2)}</td>
+        <td class="num">${Number(e.income || 0).toFixed(2)}</td>
+        <td class="num">${Number(e.distribution || 0).toFixed(2)}</td>
+        <td class="ctr">${esc(e.date || displayDate)}</td>
+      </tr>`
+    )
+    .join('');
+
+  const grandIncome = Number((params.baseFloat + totalVentaYRecup).toFixed(2));
+  const grandDist = Number((params.baseFloat + totalDetailDist).toFixed(2));
+  const cashPlusChecks = Number((totalCashIncome + totalCheckIncome).toFixed(2));
+  const diffColor = Math.abs(params.difference) < 0.01 ? '#15803d' : '#b91c1c';
+
   return `<!DOCTYPE html>
   <html lang="es">
   <head>
     <meta charset="utf-8" />
-    <title>Cierre de Caja - ${esc(params.stationName)}</title>
-    <style>${baseLetterStyles(branding.accentColor, 'letter')}</style>
+    <title>Cuadre de Caja - ${esc(params.stationName)}</title>
+    <style>
+      @page { size: letter portrait; margin: 9mm 10mm; }
+      * { box-sizing: border-box; }
+      body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; font-size: 9.5px; line-height: 1.25; }
+      .header-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 2px; }
+      .main-title { font-size: 13px; font-weight: 900; }
+      .company-sub { font-size: 12px; font-weight: 900; letter-spacing: 0.3px; margin-bottom: 2px; }
+      .station-center { text-align: center; font-size: 12px; font-weight: 900; margin: 2px 0 5px 0; }
+      table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+      th { border-top: 1.2px solid #0f172a; border-bottom: 1.2px solid #0f172a; padding: 3px 4px; text-align: left; font-size: 9px; font-weight: 700; background: #f8fafc; }
+      th.num, td.num { text-align: right; font-family: ui-monospace, Consolas, monospace; }
+      th.ctr, td.ctr { text-align: center; }
+      td { padding: 1.8px 4px; vertical-align: top; }
+      td.indent { padding-left: 10px; }
+      .sec-head td { font-weight: 800; padding-top: 5px; color: #0f172a; }
+      .sub-row td { border-top: 0.8px solid #334155; font-weight: 700; padding-top: 2.5px; padding-bottom: 3.5px; }
+      .grand-box { margin-top: 8px; border-top: 1.5px solid #0f172a; padding-top: 6px; display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; }
+      .sigs-col { width: 38%; padding-top: 12px; }
+      .sig-item { margin-bottom: 22px; display: flex; align-items: flex-end; gap: 6px; }
+      .sig-lbl { font-weight: 700; min-width: 56px; font-size: 9.5px; }
+      .sig-line { flex: 1; border-bottom: 1px solid #0f172a; font-size: 8.5px; color: #475569; padding-bottom: 1px; }
+      .totals-col { width: 60%; }
+      .totals-table td { padding: 2px 4px; font-size: 9.5px; }
+      .double-line { border-top: 1.5px solid #0f172a; border-bottom: 2px double #0f172a; margin-top: 6px; padding-top: 6px; }
+      .summary-grid { width: 68%; margin-left: 16%; font-size: 9.5px; }
+      .summary-grid td { padding: 1.8px 6px; }
+      .notes-strip { margin-top: 6px; padding: 4px 6px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 9px; }
+      .footer-mini { margin-top: 8px; display: flex; justify-content: space-between; font-size: 8px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 4px; }
+    </style>
   </head>
   <body>
-    <div class="doc">
-      ${renderLetterHeader(branding, 'CORTE Y ARQUEO DE CAJA', params.stationName, params.dateStr)}
+    <div class="header-top">
+      <div class="main-title">Reporte de Cuadre de Caja del &nbsp;${esc(displayDate)}&nbsp; al &nbsp;${esc(displayDateTo)}</div>
+      <div style="font-size:8.5px;color:#475569;">Emitido: ${esc(new Date().toLocaleString('es-SV'))}</div>
+    </div>
+    <div class="company-sub">${esc(branding.companyName)}</div>
+    <div class="station-center">Caja *${esc(params.stationName)}</div>
 
-      <div class="grid-2">
-        <div class="info-card">
-          <h4>Responsables de Turno</h4>
-          <div class="info-row"><strong>Cajero Saliente:</strong> ${esc(params.outgoingCashier)}</div>
-          <div class="info-row"><strong>Cajero Entrante / Relevo:</strong> ${esc(params.incomingCashier || 'Cierre Definitivo del Día')}</div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:27%;">Concepto / Banco</th>
+          <th style="width:27%;">Documento</th>
+          <th class="num" style="width:12%;">Bancos / Gastos</th>
+          <th class="num" style="width:12%;">Ingreso</th>
+          <th class="num" style="width:12%;">Distribución</th>
+          <th class="ctr" style="width:10%;">Fecha</th>
+        </tr>
+      </thead>
+      <tbody>
+        <!-- 1. SALDO INICIAL CAJA -->
+        <tr class="sec-head"><td colspan="6">Saldo Inicial Caja</td></tr>
+        <tr>
+          <td class="indent">Fondo Base de Apertura</td>
+          <td></td>
+          <td class="num">0.00</td>
+          <td class="num">${params.baseFloat.toFixed(2)}</td>
+          <td class="num">0.00</td>
+          <td class="ctr">${esc(displayDate)}</td>
+        </tr>
+        <tr class="sub-row">
+          <td></td>
+          <td>Totales 1. Saldo Inicial Caja</td>
+          <td class="num">0.00</td>
+          <td class="num">${params.baseFloat.toFixed(2)}</td>
+          <td class="num">0.00</td>
+          <td></td>
+        </tr>
+
+        <!-- 2. VENTA Y RECUPERACIÓN -->
+        <tr class="sec-head"><td colspan="6">Venta y Recuperación</td></tr>
+        <tr><td class="indent">autoc / cort</td><td></td><td class="num">0.00</td><td class="num">${totalAutoCort.toFixed(2)}</td><td class="num">0.00</td><td class="ctr">${esc(displayDate)}</td></tr>
+        <tr><td class="indent">chq / anticipo</td><td></td><td class="num">0.00</td><td class="num">${totalCheckIncome.toFixed(2)}</td><td class="num">0.00</td><td class="ctr">${esc(displayDate)}</td></tr>
+        <tr><td class="indent">efectivo</td><td>${(params.recoveryCash || 0) > 0 ? `Ventas $${params.salesCash.toFixed(2)} + Abonos $${(params.recoveryCash || 0).toFixed(2)}` : ''}</td><td class="num">0.00</td><td class="num">${totalCashIncome.toFixed(2)}</td><td class="num">0.00</td><td class="ctr">${esc(displayDate)}</td></tr>
+        <tr><td class="indent">tarjeta</td><td>${(params.recoveryCard || 0) > 0 ? `Ventas $${params.salesCard.toFixed(2)} + Abonos $${(params.recoveryCard || 0).toFixed(2)}` : ''}</td><td class="num">0.00</td><td class="num">${totalCardIncome.toFixed(2)}</td><td class="num">0.00</td><td class="ctr">${esc(displayDate)}</td></tr>
+        <tr><td class="indent">transferencia</td><td>${(params.recoveryTransfer || 0) > 0 ? `Ventas $${params.salesTransfer.toFixed(2)} + Abonos $${(params.recoveryTransfer || 0).toFixed(2)}` : ''}</td><td class="num">0.00</td><td class="num">${totalTransferIncome.toFixed(2)}</td><td class="num">0.00</td><td class="ctr">${esc(displayDate)}</td></tr>
+        <tr class="sub-row">
+          <td></td>
+          <td>Totales 2. Venta y Recuperación</td>
+          <td class="num">0.00</td>
+          <td class="num">${totalVentaYRecup.toFixed(2)}</td>
+          <td class="num">0.00</td>
+          <td></td>
+        </tr>
+
+        <!-- 3. EFECTIVO (BILLETES Y MONEDAS) -->
+        <tr class="sec-head"><td colspan="6">Efectivo (Arqueo Físico)</td></tr>
+        ${denomRowsHtml}
+        <tr class="sub-row">
+          <td></td>
+          <td>Totales 3. Efectivo</td>
+          <td class="num">0.00</td>
+          <td class="num">0.00</td>
+          <td class="num">${totalDenomDist.toFixed(2)}</td>
+          <td></td>
+        </tr>
+
+        <!-- 4. TARJETA / REMESA / ENTREGAS -->
+        <tr class="sec-head"><td colspan="6">Tarjeta / Remesa / Entregas</td></tr>
+        ${detailRowsHtml || '<tr><td colspan="6" class="indent" style="color:#64748b;">Sin remesas ni vouchers registrados en el turno.</td></tr>'}
+        <tr class="sub-row">
+          <td></td>
+          <td>Totales 4. Tarjeta / Remesa</td>
+          <td class="num">${totalDetailBanks.toFixed(2)}</td>
+          <td class="num">${totalDetailIncome.toFixed(2)}</td>
+          <td class="num">${totalDetailDist.toFixed(2)}</td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="grand-box">
+      <div class="sigs-col">
+        <div class="sig-item">
+          <span class="sig-lbl">Cajero</span>
+          <div class="sig-line">${esc(params.outgoingCashier)}</div>
         </div>
-        <div class="info-card">
-          <h4>Resumen de Cuadre</h4>
-          <div class="info-row"><strong>Fondo Base de Caja:</strong> <span class="mono">$${params.baseFloat.toFixed(2)}</span></div>
-          <div class="info-row"><strong>Efectivo Físico Contado:</strong> <span class="mono">$${params.physicalCash.toFixed(2)}</span></div>
-          <div class="info-row"><strong>Diferencia:</strong> <strong class="mono" style="color:${Math.abs(params.difference) < 0.01 ? '#15803d' : '#b91c1c'};">${params.difference >= 0 ? '+' : ''}$${params.difference.toFixed(2)}</strong></div>
+        <div class="sig-item" style="margin-bottom:4px;">
+          <span class="sig-lbl">Contador</span>
+          <div class="sig-line">${esc(params.incomingCashier || '')}</div>
         </div>
       </div>
 
-      <table>
-        <thead>
+      <div class="totals-col">
+        <table class="totals-table">
           <tr>
-            <th>Concepto / Medio de Pago</th>
-            <th class="num" style="width:140px;">Monto Sistema</th>
+            <td style="font-weight:700;">Totales:</td>
+            <td class="num" style="font-weight:700;">${totalDetailBanks.toFixed(2)}</td>
+            <td class="num" style="font-weight:700;">${grandIncome.toFixed(2)}</td>
+            <td class="num" style="font-weight:700;">${grandDist.toFixed(2)}</td>
           </tr>
-        </thead>
-        <tbody>
-          <tr><td>Ventas en Efectivo</td><td class="num">$${params.salesCash.toFixed(2)}</td></tr>
-          <tr><td>Ventas con Tarjeta (POS)</td><td class="num">$${params.salesCard.toFixed(2)}</td></tr>
-          <tr><td>Transferencias Bancarias</td><td class="num">$${params.salesTransfer.toFixed(2)}</td></tr>
-          <tr><td>Ventas al Crédito</td><td class="num">$${params.salesCredit.toFixed(2)}</td></tr>
-          <tr><td>Cheques</td><td class="num">$${params.salesCheck.toFixed(2)}</td></tr>
-          <tr><td>Egresos / Gastos de Caja Menor</td><td class="num">-$${params.expensesTotal.toFixed(2)}</td></tr>
-          <tr><td><strong>TOTAL VENTAS DEL TURNO</strong></td><td class="num"><strong>$${params.totalSales.toFixed(2)}</strong></td></tr>
-        </tbody>
-      </table>
-
-      ${params.notes ? `<div class="notes-box" style="margin-bottom:14px;"><strong>Observaciones / Justificación:</strong>\n${esc(params.notes)}</div>` : ''}
-
-      <div class="signatures">
-        <div class="sig-line"><strong>Entrega: Cajero Saliente</strong><br/>${esc(params.outgoingCashier)}</div>
-        <div class="sig-line"><strong>Recibe: Gerencia / Relevo</strong><br/>${esc(params.incomingCashier || 'Firma de Auditoría')}</div>
+          <tr>
+            <td colspan="3" style="font-weight:800;text-align:right;padding-right:10px;">Sobrante - Faltante:</td>
+            <td class="num" style="font-weight:900;color:${diffColor};">${params.difference >= 0 ? '' : '-'}${Math.abs(params.difference).toFixed(2)}</td>
+          </tr>
+        </table>
       </div>
+    </div>
 
-      <div class="footer">${esc(branding.companyName)} — Comprobante oficial de Arqueo y Cierre de Caja.</div>
+    <div class="double-line">
+      <table class="summary-grid">
+        <tr>
+          <td style="font-weight:800;width:18%;">Ingreso:</td>
+          <td style="width:28%;">Efectivo</td>
+          <td class="num" style="width:18%;">${totalCashIncome.toFixed(2)}</td>
+          <td style="width:18%;"></td>
+          <td class="num" style="width:18%;"></td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>Cheque</td>
+          <td class="num">${totalCheckIncome.toFixed(2)}</td>
+          <td></td>
+          <td></td>
+        </tr>
+        <tr>
+          <td></td>
+          <td style="font-weight:700;">Efectivo + Cheques</td>
+          <td class="num"></td>
+          <td style="font-size:8.5px;color:#475569;text-align:right;">Total en Caja:</td>
+          <td class="num" style="font-weight:900;">${cashPlusChecks.toFixed(2)}</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>Tarjeta (POS)</td>
+          <td class="num">${totalCardIncome.toFixed(2)}</td>
+          <td style="font-size:8.5px;color:#475569;text-align:right;">Transferencia:</td>
+          <td class="num">${totalTransferIncome.toFixed(2)}</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>Ventas al Crédito (CxC)</td>
+          <td class="num">${params.salesCredit.toFixed(2)}</td>
+          <td style="font-size:8.5px;color:#475569;text-align:right;">Gastos Caja:</td>
+          <td class="num">-${params.expensesTotal.toFixed(2)}</td>
+        </tr>
+      </table>
+    </div>
+
+    ${params.notes ? `<div class="notes-strip"><strong>Observaciones / Justificación:</strong> ${esc(params.notes)}</div>` : ''}
+
+    <div class="footer-mini">
+      <span>${esc(branding.companyName)} · ERP NEXWAY — Reporte Oficial de Cuadre de Caja</span>
+      <span>Caja: ${esc(params.stationName)}</span>
+    </div>
+  </body>
+  </html>`;
+}
+
+/* ============================================================================
+ * 4B. LISTADO DE FACTURAS POR TIPO DE IMPUESTO + CUADRO RESUMEN (HORIZONTAL)
+ * ============================================================================ */
+export interface TaxTypeDocumentRow {
+  group: 'ABONO' | 'CCF' | 'CF' | 'NC';
+  customerName: string;
+  nrcOrNit?: string;
+  dateStr: string;
+  documentNumber: string;
+  neto: number;
+  impuesto: number;
+  exento: number;
+  noSujeto: number;
+  percRet: number;
+  total: number;
+  credito: number;
+  efectivo: number;
+  tarjetaTransferencia: number;
+  cheque: number;
+  isNull?: boolean;
+}
+
+export function buildSalesByTaxTypeReportHtml(params: {
+  branding: PrintBranding;
+  stationName: string;
+  dateFrom: string;
+  dateTo: string;
+  rows: TaxTypeDocumentRow[];
+}): string {
+  const { branding, stationName, dateFrom, dateTo, rows } = params;
+  const fmtD = (iso: string) => (iso && iso.includes('-') ? iso.slice(0, 10).split('-').reverse().join('/') : iso || '');
+  const dFrom = fmtD(dateFrom);
+  const dTo = fmtD(dateTo);
+
+  const sumGroup = (list: TaxTypeDocumentRow[]) => {
+    const valid = list.filter((r) => !r.isNull);
+    return {
+      count: list.length,
+      nullCount: list.filter((r) => r.isNull).length,
+      firstDoc: list[0]?.documentNumber || '—',
+      lastDoc: list[list.length - 1]?.documentNumber || '—',
+      neto: valid.reduce((s, r) => s + Number(r.neto || 0), 0),
+      impuesto: valid.reduce((s, r) => s + Number(r.impuesto || 0), 0),
+      exento: valid.reduce((s, r) => s + Number(r.exento || 0), 0),
+      noSujeto: valid.reduce((s, r) => s + Number(r.noSujeto || 0), 0),
+      percRet: valid.reduce((s, r) => s + Number(r.percRet || 0), 0),
+      total: valid.reduce((s, r) => s + Number(r.total || 0), 0),
+      credito: valid.reduce((s, r) => s + Number(r.credito || 0), 0),
+      efectivo: valid.reduce((s, r) => s + Number(r.efectivo || 0), 0),
+      tarjetaTransferencia: valid.reduce((s, r) => s + Number(r.tarjetaTransferencia || 0), 0),
+      cheque: valid.reduce((s, r) => s + Number(r.cheque || 0), 0),
+    };
+  };
+
+  const abonos = rows.filter((r) => r.group === 'ABONO');
+  const ccfs = rows.filter((r) => r.group === 'CCF');
+  const cfs = rows.filter((r) => r.group === 'CF');
+  const ncs = rows.filter((r) => r.group === 'NC');
+
+  const renderSection = (title: string, labelShort: string, list: TaxTypeDocumentRow[]) => {
+    if (list.length === 0) return '';
+    const st = sumGroup(list);
+    const bodyHtml = list
+      .map(
+        (r) => `
+        <tr class="${r.isNull ? 'null-row' : ''}">
+          <td class="cust">${esc(r.customerName)}</td>
+          <td class="mono">${esc(r.nrcOrNit || '')}</td>
+          <td class="ctr">${esc(r.dateStr)}</td>
+          <td class="mono">${esc(r.documentNumber)}</td>
+          <td class="num">${r.isNull ? '0.00' : r.neto.toFixed(2)}</td>
+          <td class="num">${r.isNull ? '0.00' : r.impuesto.toFixed(2)}</td>
+          <td class="num">${r.isNull ? '0.00' : r.exento.toFixed(2)}</td>
+          <td class="num">${r.isNull ? '0.00' : r.noSujeto.toFixed(2)}</td>
+          <td class="num">${r.isNull ? '0.00' : r.percRet.toFixed(2)}</td>
+          <td class="num bold">${r.isNull ? '0.00' : r.total.toFixed(2)}</td>
+          <td class="num">${r.isNull ? '0.00' : r.credito.toFixed(2)}</td>
+          <td class="num">${r.isNull ? '0.00' : r.efectivo.toFixed(2)}</td>
+          <td class="num">${r.isNull ? '0.00' : r.tarjetaTransferencia.toFixed(2)}</td>
+          <td class="num">${r.isNull ? '0.00' : r.cheque.toFixed(2)}</td>
+          <td class="ctr">${r.isNull ? 'SI' : ''}</td>
+        </tr>`
+      )
+      .join('');
+
+    return `
+      <tr class="group-title"><td colspan="15">Movimiento: ${esc(title)}</td></tr>
+      ${bodyHtml}
+      <tr class="group-subtotal-top">
+        <td colspan="4"><strong>Líneas ${st.count} Monto ${esc(labelShort)}</strong></td>
+        <td class="num bold">${st.neto.toFixed(2)}</td>
+        <td class="num bold">${st.impuesto.toFixed(2)}</td>
+        <td class="num bold">${st.exento.toFixed(2)}</td>
+        <td class="num bold">${st.noSujeto.toFixed(2)}</td>
+        <td class="num bold">${st.percRet.toFixed(2)}</td>
+        <td class="num bold">${st.total.toFixed(2)}</td>
+        <td class="num bold">${st.credito.toFixed(2)}</td>
+        <td class="num bold">${st.efectivo.toFixed(2)}</td>
+        <td class="num bold">${st.tarjetaTransferencia.toFixed(2)}</td>
+        <td class="num bold">${st.cheque.toFixed(2)}</td>
+        <td></td>
+      </tr>
+      <tr class="group-subtotal-bot">
+        <td colspan="4">Documentos del: <span class="mono">${esc(st.firstDoc)}</span> al <span class="mono">${esc(st.lastDoc)}</span></td>
+        <td colspan="4">Total Líneas ------&gt; <strong>${st.count}</strong></td>
+        <td class="num">0.00</td>
+        <td colspan="6" style="text-align:right;">Documentos Nulos: <strong>${st.nullCount}</strong></td>
+      </tr>`;
+  };
+
+  const stAbono = sumGroup(abonos);
+  const stSales = sumGroup([...ccfs, ...cfs]);
+  const stNc = sumGroup(ncs);
+  const totalVentasNeto = Number((stSales.neto - stNc.neto).toFixed(2));
+  const totalVentasIva = Number((stSales.impuesto - stNc.impuesto).toFixed(2));
+  const totalVentasExento = Number((stSales.exento - stNc.exento).toFixed(2));
+  const totalVentasNoSuj = Number((stSales.noSujeto - stNc.noSujeto).toFixed(2));
+  const totalVentasPerc = Number((stSales.percRet - stNc.percRet).toFixed(2));
+  const totalVentasTotal = Number((stSales.total - stNc.total).toFixed(2));
+  const totalVentasCred = Number((stSales.credito - stNc.credito).toFixed(2));
+  const totalVentasEfec = Number((stSales.efectivo - stNc.efectivo).toFixed(2));
+  const totalVentasTarj = Number((stSales.tarjetaTransferencia - stNc.tarjetaTransferencia).toFixed(2));
+  const totalVentasChq = Number((stSales.cheque - stNc.cheque).toFixed(2));
+
+  const grandTotal = Number((totalVentasTotal + stAbono.total).toFixed(2));
+  const grandCredito = Number((totalVentasCred + stAbono.credito).toFixed(2));
+  const grandEfectivo = Number((totalVentasEfec + stAbono.efectivo).toFixed(2));
+  const grandTarjTrans = Number((totalVentasTarj + stAbono.tarjetaTransferencia).toFixed(2));
+  const grandCheque = Number((totalVentasChq + stAbono.cheque).toFixed(2));
+  const totalEnCaja = Number((grandEfectivo + grandCheque).toFixed(2));
+
+  const printedAt = new Date().toLocaleString('es-SV');
+
+  return `<!DOCTYPE html>
+  <html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <title>Listado de Facturas por Tipo Impuesto (${dFrom} al ${dTo})</title>
+    <style>
+      @page { size: letter landscape; margin: 9mm 9mm; }
+      * { box-sizing: border-box; }
+      body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; font-size: 8.5px; line-height: 1.25; }
+      .company { font-size: 13px; font-weight: 900; letter-spacing: 0.3px; }
+      .title-row { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 5px; }
+      .title-main { font-size: 11.5px; font-weight: 900; }
+      table.list { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+      table.list thead th { border-top: 1.3px solid #0f172a; border-bottom: 1.3px solid #0f172a; padding: 3px 3px; font-size: 8px; font-weight: 700; text-align: left; background: #f8fafc; }
+      table.list thead th.num, td.num { text-align: right; font-family: ui-monospace, Consolas, monospace; }
+      table.list thead th.ctr, td.ctr { text-align: center; }
+      table.list td { padding: 1.8px 3px; white-space: nowrap; }
+      td.cust { max-width: 155px; overflow: hidden; text-overflow: ellipsis; }
+      td.mono, .mono { font-family: ui-monospace, Consolas, monospace; }
+      .bold { font-weight: 700; }
+      .null-row td { color: #94a3b8; text-decoration: line-through; }
+      .group-title td { font-weight: 800; padding-top: 6px; padding-bottom: 2px; font-size: 8.8px; color: #0f172a; }
+      .group-subtotal-top td { border-top: 1px solid #0f172a; padding-top: 3px; background: #f8fafc; }
+      .group-subtotal-bot td { border-bottom: 1px solid #0f172a; padding-bottom: 3px; margin-bottom: 4px; font-size: 8px; color: #334155; background: #f8fafc; }
+      .summary-wrap { margin-top: 12px; page-break-inside: avoid; }
+      .summary-title { text-align: center; font-size: 11px; font-weight: 900; letter-spacing: 0.6px; margin-bottom: 4px; }
+      .summary-box { border: 1.2px solid #0f172a; border-radius: 6px; overflow: hidden; }
+      table.summary { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+      table.summary th { border-bottom: 1px solid #0f172a; padding: 3px 4px; font-size: 8px; background: #f8fafc; text-align: right; }
+      table.summary th:first-child { text-align: left; }
+      table.summary td { padding: 2.5px 4px; font-size: 8.5px; }
+      .sum-lbl td { font-weight: 700; padding-top: 4px; color: #334155; }
+      .sum-line td { border-top: 0.8px solid #64748b; font-weight: 700; }
+      .sum-grand td { border-top: 1.3px solid #0f172a; border-bottom: 2px double #0f172a; font-weight: 900; font-size: 9px; background: #f8fafc; }
+      .caja-row td { font-weight: 900; font-size: 9.5px; padding: 5px 6px; color: #0f172a; }
+      .footer-bar { margin-top: 8px; border-top: 1px solid #0f172a; padding-top: 3px; display: flex; justify-content: space-between; font-size: 8px; color: #475569; }
+    </style>
+  </head>
+  <body>
+    <div class="company">${esc(branding.companyName)}</div>
+    <div class="title-row">
+      <div class="title-main">Listado de Facturas por Tipo Impuesto del &nbsp;${esc(dFrom)}&nbsp; al &nbsp;${esc(dTo)} &nbsp;·&nbsp; ${esc(stationName)}</div>
+      <div style="font-size:8.5px;font-weight:700;">Expresado en Dólares (USD)</div>
+    </div>
+
+    <table class="list">
+      <thead>
+        <tr>
+          <th>Cliente</th>
+          <th>Registro</th>
+          <th class="ctr">Fecha</th>
+          <th>Documento</th>
+          <th class="num">Neto</th>
+          <th class="num">Impuesto</th>
+          <th class="num">Exento</th>
+          <th class="num">No Sujeto</th>
+          <th class="num">Perc/Ret</th>
+          <th class="num">TOTAL</th>
+          <th class="num">Crédito</th>
+          <th class="num">Efectivo</th>
+          <th class="num">Tarjeta/Transf.</th>
+          <th class="num">Cheque</th>
+          <th class="ctr">Nula</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${renderSection(`Abono Factura - ${stationName}`, `Abono Factura-${stationName}`, abonos)}
+        ${renderSection(`Comprobante Crédito Fiscal (CCF) - ${stationName}`, `CCF-${stationName}`, ccfs)}
+        ${renderSection(`Factura Consumidor Final (CF) - ${stationName}`, `Factura-${stationName}`, cfs)}
+        ${renderSection(`Notas de Crédito / Devoluciones - ${stationName}`, `NC-${stationName}`, ncs)}
+        ${rows.length === 0 ? '<tr><td colspan="15" class="ctr" style="padding:18px;color:#64748b;">No existen documentos registrados en el rango de fechas seleccionado.</td></tr>' : ''}
+      </tbody>
+    </table>
+
+    <div class="summary-wrap">
+      <div class="summary-title">CUADRO RESUMEN</div>
+      <div class="summary-box">
+        <table class="summary">
+          <thead>
+            <tr>
+              <th style="width:20%;">Concepto</th>
+              <th class="num">Valor Afecto</th>
+              <th class="num">Impuesto</th>
+              <th class="num">Exento</th>
+              <th class="num">No Sujeto</th>
+              <th class="num">Perc/Ret</th>
+              <th class="num">TOTAL</th>
+              <th class="num">Venta Crédito</th>
+              <th class="num">Efectivo</th>
+              <th class="num">Tarj./Transf.</th>
+              <th class="num">Cheque</th>
+              <th class="ctr">Doc. Nulos</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Sub Total Devoluciones, Notas de Crédito, Anulaciones</strong></td>
+              <td class="num">${stNc.neto.toFixed(2)}</td>
+              <td class="num">${stNc.impuesto.toFixed(2)}</td>
+              <td class="num">${stNc.exento.toFixed(2)}</td>
+              <td class="num">${stNc.noSujeto.toFixed(2)}</td>
+              <td class="num">${stNc.percRet.toFixed(2)}</td>
+              <td class="num bold">${stNc.total.toFixed(2)}</td>
+              <td class="num">${stNc.credito.toFixed(2)}</td>
+              <td class="num">${stNc.efectivo.toFixed(2)}</td>
+              <td class="num">${stNc.tarjetaTransferencia.toFixed(2)}</td>
+              <td class="num">${stNc.cheque.toFixed(2)}</td>
+              <td class="ctr">${stNc.nullCount}</td>
+            </tr>
+            <tr>
+              <td><strong>Sub Total Ventas (CCF + CF)</strong></td>
+              <td class="num">${stSales.neto.toFixed(2)}</td>
+              <td class="num">${stSales.impuesto.toFixed(2)}</td>
+              <td class="num">${stSales.exento.toFixed(2)}</td>
+              <td class="num">${stSales.noSujeto.toFixed(2)}</td>
+              <td class="num">${stSales.percRet.toFixed(2)}</td>
+              <td class="num bold">${stSales.total.toFixed(2)}</td>
+              <td class="num">${stSales.credito.toFixed(2)}</td>
+              <td class="num">${stSales.efectivo.toFixed(2)}</td>
+              <td class="num">${stSales.tarjetaTransferencia.toFixed(2)}</td>
+              <td class="num">${stSales.cheque.toFixed(2)}</td>
+              <td class="ctr">${stSales.nullCount}</td>
+            </tr>
+            <tr class="sum-line">
+              <td>= Total Ventas Netas</td>
+              <td class="num">${totalVentasNeto.toFixed(2)}</td>
+              <td class="num">${totalVentasIva.toFixed(2)}</td>
+              <td class="num">${totalVentasExento.toFixed(2)}</td>
+              <td class="num">${totalVentasNoSuj.toFixed(2)}</td>
+              <td class="num">${totalVentasPerc.toFixed(2)}</td>
+              <td class="num">${totalVentasTotal.toFixed(2)}</td>
+              <td class="num">${totalVentasCred.toFixed(2)}</td>
+              <td class="num">${totalVentasEfec.toFixed(2)}</td>
+              <td class="num">${totalVentasTarj.toFixed(2)}</td>
+              <td class="num">${totalVentasChq.toFixed(2)}</td>
+              <td class="ctr">${stSales.nullCount}</td>
+            </tr>
+            <tr>
+              <td><strong>+ Total Recuperación (Abonos)</strong></td>
+              <td class="num">${stAbono.neto.toFixed(2)}</td>
+              <td class="num">${stAbono.impuesto.toFixed(2)}</td>
+              <td class="num">${stAbono.exento.toFixed(2)}</td>
+              <td class="num">${stAbono.noSujeto.toFixed(2)}</td>
+              <td class="num">${stAbono.percRet.toFixed(2)}</td>
+              <td class="num bold">${stAbono.total.toFixed(2)}</td>
+              <td class="num">${stAbono.credito.toFixed(2)}</td>
+              <td class="num">${stAbono.efectivo.toFixed(2)}</td>
+              <td class="num">${stAbono.tarjetaTransferencia.toFixed(2)}</td>
+              <td class="num">${stAbono.cheque.toFixed(2)}</td>
+              <td class="ctr">${stAbono.nullCount}</td>
+            </tr>
+            <tr class="sum-grand">
+              <td>= Total General</td>
+              <td colspan="5"></td>
+              <td class="num">${grandTotal.toFixed(2)}</td>
+              <td class="num">${grandCredito.toFixed(2)}</td>
+              <td class="num">${grandEfectivo.toFixed(2)}</td>
+              <td class="num">${grandTarjTrans.toFixed(2)}</td>
+              <td class="num">${grandCheque.toFixed(2)}</td>
+              <td></td>
+            </tr>
+            <tr class="caja-row">
+              <td colspan="10" style="text-align:right;padding-right:12px;">= Total en Caja (Cheques + Efectivo):</td>
+              <td class="num" colspan="2" style="text-align:right;font-size:10.5px;">$${totalEnCaja.toFixed(2)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="footer-bar">
+      <span>ERP NEXWAY · ${esc(branding.companyName)}</span>
+      <span>Fecha de emisión: ${esc(printedAt)}</span>
     </div>
   </body>
   </html>`;

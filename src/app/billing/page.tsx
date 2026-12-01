@@ -51,8 +51,11 @@ import {
   RefreshCw,
   Wifi,
   WifiOff,
-  CloudOff
+  CloudOff,
+  FileSpreadsheet,
+  Banknote
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { fetchSystemAppUsers } from '@/lib/session-operator';
 import {
   loadProductFractionRules,
@@ -77,8 +80,11 @@ import {
   buildAccountStatementHtml,
   buildCashClosingDocumentHtml,
   buildInvoiceDocumentHtml,
+  buildSalesByTaxTypeReportHtml,
   loadPrintBranding,
-  printHtmlDocument
+  printHtmlDocument,
+  type CashDeliveryEntry,
+  type TaxTypeDocumentRow
 } from '@/lib/print-engine';
 import {
   cacheOfflineCatalog,
@@ -883,22 +889,39 @@ export default function BillingPage() {
       const salesCredit = Number(closing.system_credit_sales || 0);
       const salesCheck = Number(closing.system_check_sales || 0);
       const totalSalesVal = salesCash + salesCard + salesTransfer + salesCredit + salesCheck;
+      const savedMeta = closing.denominations?._meta || {};
+      const savedDeliveries: CashDeliveryEntry[] = Array.isArray(savedMeta.cash_deliveries)
+        ? savedMeta.cash_deliveries.map((d: any) => ({
+            concept: String(d.concept || 'ENTREGA DE EFECTIVO'),
+            document: String(d.recipient || 'EFECTIVO A GERENCIA'),
+            bankOrExpense: Number(d.amount || 0),
+            income: 0,
+            distribution: Number(d.amount || 0),
+            date: closing.date || '',
+          }))
+        : [];
       const html = buildCashClosingDocumentHtml({
         branding,
-        stationName: closing.station_name || 'Caja Principal',
+        stationName: closing.station_name || activeStation?.name || 'Caja Principal',
         dateStr: closing.date || new Date().toLocaleDateString('es-SV'),
+        dateFrom: closing.date || undefined,
+        dateTo: closing.date || undefined,
         outgoingCashier: closing.closed_by || 'Cajero',
+        incomingCashier: savedMeta.incoming_cashier || undefined,
         salesCash,
         salesCard,
         salesTransfer,
         salesCredit,
         salesCheck,
         totalSales: totalSalesVal,
-        baseFloat: Number(closing.initial_float || 0),
-        physicalCash: Number(closing.physical_cash_found || 0),
-        expensesTotal: Number(closing.expenses_total || 0),
-        difference: Number(closing.cash_difference || 0),
-        notes: closing.notes || '',
+        baseFloat: Number(closing.cash_float ?? closing.initial_float ?? 0),
+        physicalCash: Number(savedMeta.delivery_cash_counted ?? closing.physical_cash_found ?? 0),
+        expensesTotal: Number(closing.expenses ?? closing.expenses_total ?? 0),
+        difference: Number(closing.difference ?? closing.cash_difference ?? 0),
+        denominations: closing.denominations || undefined,
+        baseFloatDenominations: savedMeta.base_float_denominations || undefined,
+        deliveriesAndVouchers: savedDeliveries.length > 0 ? savedDeliveries : undefined,
+        notes: savedMeta.closing_note || closing.notes || '',
       });
       printHtmlDocument(html, `Cierre_Caja_${closing.date || 'reporte'}`);
     } catch (err: any) {
@@ -1005,6 +1028,17 @@ export default function BillingPage() {
   const [expenses, setExpenses] = useState<{description: string, amount: number}[]>([]);
   const [expenseDesc, setExpenseDesc] = useState('');
   const [expenseAmount, setExpenseAmount] = useState('');
+
+  // Entregas parciales de efectivo / remesas (para Cuadre de Caja oficial)
+  const [cashDeliveries, setCashDeliveries] = useState<{ concept: string; recipient: string; amount: number }[]>([]);
+  const [showDeliveriesBox, setShowDeliveriesBox] = useState<boolean>(false);
+  const [deliveryConcept, setDeliveryConcept] = useState<string>('1ª ENTREGA');
+  const [deliveryRecipient, setDeliveryRecipient] = useState<string>('EFECTIVO A GERENCIA');
+  const [deliveryAmount, setDeliveryAmount] = useState<string>('');
+
+  // Rango de fechas para Listado de Facturas por Tipo de Impuesto
+  const [taxReportFrom, setTaxReportFrom] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [taxReportTo, setTaxReportTo] = useState<string>(() => new Date().toISOString().slice(0, 10));
 
   const [physicalCard, setPhysicalCard] = useState<number>(0);
   const [physicalTransfer, setPhysicalTransfer] = useState<number>(0);
@@ -3528,7 +3562,8 @@ export default function BillingPage() {
           delivery_cash_counted: countedDeliveryCash,
           delivery_cash_expected: expectedDeliveryCash,
           closing_note: closingDifferenceNote.trim() || diffLabel,
-          incoming_cashier: incomingUser
+          incoming_cashier: incomingUser,
+          cash_deliveries: cashDeliveries
         }
       };
 
@@ -3600,6 +3635,7 @@ export default function BillingPage() {
       setBaseFloatDirectAmount('');
       setClosingDifferenceNote('');
       setExpenses([]);
+      setCashDeliveries([]);
       setPhysicalCard(0);
       setPhysicalTransfer(0);
       setPhysicalCredit(0);
@@ -3627,12 +3663,377 @@ export default function BillingPage() {
     }
   };
 
+  const addCashDelivery = () => {
+    const amt = parseFloat(deliveryAmount);
+    if (!deliveryConcept.trim() || isNaN(amt) || amt <= 0) return;
+    const nextIdx = cashDeliveries.length + 2;
+    setCashDeliveries((prev) => [
+      ...prev,
+      {
+        concept: deliveryConcept.trim(),
+        recipient: deliveryRecipient.trim() || 'EFECTIVO A GERENCIA',
+        amount: Number(amt.toFixed(2)),
+      },
+    ]);
+    setDeliveryConcept(`${nextIdx}ª ENTREGA`);
+    setDeliveryAmount('');
+  };
+
+  const buildTaxTypeRowsForRange = (dateFromIso: string, dateToIso: string): TaxTypeDocumentRow[] => {
+    const startMs = new Date(`${dateFromIso}T00:00:00`).getTime();
+    const endMs = new Date(`${dateToIso}T23:59:59.999`).getTime();
+    const customerMap = new Map<string, any>();
+    for (const c of customers || []) {
+      if (c?.name) customerMap.set(String(c.name).trim().toLowerCase(), c);
+    }
+
+    const rows: TaxTypeDocumentRow[] = [];
+
+    // 1. Abonos / Recuperación de Créditos del rango
+    const abonosInRange = (journalPayments || []).filter((j) => {
+      const desc = String(j.description || '').toUpperCase();
+      if (desc.includes('CIERRE DIARIO DE CAJA') || desc.includes('ARQUEO')) return false;
+      if (!desc.includes('ABONO') && !desc.includes('COBRO') && !desc.includes('RECUPERAC')) return false;
+      const t = j.created_at ? new Date(j.created_at).getTime() : 0;
+      return t >= startMs && t <= endMs;
+    });
+
+    for (const ab of abonosInRange) {
+      const amt = Number(ab.amount || 0);
+      if (!(amt > 0)) continue;
+      const desc = String(ab.description || '');
+      const docMatch = desc.match(/\[([^\]]+)\]/);
+      const docNum = docMatch ? docMatch[1] : `AB-${String(ab.id || '').slice(0, 6)}`;
+      const custMatch = desc.match(/Cliente:\s*([^|–-]+)/i);
+      const custName = custMatch ? custMatch[1].trim() : desc.slice(0, 32);
+      const custObj = customerMap.get(custName.toLowerCase());
+      const descLower = desc.toLowerCase();
+      const isCheque = descLower.includes('cheque');
+      const isCardOrTrans =
+        descLower.includes('transfer') ||
+        descLower.includes('tarjeta') ||
+        descLower.includes('pos') ||
+        descLower.includes('banco');
+      const isCash = !isCheque && !isCardOrTrans;
+      const neto = Number((amt / 1.13).toFixed(2));
+      const iva = Number((amt - neto).toFixed(2));
+      const dt = ab.created_at ? new Date(ab.created_at).toLocaleDateString('es-SV') : dateFromIso;
+
+      rows.push({
+        group: 'ABONO',
+        customerName: custName || 'Abono Cliente',
+        nrcOrNit: custObj?.nrc || custObj?.nit || '',
+        dateStr: dt,
+        documentNumber: docNum,
+        neto,
+        impuesto: iva,
+        exento: 0,
+        noSujeto: 0,
+        percRet: 0,
+        total: amt,
+        credito: 0,
+        efectivo: isCash ? amt : 0,
+        tarjetaTransferencia: isCardOrTrans ? amt : 0,
+        cheque: isCheque ? amt : 0,
+        isNull: false,
+      });
+    }
+
+    // 2. Ventas (CCF, CF y NC) del rango
+    const salesInRange = (salesAll || [])
+      .filter((s) => {
+        const rawTs = s.timestamp || s.created_at;
+        if (!rawTs) return false;
+        const t = new Date(rawTs).getTime();
+        return t >= startMs && t <= endMs;
+      })
+      .sort((a, b) => new Date(a.timestamp || a.created_at || 0).getTime() - new Date(b.timestamp || b.created_at || 0).getTime());
+
+    for (const s of salesInRange) {
+      const total = Number(s.total || 0);
+      const docTypeRaw = String(s.type || s.document_type || 'CF').toUpperCase();
+      const statusRaw = String(s.status || '').toUpperCase();
+      const isNull = statusRaw.includes('ANUL') || statusRaw.includes('NUL') || statusRaw.includes('CANCEL');
+      const group: TaxTypeDocumentRow['group'] =
+        docTypeRaw.includes('NC') || docTypeRaw.includes('NOTA')
+          ? 'NC'
+          : docTypeRaw.includes('CCF') || docTypeRaw.includes('CREDITO')
+          ? 'CCF'
+          : 'CF';
+
+      const custName = String(s.customer || 'Consumidor Final').trim();
+      const custObj = customerMap.get(custName.toLowerCase());
+      const pm = String(s.payment_method || s.paymentMethod || 'Efectivo').toLowerCase();
+      const isCredit = pm.includes('crédito') || pm.includes('credito') || statusRaw === 'PENDIENTE';
+      const isCheque = !isCredit && pm.includes('cheque');
+      const isCardOrTrans =
+        !isCredit &&
+        !isCheque &&
+        (pm.includes('tarjeta') || pm.includes('transfer') || pm.includes('pos') || pm.includes('depósito') || pm.includes('deposito'));
+      const isCash = !isCredit && !isCheque && !isCardOrTrans;
+
+      const neto = Number((total / 1.13).toFixed(2));
+      const iva = Number((total - neto).toFixed(2));
+      const dt = (s.timestamp || s.created_at)
+        ? new Date(s.timestamp || s.created_at).toLocaleDateString('es-SV')
+        : dateFromIso;
+
+      rows.push({
+        group,
+        customerName: custName,
+        nrcOrNit: custObj?.nrc || custObj?.nit || s.customer_nrc || '',
+        dateStr: dt,
+        documentNumber: String(s.correlative || s.id?.slice(0, 10) || 'S/N'),
+        neto,
+        impuesto: iva,
+        exento: 0,
+        noSujeto: 0,
+        percRet: 0,
+        total,
+        credito: isCredit ? total : 0,
+        efectivo: isCash ? total : 0,
+        tarjetaTransferencia: isCardOrTrans ? total : 0,
+        cheque: isCheque ? total : 0,
+        isNull,
+      });
+    }
+
+    return rows;
+  };
+
+  const handlePrintTaxTypeReport = async (overrideFrom?: string, overrideTo?: string) => {
+    try {
+      const from = overrideFrom || taxReportFrom || new Date().toISOString().slice(0, 10);
+      const to = overrideTo || taxReportTo || from;
+      const branding = await loadPrintBranding('billing');
+      const rows = buildTaxTypeRowsForRange(from, to);
+      const html = buildSalesByTaxTypeReportHtml({
+        branding,
+        stationName: activeStation?.name || 'Matriz',
+        dateFrom: from,
+        dateTo: to,
+        rows,
+      });
+      printHtmlDocument(html, `Listado_Facturas_Impuesto_${from}_al_${to}`);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al generar reporte', description: err?.message || 'No se pudo generar el listado.' });
+    }
+  };
+
+  const handleExportTaxTypeExcel = (overrideFrom?: string, overrideTo?: string) => {
+    try {
+      const from = overrideFrom || taxReportFrom || new Date().toISOString().slice(0, 10);
+      const to = overrideTo || taxReportTo || from;
+      const rows = buildTaxTypeRowsForRange(from, to);
+      const detailSheetRows = rows.map((r) => ({
+        Movimiento: r.group === 'ABONO' ? 'Abono Factura' : r.group === 'CCF' ? 'CCF' : r.group === 'NC' ? 'Nota Crédito' : 'Factura CF',
+        Cliente: r.customerName,
+        'Registro / NRC': r.nrcOrNit || '',
+        Fecha: r.dateStr,
+        Documento: r.documentNumber,
+        Neto: r.isNull ? 0 : r.neto,
+        Impuesto: r.isNull ? 0 : r.impuesto,
+        Exento: r.isNull ? 0 : r.exento,
+        'No Sujeto': r.isNull ? 0 : r.noSujeto,
+        'Perc / Ret': r.isNull ? 0 : r.percRet,
+        TOTAL: r.isNull ? 0 : r.total,
+        Crédito: r.isNull ? 0 : r.credito,
+        Efectivo: r.isNull ? 0 : r.efectivo,
+        'Tarjeta / Transferencia': r.isNull ? 0 : r.tarjetaTransferencia,
+        Cheque: r.isNull ? 0 : r.cheque,
+        Nula: r.isNull ? 'SI' : 'NO',
+      }));
+
+      const validSales = rows.filter((r) => (r.group === 'CCF' || r.group === 'CF') && !r.isNull);
+      const validAbonos = rows.filter((r) => r.group === 'ABONO' && !r.isNull);
+      const validNc = rows.filter((r) => r.group === 'NC' && !r.isNull);
+      const sumField = (arr: TaxTypeDocumentRow[], key: keyof TaxTypeDocumentRow) =>
+        Number(arr.reduce((s, x) => s + Number(x[key] || 0), 0).toFixed(2));
+
+      const summarySheetRows = [
+        {
+          Concepto: 'Sub Total Devoluciones / NC',
+          Neto: sumField(validNc, 'neto'),
+          Impuesto: sumField(validNc, 'impuesto'),
+          TOTAL: sumField(validNc, 'total'),
+          Crédito: sumField(validNc, 'credito'),
+          Efectivo: sumField(validNc, 'efectivo'),
+          'Tarjeta / Transf.': sumField(validNc, 'tarjetaTransferencia'),
+          Cheque: sumField(validNc, 'cheque'),
+        },
+        {
+          Concepto: 'Sub Total Ventas (CCF + CF)',
+          Neto: sumField(validSales, 'neto'),
+          Impuesto: sumField(validSales, 'impuesto'),
+          TOTAL: sumField(validSales, 'total'),
+          Crédito: sumField(validSales, 'credito'),
+          Efectivo: sumField(validSales, 'efectivo'),
+          'Tarjeta / Transf.': sumField(validSales, 'tarjetaTransferencia'),
+          Cheque: sumField(validSales, 'cheque'),
+        },
+        {
+          Concepto: '+ Total Recuperación (Abonos)',
+          Neto: sumField(validAbonos, 'neto'),
+          Impuesto: sumField(validAbonos, 'impuesto'),
+          TOTAL: sumField(validAbonos, 'total'),
+          Crédito: sumField(validAbonos, 'credito'),
+          Efectivo: sumField(validAbonos, 'efectivo'),
+          'Tarjeta / Transf.': sumField(validAbonos, 'tarjetaTransferencia'),
+          Cheque: sumField(validAbonos, 'cheque'),
+        },
+        {
+          Concepto: '= Total en Caja (Cheques + Efectivo)',
+          Neto: '',
+          Impuesto: '',
+          TOTAL: Number((sumField(validSales, 'efectivo') + sumField(validAbonos, 'efectivo') + sumField(validSales, 'cheque') + sumField(validAbonos, 'cheque') - sumField(validNc, 'efectivo')).toFixed(2)),
+          Crédito: '',
+          Efectivo: Number((sumField(validSales, 'efectivo') + sumField(validAbonos, 'efectivo') - sumField(validNc, 'efectivo')).toFixed(2)),
+          'Tarjeta / Transf.': Number((sumField(validSales, 'tarjetaTransferencia') + sumField(validAbonos, 'tarjetaTransferencia')).toFixed(2)),
+          Cheque: Number((sumField(validSales, 'cheque') + sumField(validAbonos, 'cheque')).toFixed(2)),
+        },
+      ];
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detailSheetRows.length > 0 ? detailSheetRows : [{ Mensaje: 'Sin movimientos en el rango' }]), 'Listado Impuestos');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summarySheetRows), 'Cuadro Resumen');
+      XLSX.writeFile(wb, `Listado_Facturas_Impuesto_${from}_al_${to}.xlsx`);
+      toast({ title: 'Excel Exportado', description: `Se generó Listado_Facturas_Impuesto_${from}_al_${to}.xlsx con ${rows.length} movimientos.` });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al exportar Excel', description: err?.message || 'No se pudo exportar.' });
+    }
+  };
+
   const handlePrintReport = async () => {
     const branding = await loadPrintBranding('billing');
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayDisplay = todayIso.split('-').reverse().join('/');
+
+    // Calcular recuperaciones (abonos) del día por método de pago
+    const todayAbonos = (journalPayments || []).filter((j) => {
+      const desc = String(j.description || '').toUpperCase();
+      if (desc.includes('CIERRE DIARIO DE CAJA') || desc.includes('ARQUEO')) return false;
+      if (!desc.includes('ABONO') && !desc.includes('COBRO') && !desc.includes('RECUPERAC')) return false;
+      return j.created_at && String(j.created_at).slice(0, 10) === todayIso;
+    });
+
+    let recoveryCash = 0;
+    let recoveryCard = 0;
+    let recoveryTransfer = 0;
+    let recoveryCheck = 0;
+    const deliveriesAndVouchers: CashDeliveryEntry[] = [];
+
+    // 1. Entregas parciales de efectivo registradas (o entrega total contada)
+    if (cashDeliveries.length > 0) {
+      for (const d of cashDeliveries) {
+        deliveriesAndVouchers.push({
+          concept: d.concept,
+          document: d.recipient,
+          bankOrExpense: d.amount,
+          income: 0,
+          distribution: d.amount,
+          date: todayDisplay,
+        });
+      }
+      const sumPartial = cashDeliveries.reduce((s, d) => s + d.amount, 0);
+      const remainingCash = Number((countedDeliveryCash - sumPartial).toFixed(2));
+      if (remainingCash > 0.01) {
+        deliveriesAndVouchers.push({
+          concept: 'ULTIMA ENTREGA',
+          document: 'EFECTIVO CIERRE DE TURNO',
+          bankOrExpense: remainingCash,
+          income: 0,
+          distribution: remainingCash,
+          date: todayDisplay,
+        });
+      }
+    } else if (countedDeliveryCash > 0) {
+      deliveriesAndVouchers.push({
+        concept: 'ENTREGA DE EFECTIVO',
+        document: 'EFECTIVO RECAUDADO EN CAJA',
+        bankOrExpense: countedDeliveryCash,
+        income: 0,
+        distribution: countedDeliveryCash,
+        date: todayDisplay,
+      });
+    }
+
+    // 2. Detalle de Transferencias y Tarjetas de ventas activas del turno
+    for (const s of activeShiftSales || []) {
+      const pm = String(s.payment_method || '').toLowerCase();
+      const amt = Number(s.total || 0);
+      if (!(amt > 0)) continue;
+      if (pm.includes('transfer') || pm.includes('depósito') || pm.includes('deposito')) {
+        deliveriesAndVouchers.push({
+          concept: String(s.customer || 'Cliente').slice(0, 28),
+          document: `Transferencia · ${s.correlative || ''}`.trim(),
+          bankOrExpense: amt,
+          income: 0,
+          distribution: amt,
+          date: todayDisplay,
+        });
+      } else if (pm.includes('tarjeta') || pm.includes('pos')) {
+        deliveriesAndVouchers.push({
+          concept: `doc ${s.correlative || ''} - ${String(s.customer || 'Cliente').slice(0, 16)}`,
+          document: `POS Tarjeta`,
+          bankOrExpense: 0,
+          income: 0,
+          distribution: amt,
+          date: todayDisplay,
+        });
+      }
+    }
+
+    // 3. Abonos del día (clasificados y detallados si son transferencia/tarjeta)
+    for (const ab of todayAbonos) {
+      const amt = Number(ab.amount || 0);
+      if (!(amt > 0)) continue;
+      const desc = String(ab.description || '');
+      const dl = desc.toLowerCase();
+      if (dl.includes('transfer') || dl.includes('banco')) {
+        recoveryTransfer += amt;
+        deliveriesAndVouchers.push({
+          concept: desc.slice(0, 28),
+          document: 'Transferencia (Abono CxC)',
+          bankOrExpense: amt,
+          income: 0,
+          distribution: amt,
+          date: todayDisplay,
+        });
+      } else if (dl.includes('tarjeta') || dl.includes('pos')) {
+        recoveryCard += amt;
+        deliveriesAndVouchers.push({
+          concept: desc.slice(0, 28),
+          document: 'POS Tarjeta (Abono CxC)',
+          bankOrExpense: 0,
+          income: 0,
+          distribution: amt,
+          date: todayDisplay,
+        });
+      } else if (dl.includes('cheque')) {
+        recoveryCheck += amt;
+      } else {
+        recoveryCash += amt;
+      }
+    }
+
+    // 4. Gastos menores de caja chica
+    for (const exp of expenses) {
+      deliveriesAndVouchers.push({
+        concept: exp.description,
+        document: 'Gasto / Egreso de Caja',
+        bankOrExpense: exp.amount,
+        income: 0,
+        distribution: exp.amount,
+        date: todayDisplay,
+      });
+    }
+
     const html = buildCashClosingDocumentHtml({
       branding,
-      stationName: activeStation?.name || 'Caja Principal',
+      stationName: activeStation?.name || 'Matriz',
       dateStr: new Date().toLocaleString('es-SV'),
+      dateFrom: todayIso,
+      dateTo: todayIso,
       outgoingCashier: outgoingCashierEmail || user?.email || 'Cajero POS',
       incomingCashier: incomingCashierEmail && incomingCashierEmail !== 'SIN_RELEVO' ? incomingCashierEmail : undefined,
       salesCash: systemCashSales || 0,
@@ -3640,14 +4041,21 @@ export default function BillingPage() {
       salesTransfer: systemTransferSales || 0,
       salesCredit: systemCreditSales || 0,
       salesCheck: systemCheckSales || 0,
+      recoveryCash,
+      recoveryCard,
+      recoveryTransfer,
+      recoveryCheck,
       totalSales: (systemCashSales || 0) + (systemCardSales || 0) + (systemTransferSales || 0) + (systemCreditSales || 0) + (systemCheckSales || 0),
       baseFloat: countedBaseFloat || 0,
       physicalCash: countedDeliveryCash || 0,
       expensesTotal: totalExpenses || 0,
       difference: cashDifference || 0,
+      denominations: cashDenominations,
+      baseFloatDenominations,
+      deliveriesAndVouchers,
       notes: closingDifferenceNote || undefined
     });
-    printHtmlDocument(html, `Arqueo ${activeStation?.name || 'Caja'}`);
+    printHtmlDocument(html, `Cuadre_Caja_${activeStation?.name || 'Matriz'}_${todayIso}`);
   };
 
   return (
@@ -5035,6 +5443,42 @@ export default function BillingPage() {
                       </Button>
                     )}
                   </div>
+
+                  {/* Reporte Oficial: Listado de Facturas por Tipo Impuesto + Cuadro Resumen */}
+                  <div className="flex items-center gap-1.5 border border-indigo-500/30 bg-indigo-500/5 px-2 py-1 rounded-xl">
+                    <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-300">Del</span>
+                    <Input
+                      type="date"
+                      value={taxReportFrom}
+                      onChange={(e) => setTaxReportFrom(e.target.value)}
+                      className="h-6 text-[11px] w-28 border-none focus-visible:ring-0 p-0 bg-transparent"
+                    />
+                    <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-300">al</span>
+                    <Input
+                      type="date"
+                      value={taxReportTo}
+                      onChange={(e) => setTaxReportTo(e.target.value)}
+                      className="h-6 text-[11px] w-28 border-none focus-visible:ring-0 p-0 bg-transparent"
+                    />
+                    <Button
+                      size="sm"
+                      variant="default"
+                      onClick={() => handlePrintTaxTypeReport(taxReportFrom, taxReportTo)}
+                      className="h-7 px-2.5 text-[11px] font-bold gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white"
+                      title="Imprimir Listado de Facturas por Tipo de Impuesto + Cuadro Resumen"
+                    >
+                      <Printer size={12} /> Listado Impuestos
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleExportTaxTypeExcel(taxReportFrom, taxReportTo)}
+                      className="h-7 px-2 text-[11px] font-bold gap-1 rounded-lg border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+                      title="Exportar Listado de Facturas por Tipo de Impuesto a Excel"
+                    >
+                      <FileSpreadsheet size={12} /> Excel
+                    </Button>
+                  </div>
                 </div>
               </div>
 
@@ -5450,8 +5894,25 @@ export default function BillingPage() {
                 <Button variant="outline" size="sm" className="h-9 rounded-xl text-xs font-bold gap-1.5" onClick={handleSaveArqueoDraft}>
                   <Save size={13} /> Guardar Borrador
                 </Button>
-                <Button variant="outline" size="sm" className="h-9 rounded-xl text-xs font-bold gap-1.5" onClick={handlePrintReport}>
-                  <Printer size={13} /> Imprimir
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-9 rounded-xl text-xs font-bold gap-1.5 border-indigo-500/40 text-indigo-600 dark:text-indigo-300"
+                  onClick={() => selectedPastClosure ? handlePrintPastClosing(selectedPastClosure) : handlePrintReport()}
+                >
+                  <Printer size={13} /> Cuadre de Caja
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-9 rounded-xl text-xs font-bold gap-1.5 border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+                  onClick={() => {
+                    const targetDate = selectedPastClosure?.date || new Date().toISOString().slice(0, 10);
+                    handlePrintTaxTypeReport(targetDate, targetDate);
+                  }}
+                  title="Imprimir Listado de Facturas por Tipo Impuesto + Cuadro Resumen del día"
+                >
+                  <FileText size={13} /> Listado Impuestos
                 </Button>
                 <Button variant="outline" size="sm" className="h-9 rounded-xl text-xs font-bold text-rose-500 hover:text-rose-600 gap-1.5" onClick={handleResetArqueo}>
                   <RotateCcw size={13} /> Limpiar
@@ -5748,6 +6209,78 @@ export default function BillingPage() {
                                   <button
                                     type="button"
                                     onClick={() => setExpenses(prev => prev.filter((_, i) => i !== idx))}
+                                    className="text-muted-foreground hover:text-rose-500"
+                                  >
+                                    <X size={12} />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Entregas Parciales de Efectivo / Remesas (Opcional, para Reporte Cuadre de Caja) */}
+                  <div className="p-3 border-t border-border bg-muted/10">
+                    <div className="flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => setShowDeliveriesBox(prev => !prev)}
+                        className="text-xs font-bold text-muted-foreground hover:text-foreground flex items-center gap-1.5"
+                      >
+                        <Banknote size={14} className="text-indigo-500" />
+                        Entregas Parciales / Remesas ({cashDeliveries.length})
+                        {cashDeliveries.length > 0
+                          ? ` · $${cashDeliveries.reduce((s, d) => s + d.amount, 0).toFixed(2)}`
+                          : ' · Opcional'}
+                      </button>
+                      <span className="text-[10px] text-muted-foreground">{showDeliveriesBox ? 'Ocultar ▲' : 'Agregar ▼'}</span>
+                    </div>
+
+                    {showDeliveriesBox && (
+                      <div className="mt-3 space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                          <Input
+                            placeholder="Ej: 1ª ENTREGA"
+                            value={deliveryConcept}
+                            onChange={e => setDeliveryConcept(e.target.value)}
+                            className="h-9 sm:col-span-4 text-xs rounded-xl"
+                          />
+                          <Input
+                            placeholder="Ej: EFECTIVO A GERENCIA"
+                            value={deliveryRecipient}
+                            onChange={e => setDeliveryRecipient(e.target.value)}
+                            className="h-9 sm:col-span-5 text-xs rounded-xl"
+                          />
+                          <div className="sm:col-span-3 flex gap-1.5">
+                            <Input
+                              type="number"
+                              step="0.01"
+                              placeholder="0.00"
+                              value={deliveryAmount}
+                              onChange={e => setDeliveryAmount(e.target.value)}
+                              className="h-9 text-xs font-mono font-bold text-indigo-600 dark:text-indigo-400 rounded-xl"
+                            />
+                            <Button type="button" onClick={addCashDelivery} size="sm" className="h-9 px-2.5 rounded-xl font-bold text-xs shrink-0">
+                              <Plus size={14} />
+                            </Button>
+                          </div>
+                        </div>
+                        {cashDeliveries.length > 0 && (
+                          <div className="space-y-1">
+                            {cashDeliveries.map((del, idx) => (
+                              <div key={idx} className="flex justify-between items-center text-xs px-2.5 py-1.5 rounded-lg bg-background border border-border">
+                                <div className="truncate">
+                                  <span className="font-bold text-foreground">{del.concept}</span>
+                                  <span className="text-muted-foreground ml-2 text-[11px]">{del.recipient}</span>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="font-mono font-black text-indigo-600 dark:text-indigo-400">${del.amount.toFixed(2)}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setCashDeliveries(prev => prev.filter((_, i) => i !== idx))}
                                     className="text-muted-foreground hover:text-rose-500"
                                   >
                                     <X size={12} />
