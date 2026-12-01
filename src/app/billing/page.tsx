@@ -861,12 +861,25 @@ export default function BillingPage() {
   const loadPastClosings = async () => {
     setLoadingPastClosings(true);
     try {
-      const { data } = await supabase
-        .from('cash_closings')
+      const { data, error } = await supabase
+        .from('daily_closings')
         .select('*')
         .order('date', { ascending: false })
-        .limit(60);
-      setPastClosings(data || []);
+        .limit(120);
+      if (error) {
+        const fallback = await supabase
+          .from('daily_closings')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(120);
+        const list = fallback.data || [];
+        setPastClosings(list);
+        setPastDailyClosings(list);
+      } else {
+        const list = data || [];
+        setPastClosings(list);
+        setPastDailyClosings(list);
+      }
     } catch {
       setPastClosings([]);
     } finally {
@@ -6508,12 +6521,26 @@ export default function BillingPage() {
                         Consulta y reimprime el reporte estructurado de cualquier jornada cerrada.
                       </p>
                     </div>
-                    <Input
-                      type="date"
-                      value={closingSearchDate}
-                      onChange={e => setClosingSearchDate(e.target.value)}
-                      className="h-8 w-40 text-xs rounded-xl"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="date"
+                        value={closingSearchDate}
+                        onChange={e => setClosingSearchDate(e.target.value)}
+                        className="h-8 w-40 text-xs rounded-xl"
+                      />
+                      {closingSearchDate && (
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 rounded-xl text-muted-foreground hover:text-foreground"
+                          onClick={() => setClosingSearchDate('')}
+                          title="Mostrar todos los cierres"
+                        >
+                          <X size={13} />
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   <div className="overflow-x-auto max-h-64">
                     <Table>
@@ -6528,44 +6555,95 @@ export default function BillingPage() {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {loadingPastClosings ? (
-                          <TableRow>
-                            <TableCell colSpan={6} className="text-center py-6 text-xs text-muted-foreground">
-                              Cargando historial de cierres...
-                            </TableCell>
-                          </TableRow>
-                        ) : pastClosings.filter(c => !closingSearchDate || String(c.date || '').includes(closingSearchDate)).length === 0 ? (
-                          <TableRow>
-                            <TableCell colSpan={6} className="text-center py-6 text-xs text-muted-foreground italic">
-                              No hay cierres anteriores para mostrar.
-                            </TableCell>
-                          </TableRow>
-                        ) : (
-                          pastClosings
-                            .filter(c => !closingSearchDate || String(c.date || '').includes(closingSearchDate))
-                            .map(c => (
-                              <TableRow key={c.id || c.date}>
-                                <TableCell className="font-mono text-xs font-bold">{c.date}</TableCell>
-                                <TableCell className="text-xs">{c.closed_by || 'Cajero'}</TableCell>
-                                <TableCell className="text-right font-mono text-xs">${Number(c.initial_float || 0).toFixed(2)}</TableCell>
-                                <TableCell className="text-right font-mono text-xs font-bold">${Number(c.physical_cash_found || 0).toFixed(2)}</TableCell>
-                                <TableCell className={`text-right font-mono text-xs font-black ${Math.abs(Number(c.cash_difference || 0)) < 0.01 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                                  {Number(c.cash_difference || 0) >= 0 ? '+' : ''}${Number(c.cash_difference || 0).toFixed(2)}
-                                </TableCell>
-                                <TableCell className="text-right">
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => handlePrintPastClosing(c)}
-                                    className="h-7 px-2.5 text-[11px] font-bold rounded-lg gap-1"
-                                  >
-                                    <Printer size={12} /> Imprimir
-                                  </Button>
+                        {(() => {
+                          const allClosings = pastClosings.length > 0 ? pastClosings : pastDailyClosings;
+                          const matchesDate = (c: any) => {
+                            if (!closingSearchDate) return true;
+                            const rawDate = String(c.date || c.created_at || '').slice(0, 10);
+                            const altSlash = closingSearchDate.split('-').reverse().join('/');
+                            return rawDate.includes(closingSearchDate) || String(c.date || '').includes(altSlash);
+                          };
+                          const filteredClosings = allClosings.filter(matchesDate);
+
+                          if (loadingPastClosings) {
+                            return (
+                              <TableRow>
+                                <TableCell colSpan={6} className="text-center py-6 text-xs text-muted-foreground">
+                                  Cargando historial de cierres...
                                 </TableCell>
                               </TableRow>
-                            ))
-                        )}
+                            );
+                          }
+
+                          if (filteredClosings.length === 0) {
+                            return (
+                              <TableRow>
+                                <TableCell colSpan={6} className="text-center py-6 text-xs text-muted-foreground">
+                                  <div className="space-y-2">
+                                    <p className="italic">
+                                      {closingSearchDate
+                                        ? `No hay un cierre guardado para la fecha ${closingSearchDate}.`
+                                        : 'No hay cierres anteriores para mostrar.'}
+                                    </p>
+                                    {closingSearchDate && (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() => handlePrintTaxTypeReport(closingSearchDate, closingSearchDate)}
+                                        className="h-7 px-3 text-[11px] font-bold rounded-lg gap-1.5 border-indigo-500/40 text-indigo-600 dark:text-indigo-300"
+                                      >
+                                        <FileText size={12} /> Imprimir Listado de Facturas del {closingSearchDate}
+                                      </Button>
+                                    )}
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            );
+                          }
+
+                          return filteredClosings.map((c) => {
+                            const baseVal = Number(c.cash_float ?? c.initial_float ?? 0);
+                            const physVal = Number(c.physical_cash_found ?? 0);
+                            const diffVal = Number(c.difference ?? c.cash_difference ?? 0);
+                            const rowDateIso = String(c.date || c.created_at || '').slice(0, 10);
+                            return (
+                              <TableRow key={c.id || c.date}>
+                                <TableCell className="font-mono text-xs font-bold">{rowDateIso}</TableCell>
+                                <TableCell className="text-xs">{c.closed_by || 'Cajero'}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">${baseVal.toFixed(2)}</TableCell>
+                                <TableCell className="text-right font-mono text-xs font-bold">${physVal.toFixed(2)}</TableCell>
+                                <TableCell className={`text-right font-mono text-xs font-black ${Math.abs(diffVal) < 0.01 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                                  {diffVal >= 0 ? '+' : '-'}${Math.abs(diffVal).toFixed(2)}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => handlePrintPastClosing(c)}
+                                      className="h-7 px-2.5 text-[11px] font-bold rounded-lg gap-1"
+                                      title="Reimprimir Cuadre de Caja de esta fecha"
+                                    >
+                                      <Printer size={12} /> Cuadre
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => handlePrintTaxTypeReport(rowDateIso, rowDateIso)}
+                                      className="h-7 px-2 text-[11px] font-bold rounded-lg gap-1 border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+                                      title="Imprimir Listado de Facturas por Tipo Impuesto de esta fecha"
+                                    >
+                                      <FileText size={12} /> Impuestos
+                                    </Button>
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            );
+                          });
+                        })()}
                       </TableBody>
                     </Table>
                   </div>
