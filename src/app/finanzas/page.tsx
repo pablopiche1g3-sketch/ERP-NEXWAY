@@ -71,42 +71,42 @@ function FinanzasContent() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5 w-full">
-        <TabsList className="bg-transparent p-0 h-auto flex flex-wrap w-full justify-start border-b border-slate-200 dark:border-white/10 gap-2 sm:gap-4">
+        <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-auto rounded-[22px] flex flex-wrap w-fit max-w-full justify-start gap-1">
           <TabsTrigger
             value="cxc"
-            className="rounded-none px-4 py-3 font-bold text-xs sm:text-sm text-slate-500 dark:text-white/50 data-[state=active]:text-indigo-600 dark:data-[state=active]:text-indigo-400 data-[state=active]:border-b-2 data-[state=active]:border-indigo-500 data-[state=active]:bg-transparent transition-colors flex items-center gap-1.5"
+            className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
           >
-            <DollarSign size={15} /> 1. Cuentas por Cobrar (CXC)
+            <DollarSign size={14} /> 1. Cuentas por Cobrar (CXC)
           </TabsTrigger>
           <TabsTrigger
             value="cxp"
-            className="rounded-none px-4 py-3 font-bold text-xs sm:text-sm text-slate-500 dark:text-white/50 data-[state=active]:text-indigo-600 dark:data-[state=active]:text-indigo-400 data-[state=active]:border-b-2 data-[state=active]:border-indigo-500 data-[state=active]:bg-transparent transition-colors flex items-center gap-1.5"
+            className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
           >
-            <Receipt size={15} /> 2. Cuentas por Pagar (CXP)
+            <Receipt size={14} /> 2. Cuentas por Pagar (CXP)
           </TabsTrigger>
           <TabsTrigger
             value="quedan"
-            className="rounded-none px-4 py-3 font-bold text-xs sm:text-sm text-slate-500 dark:text-white/50 data-[state=active]:text-indigo-600 dark:data-[state=active]:text-indigo-400 data-[state=active]:border-b-2 data-[state=active]:border-indigo-500 data-[state=active]:bg-transparent transition-colors flex items-center gap-1.5"
+            className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
           >
-            <FileText size={15} /> 3. Gestión de Quedan
+            <FileText size={14} /> 3. Gestión de Quedan
           </TabsTrigger>
           <TabsTrigger
             value="banking"
-            className="rounded-none px-4 py-3 font-bold text-xs sm:text-sm text-slate-500 dark:text-white/50 data-[state=active]:text-indigo-600 dark:data-[state=active]:text-indigo-400 data-[state=active]:border-b-2 data-[state=active]:border-indigo-500 data-[state=active]:bg-transparent transition-colors flex items-center gap-1.5"
+            className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
           >
-            <Building2 size={15} /> 4. Bancos & Pagos TXT
+            <Building2 size={14} /> 4. Bancos & Pagos TXT
           </TabsTrigger>
           <TabsTrigger
             value="cashflow"
-            className="rounded-none px-4 py-3 font-bold text-xs sm:text-sm text-slate-500 dark:text-white/50 data-[state=active]:text-indigo-600 dark:data-[state=active]:text-indigo-400 data-[state=active]:border-b-2 data-[state=active]:border-indigo-500 data-[state=active]:bg-transparent transition-colors flex items-center gap-1.5"
+            className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
           >
-            <TrendingUp size={15} /> 5. Flujo de Caja (Cash Flow)
+            <TrendingUp size={14} /> 5. Flujo de Caja (Cash Flow)
           </TabsTrigger>
           <TabsTrigger
             value="payroll"
-            className="rounded-none px-4 py-3 font-bold text-xs sm:text-sm text-slate-500 dark:text-white/50 data-[state=active]:text-indigo-600 dark:data-[state=active]:text-indigo-400 data-[state=active]:border-b-2 data-[state=active]:border-indigo-500 data-[state=active]:bg-transparent transition-colors flex items-center gap-1.5"
+            className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
           >
-            <Users size={15} /> 6. Nómina, Bonos & Anticipos
+            <Users size={14} /> 6. Nómina, Bonos & Anticipos
           </TabsTrigger>
         </TabsList>
 

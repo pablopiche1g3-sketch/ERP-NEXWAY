@@ -735,24 +735,24 @@ export default function CRMPage() {
         </div>
 
         <Tabs defaultValue="agenda" className="w-full mt-6">
-          <TabsList className="bg-transparent p-0 h-auto flex flex-wrap w-full justify-start border-b border-slate-200 dark:border-white/10 gap-2 sm:gap-4 mb-5">
-            <TabsTrigger value="agenda" className="rounded-none px-4 py-3 font-bold text-xs sm:text-sm text-slate-500 dark:text-white/50 data-[state=active]:text-emerald-600 dark:data-[state=active]:text-emerald-400 data-[state=active]:border-b-2 data-[state=active]:border-emerald-500 data-[state=active]:bg-transparent transition-colors flex items-center gap-1.5">
-              <Calendar size={15} /> 1. Agenda Diaria (Vendedores)
+          <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-auto rounded-[22px] flex flex-wrap w-fit max-w-full justify-start gap-1 mb-5">
+            <TabsTrigger value="agenda" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+              <Calendar size={14} /> 1. Agenda Diaria (Vendedores)
             </TabsTrigger>
-            <TabsTrigger value="promociones" className="rounded-none px-4 py-3 font-bold text-xs sm:text-sm text-slate-500 dark:text-white/50 data-[state=active]:text-pink-600 dark:data-[state=active]:text-pink-400 data-[state=active]:border-b-2 data-[state=active]:border-pink-500 data-[state=active]:bg-transparent transition-colors flex items-center gap-1.5">
-              <Sparkles size={15} /> 2. Promociones IA (Word / Excel)
+            <TabsTrigger value="promociones" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+              <Sparkles size={14} /> 2. Promociones IA (Word / Excel)
             </TabsTrigger>
-            <TabsTrigger data-tour-id="tab-kanban" value="kanban" className="rounded-none px-4 py-3 font-bold text-xs sm:text-sm text-slate-500 dark:text-white/50 data-[state=active]:text-indigo-600 dark:data-[state=active]:text-indigo-400 data-[state=active]:border-b-2 data-[state=active]:border-indigo-500 data-[state=active]:bg-transparent transition-colors flex items-center gap-1.5">
-              <SlidersHorizontal size={15} /> 3. Embudo Comercial (Kanban)
+            <TabsTrigger data-tour-id="tab-kanban" value="kanban" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+              <SlidersHorizontal size={14} /> 3. Embudo Comercial (Kanban)
             </TabsTrigger>
-            <TabsTrigger data-tour-id="tab-foco" value="foco" className="rounded-none px-4 py-3 font-bold text-xs sm:text-sm text-slate-500 dark:text-white/50 data-[state=active]:text-amber-600 dark:data-[state=active]:text-amber-400 data-[state=active]:border-b-2 data-[state=active]:border-amber-500 data-[state=active]:bg-transparent transition-colors flex items-center gap-1.5">
-              <Package size={15} /> 4. Foco de Venta — Stock Estancado ({stagnantProducts.length})
+            <TabsTrigger data-tour-id="tab-foco" value="foco" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+              <Package size={14} /> 4. Foco de Venta — Stock Estancado ({stagnantProducts.length})
             </TabsTrigger>
-            <TabsTrigger data-tour-id="tab-retention" value="retention" className="rounded-none px-4 py-3 font-bold text-xs sm:text-sm text-slate-500 dark:text-white/50 data-[state=active]:text-orange-600 dark:data-[state=active]:text-orange-400 data-[state=active]:border-b-2 data-[state=active]:border-orange-500 data-[state=active]:bg-transparent transition-colors flex items-center gap-1.5">
-              <AlertTriangle size={15} /> 5. Retención de Clientes
+            <TabsTrigger data-tour-id="tab-retention" value="retention" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+              <AlertTriangle size={14} /> 5. Retención de Clientes
             </TabsTrigger>
-            <TabsTrigger data-tour-id="tab-mapa" value="mapa" className="rounded-none px-4 py-3 font-bold text-xs sm:text-sm text-slate-500 dark:text-white/50 data-[state=active]:text-blue-600 dark:data-[state=active]:text-blue-400 data-[state=active]:border-b-2 data-[state=active]:border-blue-500 data-[state=active]:bg-transparent transition-colors flex items-center gap-1.5">
-              <Navigation size={15} /> 6. Mapa de Rutas (Vendedores)
+            <TabsTrigger data-tour-id="tab-mapa" value="mapa" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+              <Navigation size={14} /> 6. Mapa de Rutas (Vendedores)
             </TabsTrigger>
           </TabsList>
 
