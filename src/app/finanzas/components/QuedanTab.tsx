@@ -246,29 +246,34 @@ async function printOfficialQuedan(q: QuedanRecord, companyProfile: any) {
     second: '2-digit',
   });
   const elaboratedBy = q.meta.receivedBy || 'Administración';
-  const starTotal = formatStarAmount(q.meta.netPayable || q.totalAmount);
+  const netAmount = Number(q.meta.netPayable || q.totalAmount || 0);
+  const starTotal = formatStarAmount(netAmount);
+  const isPaid = q.status === 'PAGADO';
 
-  const invoiceLinesHtml = (q.invoices || [])
-    .map((inv) => {
-      const extra = (q.invoices || []).length > 1
-        ? ` <span style="color:#475569;font-size:10px;">(${inv.docType || 'CCF'} · $${Number(inv.amount || 0).toFixed(2)})</span>`
-        : '';
-      return `<div class="inv-line"># ${inv.number}${extra}</div>`;
-    })
+  const invoicePillsHtml = (q.invoices || [])
+    .map(
+      (inv) => `
+      <div class="inv-pill">
+        <span class="inv-type">${inv.docType || 'CCF'}</span>
+        <span class="inv-num"># ${inv.number}</span>
+        <span class="inv-amt">$${Number(inv.amount || 0).toFixed(2)}</span>
+      </div>`
+    )
     .join('');
 
   const totalDebit = entryRows.reduce((s, r) => s + r.debit, 0);
   const totalCredit = entryRows.reduce((s, r) => s + r.credit, 0);
+  const isBalancedEntry = Math.abs(totalDebit - totalCredit) < 0.02;
 
   const entryRowsHtml = entryRows
     .map(
       (r) => `
       <tr>
-        <td style="font-family:monospace;font-weight:bold;width:72px;">${r.accountCode}</td>
-        <td style="width:28%;">${r.accountName}</td>
-        <td style="font-size:9.5px;color:#334155;">${r.concept}</td>
-        <td style="text-align:right;font-family:monospace;width:78px;">${r.debit > 0 ? r.debit.toFixed(2) : ''}</td>
-        <td style="text-align:right;font-family:monospace;width:78px;">${r.credit > 0 ? r.credit.toFixed(2) : ''}</td>
+        <td style="width:68px;"><span class="acct-chip">${r.accountCode}</span></td>
+        <td style="width:27%;font-weight:700;color:#0f172a;">${r.accountName}</td>
+        <td style="font-size:8.6px;color:#475569;">${r.concept}</td>
+        <td style="text-align:right;font-family:ui-monospace,Consolas,monospace;width:74px;font-weight:${r.debit > 0 ? '800' : '400'};color:${r.debit > 0 ? '#0f172a' : '#94a3b8'};">${r.debit > 0 ? `$${r.debit.toFixed(2)}` : '—'}</td>
+        <td style="text-align:right;font-family:ui-monospace,Consolas,monospace;width:74px;font-weight:${r.credit > 0 ? '800' : '400'};color:${r.credit > 0 ? '#4338ca' : '#94a3b8'};">${r.credit > 0 ? `$${r.credit.toFixed(2)}` : '—'}</td>
       </tr>`
     )
     .join('');
@@ -279,160 +284,172 @@ async function printOfficialQuedan(q: QuedanRecord, companyProfile: any) {
     <meta charset="utf-8" />
     <title>Quedan ${q.meta.quedanNumber}</title>
     <style>
-      @page { size: letter portrait; margin: 10mm 12mm; }
-      * { box-sizing: border-box; }
-      body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; font-size: 11px; line-height: 1.3; }
-      .slip { padding: 4px 2px 10px 2px; }
-      .top-bar { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 6px; }
-      .brand-title { font-size: 15px; font-weight: 900; letter-spacing: 0.4px; color: #0f172a; }
-      .brand-logo { max-height: 44px; max-width: 240px; object-fit: contain; display: block; margin-bottom: 4px; }
-      .city-date { font-size: 11px; font-weight: 700; margin-top: 2px; }
-      .meta-right { text-align: right; font-size: 10px; color: #334155; }
-      .divider-solid { border-top: 1.5px solid #0f172a; margin: 6px 0; }
-      .divider-thin { border-top: 1px solid #475569; margin: 6px 0; }
-      .info-grid { display: flex; justify-content: space-between; gap: 16px; margin: 6px 0; }
-      .info-col { flex: 1; }
-      .info-col.right { text-align: right; }
-      .info-row { margin: 2px 0; font-size: 11px; }
-      .lbl { font-weight: 700; display: inline-block; min-width: 68px; }
-      .por-val { font-family: monospace; font-size: 12px; font-weight: 700; letter-spacing: 0.5px; }
-      .clause-title { font-weight: 700; font-size: 10.5px; margin: 6px 0 4px 0; text-align: center; }
-      .inv-box { min-height: 46px; padding: 3px 6px; }
-      .inv-line { font-family: monospace; font-size: 11px; margin: 2px 0; }
-      .sig-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 40px; margin-top: 32px; }
-      .sig-top-left { flex: 1.4; display: flex; align-items: flex-end; gap: 8px; }
-      .sig-top-right { flex: 0.8; text-align: left; }
-      .sig-line-inline { flex: 1; border-bottom: 1px solid #0f172a; height: 14px; }
-      .sig-name { font-size: 11px; font-weight: 600; padding-bottom: 2px; border-bottom: 1px solid #0f172a; min-width: 170px; }
-      .sig-sub { font-size: 10px; color: #334155; margin-top: 2px; }
-      .cut-line { border-top: 1.5px dashed #64748b; margin: 16px 0 14px 0; position: relative; text-align: center; }
-      .cut-line span { background: #fff; padding: 0 8px; font-size: 9px; color: #64748b; position: relative; top: -7px; letter-spacing: 1px; }
-      .company-center { text-align: center; font-size: 14px; font-weight: 900; letter-spacing: 0.5px; margin-bottom: 2px; }
-      table.journal { width: 100%; border-collapse: collapse; margin-top: 8px; }
-      table.journal th { border-top: 1.5px solid #0f172a; border-bottom: 1px solid #0f172a; padding: 4px 5px; font-size: 10px; text-align: left; font-weight: 700; }
-      table.journal td { padding: 4px 5px; font-size: 10px; vertical-align: top; }
-      .totals-row td { border-top: 1.2px solid #0f172a; border-bottom: 2px double #0f172a; font-weight: 900; font-family: monospace; font-size: 10.5px; padding-top: 5px; padding-bottom: 5px; }
-      .sig-triple { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; margin-top: 34px; }
-      .sig-triple-box { text-align: center; }
-      .sig-triple-val { min-height: 16px; font-size: 10.5px; font-weight: 600; }
-      .sig-triple-line { border-top: 1px solid #0f172a; padding-top: 3px; font-size: 10px; color: #334155; }
-      .retention-tag { font-size: 9.5px; color: #b45309; font-weight: 700; margin-top: 2px; }
-      .footer-mini { display: flex; justify-content: space-between; font-size: 8.5px; color: #64748b; margin-top: 8px; }
+      @page { size: letter portrait; margin: 9mm 10mm; }
+      * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+      body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 0; font-size: 9.5px; line-height: 1.3; background: #fff; }
+      .slip-card { border: 1px solid #cbd5e1; border-radius: 13px; overflow: hidden; background: #fff; }
+      .hero { background: linear-gradient(135deg, #0f172a 0%, #312e81 65%, #4f46e5 100%); color: #fff; padding: 11px 15px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+      .hero-eyebrow { font-size: 7.8px; text-transform: uppercase; letter-spacing: 1.1px; color: #c7d2fe; font-weight: 800; }
+      .hero-title { font-size: 15px; font-weight: 900; margin: 1px 0; }
+      .brand-logo { max-height: 36px; max-width: 190px; object-fit: contain; display: block; margin-bottom: 3px; background: #fff; padding: 2px 6px; border-radius: 6px; }
+      .hero-sub { font-size: 8.5px; color: #e2e8f0; }
+      .hero-amt-box { background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.24); border-radius: 10px; padding: 7px 12px; text-align: right; min-width: 175px; }
+      .amt-lbl { font-size: 7.5px; text-transform: uppercase; color: #c7d2fe; font-weight: 800; letter-spacing: 0.6px; }
+      .amt-big { font-family: ui-monospace, Consolas, monospace; font-size: 16px; font-weight: 900; color: #fff; margin: 1px 0; }
+      .amt-star { font-family: ui-monospace, Consolas, monospace; font-size: 8px; color: #e0e7ff; }
+      .slip-body { padding: 10px 14px 11px 14px; }
+      .meta-row { display: grid; grid-template-columns: 1.35fr 1fr; gap: 8px; margin-bottom: 8px; }
+      .info-tile { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 9px; padding: 7px 10px; }
+      .tile-lbl { font-size: 7.4px; font-weight: 800; text-transform: uppercase; color: #64748b; letter-spacing: 0.4px; margin-bottom: 3px; }
+      .tile-main { font-size: 11px; font-weight: 900; color: #0f172a; }
+      .tile-sub { font-size: 8.3px; color: #475569; margin-top: 2px; }
+      .pill-bar { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+      .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 7.8px; font-weight: 800; font-family: ui-monospace, Consolas, monospace; }
+      .b-indigo { background: #e0e7ff; color: #3730a3; }
+      .b-slate { background: #e2e8f0; color: #334155; }
+      .b-amber { background: #fef3c7; color: #92400e; }
+      .b-emerald { background: #d1fae5; color: #065f46; }
+      .clause-bar { font-size: 8.6px; font-weight: 700; color: #334155; margin-bottom: 5px; }
+      .inv-list { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+      .inv-pill { display: inline-flex; align-items: center; gap: 6px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px 8px; }
+      .inv-type { background: #4f46e5; color: #fff; font-size: 7.2px; font-weight: 900; padding: 1px 5px; border-radius: 4px; }
+      .inv-num { font-family: ui-monospace, Consolas, monospace; font-size: 8.8px; font-weight: 800; color: #0f172a; }
+      .inv-amt { font-family: ui-monospace, Consolas, monospace; font-size: 8.5px; font-weight: 800; color: #059669; }
+      .sig-dual { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; margin-top: 10px; }
+      .sig-box { border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 8px; padding: 6px 10px; }
+      .sig-space { height: 22px; border-bottom: 1px dashed #94a3b8; margin-bottom: 3px; display: flex; align-items: flex-end; font-weight: 700; font-size: 9px; color: #0f172a; }
+      .sig-lbl { font-size: 7.8px; font-weight: 800; color: #64748b; text-transform: uppercase; }
+      .cut-line { border-top: 1.5px dashed #94a3b8; margin: 13px 0; position: relative; text-align: center; }
+      .cut-line span { background: #fff; padding: 0 10px; font-size: 7.8px; font-weight: 800; color: #64748b; position: relative; top: -6px; letter-spacing: 1px; }
+      .acct-head { background: #f1f5f9; border-bottom: 1px solid #cbd5e1; padding: 8px 14px; display: flex; justify-content: space-between; align-items: center; }
+      .acct-title { font-size: 11px; font-weight: 900; color: #0f172a; }
+      .acct-chip { display: inline-block; font-family: ui-monospace, Consolas, monospace; font-size: 8px; font-weight: 900; background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; padding: 1.5px 6px; border-radius: 6px; }
+      table.journal { width: 100%; border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; }
+      table.journal thead th { background: #0f172a; color: #f8fafc; padding: 4.5px 6px; font-size: 7.8px; text-transform: uppercase; letter-spacing: 0.4px; text-align: left; }
+      table.journal tbody td { padding: 4px 6px; border-bottom: 1px solid #f1f5f9; font-size: 8.6px; vertical-align: top; }
+      .totals-row td { background: #eef2ff; border-top: 1.5px solid #6366f1; font-weight: 900; font-family: ui-monospace, Consolas, monospace; font-size: 9.2px; padding: 5px 6px; }
+      .sig-triple { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
+      .footer-mini { display: flex; justify-content: space-between; font-size: 7.5px; color: #94a3b8; margin-top: 6px; }
     </style>
   </head>
   <body>
-    <!-- MITAD SUPERIOR: TALÓN PARA EL PROVEEDOR -->
-    <div class="slip">
-      <div class="top-bar">
+    <!-- MITAD SUPERIOR: TALÓN MODERNO PARA EL PROVEEDOR -->
+    <div class="slip-card">
+      <div class="hero">
         <div>
-          ${logoUrl ? `<img src="${logoUrl}" class="brand-logo" alt="Logo" />` : `<div class="brand-title">${companyName}</div>`}
-          <div class="city-date">${companyCity}, ${receptionLong}</div>
+          ${logoUrl ? `<img src="${logoUrl}" class="brand-logo" alt="Logo" />` : `<div class="hero-eyebrow">${companyName} · ERP NEXWAY</div>`}
+          <div class="hero-title">COMPROBANTE DE QUEDAN</div>
+          <div class="hero-sub">${companyCity}, ${receptionLong} &nbsp;·&nbsp; Talón para el Proveedor</div>
         </div>
-        <div class="meta-right">
-          <div>Página 1</div>
-          <div>${printedStamp}</div>
-          <div style="font-weight:bold;color:#0f172a;">ESTADO: ${q.status}</div>
-        </div>
-      </div>
-
-      <div class="divider-solid"></div>
-
-      <div class="info-grid">
-        <div class="info-col">
-          <div class="info-row"><span class="lbl">Quedan:</span> <span style="font-family:monospace;font-weight:bold;">${q.meta.quedanNumber}</span></div>
-          <div class="info-row"><span class="lbl">Partida:</span> <span style="font-family:monospace;">${partidaNumber}</span></div>
-          <div class="info-row"><span class="lbl">Proveedor:</span> <strong>${q.supplier}</strong>${q.meta.supplierNrc ? ` <span style="font-size:9.5px;color:#475569;">(NRC: ${q.meta.supplierNrc})</span>` : ''}</div>
-        </div>
-        <div class="info-col right">
-          <div class="info-row"><span class="lbl" style="min-width:auto;margin-right:6px;">POR:</span> <span class="por-val">${starTotal}</span></div>
-          <div class="info-row"><span class="lbl" style="min-width:auto;margin-right:6px;">a Pagar el:</span> <strong>${dueLong}</strong></div>
-          ${q.meta.retentionAmount > 0 ? `<div class="retention-tag">Total Bruto: $${q.totalAmount.toFixed(2)} · Retención 1%: -$${q.meta.retentionAmount.toFixed(2)}</div>` : ''}
+        <div class="hero-amt-box">
+          <div class="amt-lbl">Neto Programado a Pagar</div>
+          <div class="amt-big">$${netAmount.toFixed(2)}</div>
+          <div class="amt-star">POR: ${starTotal}</div>
         </div>
       </div>
 
-      <div class="divider-thin"></div>
-      <div class="clause-title">Para su revisión y pago QUEDAN en nuestro poder la(s) Factura(s) No.(s):</div>
-      <div class="inv-box">
-        ${invoiceLinesHtml}
-      </div>
-
-      <div class="sig-top">
-        <div class="sig-top-left">
-          <span style="font-size:10.5px;">Firma</span>
-          <div class="sig-line-inline"></div>
+      <div class="slip-body">
+        <div class="meta-row">
+          <div class="info-tile">
+            <div class="tile-lbl">Proveedor / Beneficiario</div>
+            <div class="tile-main">${q.supplier}</div>
+            <div class="tile-sub">
+              ${q.meta.supplierNit ? `NIT: ${q.meta.supplierNit}` : ''}${q.meta.supplierNrc ? ` · NRC: ${q.meta.supplierNrc}` : ''}
+              ${q.meta.paymentMethod ? ` · ${q.meta.paymentMethod}` : ''}${q.meta.bankAccount ? ` (${q.meta.bankAccount})` : ''}
+            </div>
+          </div>
+          <div class="info-tile">
+            <div class="tile-lbl">Control y Vencimiento</div>
+            <div class="pill-bar">
+              <span class="badge b-indigo">QUEDAN: ${q.meta.quedanNumber}</span>
+              <span class="badge b-slate">PARTIDA: ${partidaNumber}</span>
+              <span class="badge ${isPaid ? 'b-emerald' : 'b-amber'}">${q.status}</span>
+            </div>
+            <div class="tile-sub" style="margin-top:5px;">
+              <strong>Fecha de Pago:</strong> ${dueLong}
+              ${q.meta.retentionAmount > 0 ? `<br/><span style="color:#b45309;font-weight:700;">Bruto $${q.totalAmount.toFixed(2)} · Ret. 1% -$${q.meta.retentionAmount.toFixed(2)}</span>` : ''}
+            </div>
+          </div>
         </div>
-        <div class="sig-top-right">
-          <div class="sig-name">${elaboratedBy}</div>
-          <div class="sig-sub">Elaboró</div>
-        </div>
-      </div>
 
-      <div class="footer-mini">
-        <span>ERP NEXWAY · Comprobante de Quedan (Talón Proveedor)</span>
-        <span>${q.meta.paymentMethod || 'Transferencia Bancaria'}${q.meta.bankAccount ? ` · ${q.meta.bankAccount}` : ''}</span>
+        <div class="clause-bar">Para su revisión y pago <strong>QUEDAN</strong> en nuestro poder la(s) siguiente(s) Factura(s) / DTE:</div>
+        <div class="inv-list">${invoicePillsHtml}</div>
+
+        <div class="sig-dual">
+          <div class="sig-box">
+            <div class="sig-space"></div>
+            <div class="sig-lbl">Firma de Recibido / Proveedor</div>
+          </div>
+          <div class="sig-box">
+            <div class="sig-space">${elaboratedBy}</div>
+            <div class="sig-lbl">Elaboró (Tesorería / Compras)</div>
+          </div>
+        </div>
+
+        <div class="footer-mini">
+          <span>ERP NEXWAY · ${companyName}</span>
+          <span>Emitido: ${printedStamp}</span>
+        </div>
       </div>
     </div>
 
-    <div class="cut-line"><span>✂ CORTE AQUÍ — COPIA CONTABILIDAD / ARCHIVO</span></div>
+    <div class="cut-line"><span>✂ CORTE AQUÍ — COPIA CONTABILIDAD Y ARCHIVO DE PÓLIZA</span></div>
 
-    <!-- MITAD INFERIOR: COPIA CONTABLE CON PARTIDA INTEGRADA -->
-    <div class="slip">
-      <div class="company-center">${companyName}</div>
-      <div class="city-date" style="margin-bottom:4px;">${companyCity}, ${receptionLong}</div>
-      <div class="divider-solid"></div>
-
-      <div class="info-grid">
-        <div class="info-col">
-          <div class="info-row"><span class="lbl">Quedan:</span> <span style="font-family:monospace;font-weight:bold;">${q.meta.quedanNumber}</span></div>
-          <div class="info-row"><span class="lbl">Partida:</span> <span style="font-family:monospace;">${partidaNumber}</span></div>
-          <div class="info-row"><span class="lbl">Proveedor:</span> <strong>${q.supplier}</strong></div>
+    <!-- MITAD INFERIOR: COPIA CONTABLE MODERNA CON PARTIDA INTEGRADA -->
+    <div class="slip-card">
+      <div class="acct-head">
+        <div>
+          <div class="acct-title">${companyName} · Póliza Contable de Quedan</div>
+          <div style="font-size:8px;color:#475569;">${companyCity}, ${receptionLong} &nbsp;·&nbsp; Proveedor: <strong>${q.supplier}</strong></div>
         </div>
-        <div class="info-col right">
-          <div class="info-row"><span class="lbl" style="min-width:auto;margin-right:6px;">POR:</span> <span class="por-val">${starTotal}</span></div>
-          <div class="info-row"><span class="lbl" style="min-width:auto;margin-right:6px;">a Pagar el:</span> <strong>${dueLong}</strong></div>
+        <div style="text-align:right;">
+          <span class="badge b-indigo">QUEDAN ${q.meta.quedanNumber}</span>
+          <span class="badge b-slate">PARTIDA ${partidaNumber}</span>
+          <span class="badge ${isBalancedEntry ? 'b-emerald' : 'b-amber'}">${isBalancedEntry ? '✓ CUADRADA' : 'REVISAR'}</span>
         </div>
       </div>
 
-      <div class="divider-thin"></div>
-      <div class="clause-title" style="text-align:left;">Para su revisión y pago QUEDAN en nuestro poder la(s) Factura(s) No.(s):</div>
-      <div style="padding: 2px 4px;">
-        ${invoiceLinesHtml}
-      </div>
-
-      <table class="journal">
-        <thead>
-          <tr>
-            <th>Cuenta</th>
-            <th>Descripción</th>
-            <th>Concepto / Referencia</th>
-            <th style="text-align:right;">Debe</th>
-            <th style="text-align:right;">Haber</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${entryRowsHtml}
-          <tr class="totals-row">
-            <td colspan="3" style="text-align:right;padding-right:10px;">Totales:</td>
-            <td style="text-align:right;">${totalDebit.toFixed(2)}</td>
-            <td style="text-align:right;">${totalCredit.toFixed(2)}</td>
-          </tr>
-        </tbody>
-      </table>
-
-      ${q.meta.notes ? `<div style="margin-top:6px;font-size:9.5px;color:#475569;"><strong>Obs.:</strong> ${q.meta.notes}</div>` : ''}
-
-      <div class="sig-triple">
-        <div class="sig-triple-box">
-          <div class="sig-triple-val">${elaboratedBy}</div>
-          <div class="sig-triple-line">Elaborado por</div>
+      <div class="slip-body">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:8.5px;color:#334155;">
+          <span><strong>Documentos amparados:</strong> ${(q.invoices || []).map((i) => `#${i.number}`).join(', ')}</span>
+          <span><strong>Pagar el:</strong> ${dueLong} &nbsp;·&nbsp; <strong style="font-family:monospace;">$${netAmount.toFixed(2)}</strong></span>
         </div>
-        <div class="sig-triple-box">
-          <div class="sig-triple-val">&nbsp;</div>
-          <div class="sig-triple-line">Revisado por</div>
-        </div>
-        <div class="sig-triple-box">
-          <div class="sig-triple-val">&nbsp;</div>
-          <div class="sig-triple-line">Autorizado por</div>
+
+        <table class="journal">
+          <thead>
+            <tr>
+              <th>Cuenta</th>
+              <th>Nombre de Cuenta</th>
+              <th>Concepto / Referencia</th>
+              <th style="text-align:right;">Debe</th>
+              <th style="text-align:right;">Haber</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${entryRowsHtml}
+            <tr class="totals-row">
+              <td colspan="3" style="text-align:right;padding-right:10px;">TOTALES PARTIDA:</td>
+              <td style="text-align:right;">$${totalDebit.toFixed(2)}</td>
+              <td style="text-align:right;color:#3730a3;">$${totalCredit.toFixed(2)}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        ${q.meta.notes ? `<div style="margin-top:6px;padding:4px 8px;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;font-size:8.2px;color:#92400e;"><strong>Observaciones:</strong> ${q.meta.notes}</div>` : ''}
+
+        <div class="sig-triple">
+          <div class="sig-box">
+            <div class="sig-space">${elaboratedBy}</div>
+            <div class="sig-lbl">Elaborado por</div>
+          </div>
+          <div class="sig-box">
+            <div class="sig-space"></div>
+            <div class="sig-lbl">Revisado por</div>
+          </div>
+          <div class="sig-box">
+            <div class="sig-space"></div>
+            <div class="sig-lbl">Autorizado por</div>
+          </div>
         </div>
       </div>
     </div>
