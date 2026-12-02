@@ -454,7 +454,7 @@ export default function PrintDesignerTab() {
 
   const previewHtml = useMemo(() => {
     const bInput = {
-      companyName: branding?.companyName || 'TECNICOLOR / ERP NEXWAY',
+      companyName: branding?.companyName || 'ERP NEXWAY',
       razonSocial: branding?.razonSocial,
       slogan: branding?.slogan || 'Soluciones a tu medida',
       nit: branding?.nit || '0614-000000-000-0',

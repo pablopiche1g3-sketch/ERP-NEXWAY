@@ -232,8 +232,8 @@ async function resolveQuedanAccountingEntry(q: QuedanRecord): Promise<{
 
 async function printOfficialQuedan(q: QuedanRecord, companyProfile: any) {
   const { partidaNumber, rows: entryRows } = await resolveQuedanAccountingEntry(q);
-  const companyName = companyProfile?.razonSocial || companyProfile?.nombreComercial || 'PINTURAS TECNICOLOR';
-  const companyCity = (companyProfile?.municipio || companyProfile?.city || 'SANTA TECLA').toUpperCase();
+  const companyName = companyProfile?.nombreComercial || companyProfile?.razonSocial || 'ERP NEXWAY';
+  const companyCity = (companyProfile?.municipality || companyProfile?.municipio || companyProfile?.city || 'SAN SALVADOR').toUpperCase();
   const logoUrl = companyProfile?.logoUrl || companyProfile?.logo_url || '';
   const receptionLong = formatSpanishLongDate(q.meta.receptionDate);
   const dueLong = formatSpanishLongDate(q.dueDate);

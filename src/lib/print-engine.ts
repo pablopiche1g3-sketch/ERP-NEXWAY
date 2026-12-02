@@ -26,9 +26,9 @@ export interface PrintBranding {
 }
 
 const DEFAULT_BRANDING: PrintBranding = {
-  companyName: 'TECNICOLOR / ERP NEXWAY',
+  companyName: 'ERP NEXWAY',
   razonSocial: 'ERP NEXWAY S.A. DE C.V.',
-  slogan: 'Soluciones en Pinturas, Ferretería y Acabados',
+  slogan: 'Gestión Empresarial Inteligente',
   nit: '',
   nrc: '',
   codActividad: '',
@@ -65,9 +65,14 @@ export async function loadPrintBranding(area: 'quotations' | 'billing' | 'purcha
 
     const locationParts = [comp.address, comp.municipality, comp.department].filter(Boolean);
 
+    const cleanAreaCompany =
+      typeof pArea.companyName === 'string' && !pArea.companyName.toUpperCase().includes('TECNICOLOR')
+        ? pArea.companyName
+        : '';
+
     return {
-      companyName: comp.nombreComercial || pArea.companyName || comp.razonSocial || DEFAULT_BRANDING.companyName,
-      razonSocial: comp.razonSocial || pArea.companyName || DEFAULT_BRANDING.razonSocial,
+      companyName: comp.nombreComercial || cleanAreaCompany || comp.razonSocial || DEFAULT_BRANDING.companyName,
+      razonSocial: comp.razonSocial || cleanAreaCompany || DEFAULT_BRANDING.razonSocial,
       slogan: pArea.slogan || DEFAULT_BRANDING.slogan,
       nit: comp.nit || pArea.nit || '',
       nrc: comp.nrc || pArea.nrc || '',
@@ -739,7 +744,7 @@ export function buildPurchaseOrderDocumentHtml(params: {
 }
 
 /* ============================================================================
- * 4. REPORTE DE CUADRE DE CAJA OFICIAL (HOJA CARTA — ESTILO TECNICOLOR)
+ * 4. REPORTE DE CUADRE DE CAJA OFICIAL (HOJA CARTA — ERP NEXWAY)
  * ============================================================================ */
 export interface CashDeliveryEntry {
   concept: string;

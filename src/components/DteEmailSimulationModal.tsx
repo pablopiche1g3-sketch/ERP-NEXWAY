@@ -138,7 +138,7 @@ export function DteEmailSimulationModal({
       nombre: 'NEXWAY ERP S.A. DE C.V.',
       codActividad: '46632',
       descActividad: 'Venta al por mayor de pinturas, barnices y productos conexos',
-      nombreComercial: 'TECNICOLOR / NEXWAY',
+      nombreComercial: 'ERP NEXWAY',
       establecimiento: 'Casa Matriz San Salvador',
       correo: 'facturacion.dte@nexway.com.sv'
     },
