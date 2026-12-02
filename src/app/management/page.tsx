@@ -55,6 +55,7 @@ import {
 import PrintDesignerTab from './components/PrintDesignerTab';
 import ExecutiveQuickMetrics from './components/ExecutiveQuickMetrics';
 import DeepAnalyticsCrmBmsTab from './components/DeepAnalyticsCrmBmsTab';
+import ApprovalsAndAuditTab from './components/ApprovalsAndAuditTab';
 import PerformanceThemesTab from './components/PerformanceThemesTab';
 import UserAccessManagementTab from './components/UserAccessManagementTab';
 import GmailClient from '@/components/shared/GmailClient';
@@ -1563,6 +1564,7 @@ export default function ManagementPage() {
                 <>
                   <TabsTrigger value="metrics" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Métricas Rápidas</TabsTrigger>
                   <TabsTrigger value="analytics" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Análisis Profundo CRM/BMS</TabsTrigger>
+                  <TabsTrigger value="approvals-audit" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Aprobaciones y Auditoría</TabsTrigger>
                 </>
               )}
               {activeGroup === 'config' && (
@@ -2285,6 +2287,10 @@ export default function ManagementPage() {
           {/* ═══════════ pestaña 5: ANÁLISIS DE VENTAS ═══════════════ */}
           <TabsContent value="analytics" className="outline-none space-y-6">
             <DeepAnalyticsCrmBmsTab />
+          </TabsContent>
+
+          <TabsContent value="approvals-audit" className="outline-none space-y-6">
+            <ApprovalsAndAuditTab />
           </TabsContent>
 
           {/* ═══════════ pestaña 6: SUCURSALES, BODEGAS Y CAJAS (UNIFICADO) ═══════════════ */}

@@ -21,7 +21,8 @@ import {
   Calendar,
   History,
   Plus,
-  Printer
+  Printer,
+  Mail
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -31,6 +32,10 @@ import {
   loadPrintBranding,
   printHtmlDocument
 } from '@/lib/print-engine';
+import {
+  openWhatsappStatement,
+  sendEmailAccountStatement
+} from '@/lib/statement-delivery';
 
 export default function CxcTab() {
   const { toast } = useToast();
@@ -65,6 +70,13 @@ export default function CxcTab() {
   // Modal de Historial
   const [historySale, setHistorySale] = useState<any | null>(null);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
+
+  // Modal de Envío de Estado de Cuenta por Correo
+  const [emailModalOpen, setEmailModalOpen] = useState(false);
+  const [emailTargetCustomer, setEmailTargetCustomer] = useState('');
+  const [emailTargetAddress, setEmailTargetAddress] = useState('');
+  const [emailStatementMode, setEmailStatementMode] = useState<'GLOBAL' | 'DESGLOSADO'>('GLOBAL');
+  const [sendingEmailStatement, setSendingEmailStatement] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
@@ -451,11 +463,102 @@ export default function CxcTab() {
     }
   };
 
-  const sendWhatsappReminder = (sale: any) => {
-    const phone = sale.customers?.phone || '';
-    const name = sale.customer_name || sale.customers?.name || 'Estimado cliente';
-    const text = `Hola ${name}, te saludamos de NexWay. Le recordamos amablemente su comprobante al crédito ${sale.correlative} con un saldo pendiente de $${sale.saldoPendiente.toFixed(2)}. ¡Agradecemos su preferencia!`;
-    window.open(`https://wa.me/${phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(text)}`, '_blank');
+  const buildClientStatementInput = (customerName: string, mode: 'GLOBAL' | 'DESGLOSADO') => {
+    const sourceList = processedSales.filter(
+      (s) =>
+        String(s.customer_name || s.customers?.name || '')
+          .trim()
+          .toLowerCase() === customerName.trim().toLowerCase()
+    );
+    const custObj = customersList.find(
+      (c) => String(c?.name || '').trim().toLowerCase() === customerName.trim().toLowerCase()
+    );
+    const invoices = sourceList.map((s) => {
+      const saleDate = s.created_at ? new Date(s.created_at) : new Date();
+      const dueDate = s.dueDate ? new Date(s.dueDate) : new Date(saleDate.getTime() + 30 * 86400000);
+      const pays = (paymentsMap[s.id] || []).map((p: any) => ({
+        dateStr: p.created_at ? new Date(p.created_at).toLocaleDateString('es-SV') : '—',
+        isoDate: p.created_at ? String(p.created_at).slice(0, 10) : undefined,
+        method: p.method || p.payment_method || 'Abono',
+        reference: p.reference || (p.id ? String(p.id).slice(-5) : undefined),
+        amount: Number(p.amount || 0),
+        notes: p.notes || '',
+      }));
+      return {
+        correlative: s.correlative || String(s.id || '').slice(0, 8),
+        docType: s.doc_type || 'Comprobante',
+        customerName: s.customer_name || s.customers?.name || customerName,
+        dateStr: saleDate.toLocaleDateString('es-SV'),
+        isoDate: saleDate.toISOString().slice(0, 10),
+        dueDateStr: dueDate.toLocaleDateString('es-SV'),
+        dueIsoDate: dueDate.toISOString().slice(0, 10),
+        total: Number(s.total || 0),
+        paid: Number(s.totalAbonado || 0),
+        balance: Number(s.saldoPendiente || 0),
+        status: s.computedStatus || 'PENDIENTE',
+        payments: pays,
+      };
+    });
+    return {
+      mode,
+      customerName,
+      customerEmail: custObj?.email || '',
+      customerPhone: custObj?.phone || sourceList[0]?.customers?.phone || '',
+      customerNit: custObj?.nit || undefined,
+      customerNrc: custObj?.nrc || undefined,
+      customerAddress: custObj?.address || custObj?.direccion || undefined,
+      creditDays: Number(custObj?.credit_days || 30),
+      invoices,
+    };
+  };
+
+  const handleOpenEmailStatement = (customerName: string) => {
+    const payload = buildClientStatementInput(customerName, 'GLOBAL');
+    setEmailTargetCustomer(customerName);
+    setEmailTargetAddress(payload.customerEmail || '');
+    setEmailStatementMode('GLOBAL');
+    setEmailModalOpen(true);
+  };
+
+  const handleConfirmSendEmailStatement = async () => {
+    if (!emailTargetAddress.trim() || !emailTargetAddress.includes('@')) {
+      toast({ variant: 'destructive', title: 'Correo inválido', description: 'Ingresa un correo válido para el cliente.' });
+      return;
+    }
+    setSendingEmailStatement(true);
+    try {
+      const payload = buildClientStatementInput(emailTargetCustomer, emailStatementMode);
+      const res = await sendEmailAccountStatement({
+        ...payload,
+        toEmail: emailTargetAddress.trim(),
+      });
+      toast({
+        title: res.via === 'gmail' ? 'Estado de Cuenta Enviado por Gmail ✓' : 'Correo Preparado ✓',
+        description:
+          res.via === 'gmail'
+            ? `Se envió el Estado de Cuenta de ${emailTargetCustomer} a ${emailTargetAddress.trim()}.`
+            : `Gmail no está conectado: se abrió tu cliente de correo con el resumen listo para enviar.`,
+      });
+      setEmailModalOpen(false);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al enviar', description: err?.message || 'No se pudo enviar.' });
+    } finally {
+      setSendingEmailStatement(false);
+    }
+  };
+
+  const sendWhatsappReminder = async (sale: any) => {
+    const name = sale.customer_name || sale.customers?.name || 'Cliente';
+    const payload = buildClientStatementInput(name, 'GLOBAL');
+    const res = await openWhatsappStatement(payload);
+    if (!res.opened) {
+      toast({
+        title: res.copied ? 'Resumen copiado al portapapeles ✓' : 'Sin teléfono registrado',
+        description: res.copied
+          ? `${name} no tiene teléfono guardado. Ya copiamos el Estado de Cuenta listo para pegar en WhatsApp.`
+          : `Agrega el teléfono de ${name} en Directorio → Clientes para abrir WhatsApp directo.`,
+      });
+    }
   };
 
   return (
@@ -693,13 +796,22 @@ export default function CxcTab() {
                           >
                             <History size={13} />
                           </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleOpenEmailStatement(s.customer_name || s.customers?.name || 'Cliente')}
+                            className="h-8 text-xs font-bold text-sky-600 border-sky-500/30 hover:bg-sky-500/10 rounded-xl"
+                            title="Enviar Estado de Cuenta por Correo (Gmail)"
+                          >
+                            <Mail size={13} />
+                          </Button>
                           {s.saldoPendiente > 0.01 && (
                             <Button
                               size="sm"
                               variant="outline"
                               onClick={() => sendWhatsappReminder(s)}
                               className="h-8 text-xs font-bold text-emerald-600 border-emerald-500/30 hover:bg-emerald-500/10 rounded-xl"
-                              title="Recordatorio por WhatsApp"
+                              title="Enviar Estado de Cuenta y Cobro por WhatsApp"
                             >
                               <MessageCircle size={13} />
                             </Button>
@@ -970,6 +1082,60 @@ export default function CxcTab() {
               </div>
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Enviar Estado de Cuenta por Correo */}
+      <Dialog open={emailModalOpen} onOpenChange={setEmailModalOpen}>
+        <DialogContent className="sm:max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black flex items-center gap-2">
+              <Mail className="text-sky-500" size={18} />
+              Enviar Estado de Cuenta por Correo
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Cliente: <strong>{emailTargetCustomer}</strong>. Se enviará el formato ejecutivo HTML por Gmail (o correo local).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1">
+              <Label className="text-xs font-bold">Correo electrónico del cliente</Label>
+              <Input
+                type="email"
+                value={emailTargetAddress}
+                onChange={(e) => setEmailTargetAddress(e.target.value)}
+                placeholder="cliente@empresa.com"
+                className="h-9 text-xs rounded-xl"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-bold">Formato del Estado de Cuenta</Label>
+              <Select value={emailStatementMode} onValueChange={(v: 'GLOBAL' | 'DESGLOSADO') => setEmailStatementMode(v)}>
+                <SelectTrigger className="h-9 text-xs rounded-xl">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="GLOBAL">Saldos Pendientes y Antigüedad (30/60/90/120+)</SelectItem>
+                  <SelectItem value="DESGLOSADO">Auxiliar Detallado (Saldo Acumulado + Abonos)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setEmailModalOpen(false)} className="rounded-xl text-xs">
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={sendingEmailStatement}
+              onClick={handleConfirmSendEmailStatement}
+              className="rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
+            >
+              {sendingEmailStatement ? <Loader2 size={13} className="animate-spin" /> : <Mail size={13} />}
+              Enviar Ahora
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

@@ -53,9 +53,20 @@ import {
   WifiOff,
   CloudOff,
   FileSpreadsheet,
-  Banknote
+  Banknote,
+  MessageCircle
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import {
+  buildCoOccurrenceIndex,
+  getCrossSellSuggestions,
+  type CoOccurrenceIndex
+} from '@/lib/pos-cross-sell';
+import {
+  openWhatsappStatement,
+  sendEmailAccountStatement
+} from '@/lib/statement-delivery';
+import { logAuditEvent } from '@/lib/audit-trail';
 import { fetchSystemAppUsers } from '@/lib/session-operator';
 import {
   loadProductFractionRules,
@@ -942,6 +953,116 @@ export default function BillingPage() {
     }
   };
 
+  const [coOccurrenceIndex, setCoOccurrenceIndex] = useState<CoOccurrenceIndex>({});
+
+  useEffect(() => {
+    supabase
+      .from('sale_items')
+      .select('sale_id, sku')
+      .limit(1500)
+      .then(({ data }) => {
+        if (data && data.length > 0) {
+          setCoOccurrenceIndex(buildCoOccurrenceIndex(data));
+        }
+      });
+  }, []);
+
+  const buildBillingCustomerStatementInput = (customerFilterName: string, mode: 'GLOBAL' | 'DESGLOSADO') => {
+    const allCreditSales = (salesAll || []).filter((s) => {
+      const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      if (!pm.includes('credito')) return false;
+      return String(s.customer || '').toLowerCase() === customerFilterName.toLowerCase();
+    });
+    const onlyAbonos = (journalPayments || []).filter((j) => {
+      const d = String(j.description || '').toUpperCase();
+      return !d.includes('CIERRE DIARIO DE CAJA') && !d.includes('ARQUEO');
+    });
+    const matchedCustomer = (customers || []).find(
+      (c) => String(c?.name || '').trim().toLowerCase() === customerFilterName.trim().toLowerCase()
+    );
+    const defaultCreditDays = Number(matchedCustomer?.credit_days || 30);
+
+    const invoices = allCreditSales.map((s) => {
+      const matchingPays = onlyAbonos.filter((j) =>
+        String(j.description || '').includes(`[${s.correlative}]`)
+      );
+      const paid = matchingPays.reduce((sum, j) => sum + (parseFloat(j.amount) || 0), 0);
+      const total = Number(s.total || 0);
+      const balance = Math.max(0, Number((total - paid).toFixed(2)));
+      const saleDate = s.timestamp ? new Date(s.timestamp) : new Date();
+      const dueDate = new Date(saleDate);
+      dueDate.setDate(dueDate.getDate() + defaultCreditDays);
+      return {
+        correlative: s.correlative || s.id?.slice(0, 8) || 'S/N',
+        docType: s.docType || 'Comprobante',
+        customerName: s.customer || customerFilterName,
+        dateStr: saleDate.toLocaleDateString('es-SV'),
+        isoDate: saleDate.toISOString().slice(0, 10),
+        dueDateStr: dueDate.toLocaleDateString('es-SV'),
+        dueIsoDate: dueDate.toISOString().slice(0, 10),
+        total,
+        paid,
+        balance,
+        status: balance <= 0.01 ? 'PAGADO' : dueDate < new Date() ? 'VENCIDO' : 'PENDIENTE',
+        payments: matchingPays.map((p) => ({
+          dateStr: p.created_at ? new Date(p.created_at).toLocaleDateString('es-SV') : '—',
+          isoDate: p.created_at ? String(p.created_at).slice(0, 10) : undefined,
+          method: 'Abono en Caja',
+          reference: p.id ? String(p.id).slice(-5) : undefined,
+          amount: parseFloat(p.amount) || 0,
+          notes: p.description,
+        })),
+      };
+    });
+
+    return {
+      mode,
+      customerName: customerFilterName,
+      customerEmail: matchedCustomer?.email || '',
+      customerPhone: matchedCustomer?.phone || '',
+      customerNit: matchedCustomer?.nit || undefined,
+      customerNrc: matchedCustomer?.nrc || undefined,
+      customerAddress: matchedCustomer?.address || matchedCustomer?.direccion || undefined,
+      creditDays: defaultCreditDays,
+      invoices,
+      senderEmail: user?.email || undefined,
+    };
+  };
+
+  const handleSendBillingStatementWhatsapp = async (customerFilterName: string) => {
+    const payload = buildBillingCustomerStatementInput(customerFilterName, 'GLOBAL');
+    const res = await openWhatsappStatement(payload);
+    if (!res.opened) {
+      toast({
+        title: res.copied ? 'Estado de Cuenta copiado ✓' : 'Sin teléfono registrado',
+        description: res.copied
+          ? `${customerFilterName} no tiene teléfono guardado. El resumen se copió al portapapeles para pegar en WhatsApp.`
+          : `Agrega el teléfono de ${customerFilterName} en Directorio → Clientes.`,
+      });
+    }
+  };
+
+  const handleSendBillingStatementEmail = async (customerFilterName: string) => {
+    const payload = buildBillingCustomerStatementInput(customerFilterName, 'GLOBAL');
+    const targetEmail =
+      payload.customerEmail ||
+      (typeof window !== 'undefined'
+        ? window.prompt(`Ingresa el correo electrónico de ${customerFilterName} para enviar su Estado de Cuenta:`) || ''
+        : '');
+    if (!targetEmail.trim() || !targetEmail.includes('@')) return;
+    const res = await sendEmailAccountStatement({
+      ...payload,
+      toEmail: targetEmail.trim(),
+    });
+    toast({
+      title: res.via === 'gmail' ? 'Estado de Cuenta Enviado ✓' : 'Correo Preparado ✓',
+      description:
+        res.via === 'gmail'
+          ? `Se envió el Estado de Cuenta de ${customerFilterName} a ${targetEmail.trim()} por Gmail.`
+          : `Se abrió tu correo local con el resumen de ${customerFilterName}.`,
+    });
+  };
+
   const handlePrintCreditStatement = async (
     mode: 'GLOBAL' | 'DESGLOSADO',
     customerFilterName?: string
@@ -1259,6 +1380,20 @@ export default function BillingPage() {
   const [cashConfig, setCashConfig] = useState<any>({ cashFloat: 100 });
   const [inventory, setInventory] = useState<any[]>([]);
   const [pendingIncomingQty, setPendingIncomingQty] = useState<Record<string, number>>({});
+
+  const crossSellSuggestions = useMemo(() => {
+    if (cart.length === 0 || inventory.length === 0) return [];
+    return getCrossSellSuggestions({
+      cartSkus: cart.map((i) => i.sku).filter(Boolean),
+      coOccurrence: coOccurrenceIndex,
+      inventory,
+      getAvailableStock: (sku: string) => {
+        const found = inventory.find((p) => p.sku === sku);
+        return Number(found?.stock || 0);
+      },
+      limit: 3,
+    });
+  }, [cart, coOccurrenceIndex, inventory]);
 
   // Estados para Resiliencia y Modo Offline
   const [isOnline, setIsOnline] = useState<boolean>(true);
@@ -3679,6 +3814,15 @@ export default function BillingPage() {
         `El cajero ${outgoingUser} cerró la jornada. Fondo Base: $${countedBaseFloat.toFixed(2)} | Entrega Efectivo: $${countedDeliveryCash.toFixed(2)} | Estado: ${diffLabel}.`
       );
 
+      void logAuditEvent({
+        module: 'FACTURACION',
+        action: 'CIERRE_DIARIO_CAJA',
+        entity: activeStation?.name || 'Caja Principal',
+        summary: `Cerró jornada ${closingDateStr} · Fondo Base $${countedBaseFloat.toFixed(2)} · Entrega $${countedDeliveryCash.toFixed(2)} · ${diffLabel}`,
+        userEmail: outgoingUser,
+        severity: Math.abs(cashDifference) > 1 ? 'WARNING' : 'INFO',
+      });
+
       // 2. Reiniciar todos los conteos y montos a CERO ($0.00) para el nuevo día
       setCashDenominations({
         '100.00': 0, '50.00': 0, '20.00': 0, '10.00': 0, '5.00': 0, '1.00': 0,
@@ -4369,6 +4513,31 @@ export default function BillingPage() {
                     ))}
                   </div>
                 </ScrollArea>
+
+                {/* SUGERENCIA DISCRETA DE VENTA CRUZADA (HISTORIAL REAL DE TICKETS) */}
+                {crossSellSuggestions.length > 0 && (
+                  <div className="p-2.5 rounded-xl bg-indigo-500/5 border border-indigo-500/20 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-300">
+                      <span>💡 Suelen llevar también</span>
+                      <span className="font-normal text-muted-foreground">1 clic para sumar</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {crossSellSuggestions.map((sug) => (
+                        <button
+                          key={sug.sku}
+                          type="button"
+                          onClick={() => addToCart(sug.product, '1/1')}
+                          title={`${sug.reason} · Stock: ${sug.stock.toFixed(1)}`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-background border border-indigo-500/30 hover:border-indigo-500 hover:bg-indigo-600 hover:text-white text-[10.5px] font-bold transition-all shadow-sm"
+                        >
+                          <Plus size={11} />
+                          <span className="max-w-[140px] truncate">{sug.name}</span>
+                          <span className="font-mono opacity-80">${sug.price.toFixed(2)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="h-[1px] bg-slate-200 dark:bg-white/10 my-1" />
 
@@ -6870,6 +7039,26 @@ export default function BillingPage() {
                                         className="h-8 w-8 rounded-lg border-indigo-300 text-indigo-600 dark:text-indigo-400"
                                       >
                                         <FileText size={12} />
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="outline"
+                                        title={`Enviar Estado de Cuenta de ${s.customer} por WhatsApp`}
+                                        onClick={() => handleSendBillingStatementWhatsapp(s.customer)}
+                                        className="h-8 w-8 rounded-lg border-emerald-400/50 text-emerald-600 dark:text-emerald-400"
+                                      >
+                                        <MessageCircle size={12} />
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="outline"
+                                        title={`Enviar Estado de Cuenta de ${s.customer} por Correo`}
+                                        onClick={() => handleSendBillingStatementEmail(s.customer)}
+                                        className="h-8 w-8 rounded-lg border-sky-400/50 text-sky-600 dark:text-sky-400"
+                                      >
+                                        <Mail size={12} />
                                       </Button>
                                       <Button 
                                         onClick={() => {
