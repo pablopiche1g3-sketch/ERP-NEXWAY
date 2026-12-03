@@ -1614,7 +1614,7 @@ export default function FractionAndDischargesTab() {
               onWarehouseChange={setSelectedWarehouseId}
               inventory={products}
               stockMap={Object.fromEntries(
-                products.map((p) => [p.sku, Number(stockMap[`${p.sku}:${selectedWarehouseId}`] || 0)])
+                products.map((p) => [p.sku, getProductStockInWarehouse(p.sku, selectedWarehouseId)])
               )}
               packagingPresets={packagingPresets}
               customFractions={sharedCustomFractions}
