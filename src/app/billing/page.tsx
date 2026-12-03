@@ -1248,9 +1248,19 @@ export default function BillingPage() {
     });
   }, [appUsersList]);
 
-  // Rango de fechas para Listado de Facturas por Tipo de Impuesto
-  const [taxReportFrom, setTaxReportFrom] = useState<string>(() => new Date().toISOString().slice(0, 10));
-  const [taxReportTo, setTaxReportTo] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  // Rango de fechas para Listado de Facturas por Tipo de Impuesto (fecha LOCAL, no UTC)
+  const getLocalTodayIso = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const [taxReportFrom, setTaxReportFrom] = useState<string>(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const [taxReportTo, setTaxReportTo] = useState<string>(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
 
   const [physicalCard, setPhysicalCard] = useState<number>(0);
   const [physicalTransfer, setPhysicalTransfer] = useState<number>(0);
@@ -1842,7 +1852,7 @@ export default function BillingPage() {
 
       let salesQuery = supabase.from('sales').select('*');
       if (activeBranchId) {
-        salesQuery = salesQuery.eq('branch_id', activeBranchId);
+        salesQuery = salesQuery.or(`branch_id.eq.${activeBranchId},branch_id.is.null`);
       }
 
       const [
@@ -4344,7 +4354,13 @@ export default function BillingPage() {
     setDeliveryAmount('');
   };
 
-  const buildTaxTypeRowsForRange = (dateFromIso: string, dateToIso: string): TaxTypeDocumentRow[] => {
+  const buildTaxTypeRowsForRange = (
+    dateFromIso: string,
+    dateToIso: string,
+    liveSales?: any[],
+    liveJournal?: any[],
+    liveCreditNotes?: any[]
+  ): TaxTypeDocumentRow[] => {
     const startMs = new Date(`${dateFromIso}T00:00:00`).getTime();
     const endMs = new Date(`${dateToIso}T23:59:59.999`).getTime();
     const customerMap = new Map<string, any>();
@@ -4353,9 +4369,12 @@ export default function BillingPage() {
     }
 
     const rows: TaxTypeDocumentRow[] = [];
+    const journalSource = Array.isArray(liveJournal) ? liveJournal : (journalPayments || []);
+    const salesSource = Array.isArray(liveSales) ? liveSales : (salesAll || []);
+    const ncSource = Array.isArray(liveCreditNotes) ? liveCreditNotes : [];
 
     // 1. Abonos / Recuperación de Créditos del rango
-    const abonosInRange = (journalPayments || []).filter((j) => {
+    const abonosInRange = journalSource.filter((j) => {
       const desc = String(j.description || '').toUpperCase();
       if (desc.includes('CIERRE DIARIO DE CAJA') || desc.includes('ARQUEO')) return false;
       if (!desc.includes('ABONO') && !desc.includes('COBRO') && !desc.includes('RECUPERAC')) return false;
@@ -4404,9 +4423,14 @@ export default function BillingPage() {
       });
     }
 
-    // 2. Ventas (CCF, CF y NC) del rango
-    const salesInRange = (salesAll || [])
+    // 2. Ventas emitidas (CCF, CF y NC) del rango
+    const salesInRange = salesSource
       .filter((s) => {
+        const rawDocType = String(s.docType || s.doc_type || s.type || '').toUpperCase();
+        const rawStatus = String(s.status || '').toUpperCase();
+        if (rawDocType === 'PRE_FACTURA' || rawStatus === 'PENDIENTE_COBRO' || rawStatus === 'PENDIENTE DE IMPRESION') {
+          return false;
+        }
         const rawTs = s.timestamp || s.created_at;
         if (!rawTs) return false;
         const t = new Date(rawTs).getTime();
@@ -4416,26 +4440,46 @@ export default function BillingPage() {
 
     for (const s of salesInRange) {
       const total = Number(s.total || 0);
-      const docTypeRaw = String(s.type || s.document_type || 'CF').toUpperCase();
+      const corrStr = String(s.correlative || s.id?.slice(0, 10) || 'S/N');
+      const docTypeRaw = String(s.docType || s.doc_type || s.type || s.document_type || '').toUpperCase();
+      const corrUpper = corrStr.toUpperCase();
       const statusRaw = String(s.status || '').toUpperCase();
       const isNull = statusRaw.includes('ANUL') || statusRaw.includes('NUL') || statusRaw.includes('CANCEL');
       const group: TaxTypeDocumentRow['group'] =
-        docTypeRaw.includes('NC') || docTypeRaw.includes('NOTA')
+        docTypeRaw.includes('NC') || docTypeRaw.includes('NOTA') || corrUpper.startsWith('NC-')
           ? 'NC'
-          : docTypeRaw.includes('CCF') || docTypeRaw.includes('CREDITO')
+          : docTypeRaw.includes('CCF') || docTypeRaw.includes('CREDITO') || corrUpper.startsWith('CCF-')
           ? 'CCF'
           : 'CF';
 
-      const custName = String(s.customer || 'Consumidor Final').trim();
+      const custName = String(s.customer || s.customer_name || 'Consumidor Final').trim();
       const custObj = customerMap.get(custName.toLowerCase());
       const pm = String(s.payment_method || s.paymentMethod || 'Efectivo').toLowerCase();
-      const isCredit = pm.includes('crédito') || pm.includes('credito') || statusRaw === 'PENDIENTE';
-      const isCheque = !isCredit && pm.includes('cheque');
-      const isCardOrTrans =
-        !isCredit &&
-        !isCheque &&
-        (pm.includes('tarjeta') || pm.includes('transfer') || pm.includes('pos') || pm.includes('depósito') || pm.includes('deposito'));
-      const isCash = !isCredit && !isCheque && !isCardOrTrans;
+      const pDet = s.paymentDetails || s.payment_details || null;
+
+      let creditoAmt = 0;
+      let efectivoAmt = 0;
+      let tarjTransfAmt = 0;
+      let chequeAmt = 0;
+
+      if (pm.includes('mixto') && pDet) {
+        efectivoAmt = Number(pDet.cash || 0);
+        tarjTransfAmt = Number(pDet.card || 0) + Number(pDet.transfer || 0);
+        creditoAmt = Number(pDet.credit || 0);
+        chequeAmt = Number(pDet.cheque || 0);
+      } else {
+        const isCredit = pm.includes('crédito') || pm.includes('credito') || statusRaw === 'PENDIENTE';
+        const isCheque = !isCredit && pm.includes('cheque');
+        const isCardOrTrans =
+          !isCredit &&
+          !isCheque &&
+          (pm.includes('tarjeta') || pm.includes('transfer') || pm.includes('pos') || pm.includes('depósito') || pm.includes('deposito'));
+        const isCash = !isCredit && !isCheque && !isCardOrTrans;
+        creditoAmt = isCredit ? total : 0;
+        efectivoAmt = isCash ? total : 0;
+        tarjTransfAmt = isCardOrTrans ? total : 0;
+        chequeAmt = isCheque ? total : 0;
+      }
 
       const neto = Number((total / 1.13).toFixed(2));
       const iva = Number((total - neto).toFixed(2));
@@ -4448,30 +4492,126 @@ export default function BillingPage() {
         customerName: custName,
         nrcOrNit: custObj?.nrc || custObj?.nit || s.customer_nrc || '',
         dateStr: dt,
-        documentNumber: String(s.correlative || s.id?.slice(0, 10) || 'S/N'),
+        documentNumber: corrStr,
         neto,
         impuesto: iva,
         exento: 0,
         noSujeto: 0,
         percRet: 0,
         total,
-        credito: isCredit ? total : 0,
-        efectivo: isCash ? total : 0,
-        tarjetaTransferencia: isCardOrTrans ? total : 0,
-        cheque: isCheque ? total : 0,
+        credito: creditoAmt,
+        efectivo: efectivoAmt,
+        tarjetaTransferencia: tarjTransfAmt,
+        cheque: chequeAmt,
         isNull,
+      });
+    }
+
+    // 3. Notas de Crédito emitidas en el rango (tabla credit_notes)
+    for (const nc of ncSource) {
+      const rawTs = nc.created_at || nc.timestamp;
+      if (!rawTs) continue;
+      const t = new Date(rawTs).getTime();
+      if (t < startMs || t > endMs) continue;
+      const total = Number(nc.total || 0);
+      if (!(total > 0)) continue;
+      const neto = Number((total / 1.13).toFixed(2));
+      const iva = Number((total - neto).toFixed(2));
+      const custName = String(nc.customer_name || 'Cliente').trim();
+      const custObj = customerMap.get(custName.toLowerCase());
+      const docCode = `NC-${String(nc.id || '').split('-')[0].toUpperCase()}`;
+      rows.push({
+        group: 'NC',
+        customerName: custName,
+        nrcOrNit: custObj?.nrc || custObj?.nit || '',
+        dateStr: new Date(rawTs).toLocaleDateString('es-SV'),
+        documentNumber: docCode,
+        neto,
+        impuesto: iva,
+        exento: 0,
+        noSujeto: 0,
+        percRet: 0,
+        total,
+        credito: 0,
+        efectivo: 0,
+        tarjetaTransferencia: 0,
+        cheque: 0,
+        isNull: false,
       });
     }
 
     return rows;
   };
 
+  const fetchLiveTaxReportRows = async (from: string, to: string): Promise<TaxTypeDocumentRow[]> => {
+    const startIso = new Date(`${from}T00:00:00`).toISOString();
+    const endIso = new Date(`${to}T23:59:59.999`).toISOString();
+
+    let salesQ = supabase
+      .from('sales')
+      .select('*')
+      .gte('created_at', startIso)
+      .lte('created_at', endIso)
+      .order('created_at', { ascending: true })
+      .limit(1000);
+    if (activeBranchId) {
+      salesQ = salesQ.or(`branch_id.eq.${activeBranchId},branch_id.is.null`);
+    }
+
+    const [salesLiveRes, journalLiveRes, ncLiveRes] = await Promise.all([
+      salesQ,
+      supabase
+        .from('journal')
+        .select('*')
+        .eq('type', 'Ingreso')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: true })
+        .limit(1000),
+      supabase
+        .from('credit_notes')
+        .select('*')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: true })
+        .limit(500),
+    ]);
+
+    // Si el filtro por sucursal devolvió 0 ventas pero existen ventas globales en el rango, mostrarlas también
+    let finalSales = salesLiveRes.data || [];
+    if (finalSales.length === 0 && activeBranchId) {
+      const { data: allBranchSales } = await supabase
+        .from('sales')
+        .select('*')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: true })
+        .limit(1000);
+      if (allBranchSales && allBranchSales.length > 0) {
+        finalSales = allBranchSales;
+      }
+    }
+
+    const finalJournal = journalLiveRes.data && journalLiveRes.data.length > 0 ? journalLiveRes.data : journalPayments;
+    const finalNcs = ncLiveRes.data || [];
+
+    return buildTaxTypeRowsForRange(
+      from,
+      to,
+      finalSales.length > 0 ? finalSales : salesAll,
+      finalJournal,
+      finalNcs
+    );
+  };
+
   const handlePrintTaxTypeReport = async (overrideFrom?: string, overrideTo?: string) => {
     try {
-      const from = overrideFrom || taxReportFrom || new Date().toISOString().slice(0, 10);
+      const from = overrideFrom || taxReportFrom || activeShiftDateIso || getLocalTodayIso();
       const to = overrideTo || taxReportTo || from;
-      const branding = await loadPrintBranding('billing');
-      const rows = buildTaxTypeRowsForRange(from, to);
+      const [branding, rows] = await Promise.all([
+        loadPrintBranding('billing'),
+        fetchLiveTaxReportRows(from, to),
+      ]);
       const html = buildSalesByTaxTypeReportHtml({
         branding,
         stationName: activeStation?.name || 'Matriz',
@@ -4485,11 +4625,11 @@ export default function BillingPage() {
     }
   };
 
-  const handleExportTaxTypeExcel = (overrideFrom?: string, overrideTo?: string) => {
+  const handleExportTaxTypeExcel = async (overrideFrom?: string, overrideTo?: string) => {
     try {
-      const from = overrideFrom || taxReportFrom || new Date().toISOString().slice(0, 10);
+      const from = overrideFrom || taxReportFrom || activeShiftDateIso || getLocalTodayIso();
       const to = overrideTo || taxReportTo || from;
-      const rows = buildTaxTypeRowsForRange(from, to);
+      const rows = await fetchLiveTaxReportRows(from, to);
       const detailSheetRows = rows.map((r) => ({
         Movimiento: r.group === 'ABONO' ? 'Abono Factura' : r.group === 'CCF' ? 'CCF' : r.group === 'NC' ? 'Nota Crédito' : 'Factura CF',
         Cliente: r.customerName,
@@ -6678,7 +6818,7 @@ export default function BillingPage() {
                   size="sm"
                   className="h-9 rounded-xl text-xs font-bold gap-1.5 border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
                   onClick={() => {
-                    const targetDate = selectedPastClosure?.date || new Date().toISOString().slice(0, 10);
+                    const targetDate = selectedPastClosure?.date || activeShiftDateIso || getLocalTodayIso();
                     handlePrintTaxTypeReport(targetDate, targetDate);
                   }}
                   title="Imprimir Listado de Facturas por Tipo Impuesto + Cuadro Resumen del día"
