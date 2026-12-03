@@ -50,6 +50,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useRouter } from 'next/navigation';
 import { AsistenteGuiaERP } from '@/components/AsistenteGuiaERP';
 import { PwaInstallButton } from '@/components/PwaInstallButton';
+import { useBms } from '@/contexts/BmsContext';
 
 interface ModuleConfig {
   id: string;
@@ -65,6 +66,11 @@ export default function Home() {
   const router = useRouter();
   const { toast } = useToast();
   const { user, role } = useUser();
+  const { tasks: bmsTasks } = useBms();
+  const bmsPendingCount = useMemo(
+    () => (bmsTasks || []).filter(t => t.status === 'pending').length,
+    [bmsTasks]
+  );
 
   // Estados para Buscador Rápido de Existencias
   const [stockQuery, setStockQuery] = useState('');
@@ -308,6 +314,23 @@ description: 'Movimiento entre bodegas',
               <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-[10px] rounded bg-muted border border-border font-mono text-muted-foreground">
                 Ctrl+K
               </kbd>
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => window.dispatchEvent(new CustomEvent('nexway:open-bms'))}
+              title="Abrir BMS Agenda"
+              className="h-9 px-3 bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-bold text-xs rounded-xl shadow-sm flex items-center gap-1.5"
+            >
+              <CheckCircle2 size={15} className="text-emerald-500" />
+              <span>BMS Agenda</span>
+              {bmsPendingCount > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 text-[10px] font-black rounded-full bg-rose-500 text-white leading-none">
+                  {bmsPendingCount}
+                </span>
+              )}
             </Button>
 
             <Button

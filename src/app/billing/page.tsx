@@ -90,8 +90,12 @@ import {
 import {
   buildAccountStatementHtml,
   buildCashClosingDocumentHtml,
+  buildCreditNoteDocumentHtml,
   buildInvoiceDocumentHtml,
+  buildQuotationDocumentHtml,
   buildSalesByTaxTypeReportHtml,
+  getCachedDefaultPrinterSettings,
+  loadDefaultPrinterSettings,
   loadPrintBranding,
   printHtmlDocument,
   type CashDeliveryEntry,
@@ -212,6 +216,13 @@ export default function BillingPage() {
     cheque: ''
   });
   const [selectedCustomer, setSelectedCustomer] = useState<any | null>(null);
+  const [bankAccounts, setBankAccounts] = useState<Array<{ id: string; bank_name: string; account_number?: string; account_type?: string }>>([]);
+  const [selectedTransferBankId, setSelectedTransferBankId] = useState<string>('');
+  const [transferReference, setTransferReference] = useState<string>('');
+  const [cardLast4, setCardLast4] = useState<string>('');
+  const [cardBrand, setCardBrand] = useState<string>('Visa');
+  const [salesPaymentMeta, setSalesPaymentMeta] = useState<Record<string, any>>({});
+  const [lastClosingDateStr, setLastClosingDateStr] = useState<string | null>(null);
   const [clientPricesMap, setClientPricesMap] = useState<Record<string, number>>({});
   const [activeBranchId, setActiveBranchId] = useState<string | null>(null);
 
@@ -1179,6 +1190,8 @@ export default function BillingPage() {
   });
   const [baseFloatDirectAmount, setBaseFloatDirectAmount] = useState<string>('');
   const [showBaseDenoms, setShowBaseDenoms] = useState(false);
+  const [deliveryCashDirectAmount, setDeliveryCashDirectAmount] = useState<string>('');
+  const [showDeliveryDenoms, setShowDeliveryDenoms] = useState(false);
   const [showExpensesBox, setShowExpensesBox] = useState(false);
   const [closingDifferenceNote, setClosingDifferenceNote] = useState<string>('');
   const [cashDenominations, setCashDenominations] = useState<Record<string, number>>({
@@ -1187,6 +1200,7 @@ export default function BillingPage() {
   });
 
   const adjustDenomination = (den: string, amount: number) => {
+    setDeliveryCashDirectAmount('');
     setCashDenominations(prev => ({
       ...prev,
       [den]: Math.max(0, (prev[den] || 0) + amount)
@@ -1210,8 +1224,29 @@ export default function BillingPage() {
   const [cashDeliveries, setCashDeliveries] = useState<{ concept: string; recipient: string; amount: number }[]>([]);
   const [showDeliveriesBox, setShowDeliveriesBox] = useState<boolean>(false);
   const [deliveryConcept, setDeliveryConcept] = useState<string>('1ª ENTREGA');
-  const [deliveryRecipient, setDeliveryRecipient] = useState<string>('EFECTIVO A GERENCIA');
+  const [deliveryRecipient, setDeliveryRecipient] = useState<string>('');
   const [deliveryAmount, setDeliveryAmount] = useState<string>('');
+
+  // Únicamente usuarios Administrativos / Gerencia / Encargados para recibir entregas de efectivo
+  const managerialRecipients = useMemo(() => {
+    return (appUsersList || []).filter((u: any) => {
+      const r = String(u.role || '').toLowerCase().trim();
+      return (
+        r === 'admin' ||
+        r === 'administrador' ||
+        r === 'gerencia' ||
+        r === 'gerente' ||
+        r === 'encargado' ||
+        r === 'supervisor' ||
+        r === 'finanzas' ||
+        r === 'contador' ||
+        r.includes('admin') ||
+        r.includes('geren') ||
+        r.includes('encarg') ||
+        r.includes('superv')
+      );
+    });
+  }, [appUsersList]);
 
   // Rango de fechas para Listado de Facturas por Tipo de Impuesto
   const [taxReportFrom, setTaxReportFrom] = useState<string>(() => new Date().toISOString().slice(0, 10));
@@ -1473,10 +1508,14 @@ export default function BillingPage() {
   const [loadingData, setLoadingData] = useState(true);
   const [journalPayments, setJournalPayments] = useState<any[]>([]);
 
-  // Estados para nuevo abono
+  // Estados para nuevo abono (Soporte multi-factura profesional)
   const [selectedSaleForAbono, setSelectedSaleForAbono] = useState<any | null>(null);
+  const [abonoCustomerFilter, setAbonoCustomerFilter] = useState<string>('');
+  const [abonoAllocations, setAbonoAllocations] = useState<Record<string, string>>({});
   const [abonoAmount, setAbonoAmount] = useState<string>('');
   const [abonoPaymentMethod, setAbonoPaymentMethod] = useState<string>('Efectivo');
+  const [abonoBankId, setAbonoBankId] = useState<string>('');
+  const [abonoCardLast4, setAbonoCardLast4] = useState<string>('');
   const [abonoNotes, setAbonoNotes] = useState<string>('');
   const [isRegisteringAbono, setIsRegisteringAbono] = useState<boolean>(false);
 
@@ -1815,7 +1854,9 @@ export default function BillingPage() {
         journalRes,
         cashConfRes,
         pendingTrRes,
-        initInvRes
+        initInvRes,
+        banksRes,
+        payMetaRes
       ] = await Promise.all([
         supabase.from('customers').select('*').order('name').limit(300),
         supabase.from('system_config').select('value').eq('key', 'customers_extended_metadata').maybeSingle(),
@@ -1825,8 +1866,47 @@ export default function BillingPage() {
         supabase.from('journal').select('*').eq('type', 'Ingreso').order('created_at', { ascending: false }).limit(200),
         supabase.from('system_config').select('value').eq('key', 'cash_config').maybeSingle(),
         supabase.from('transfers').select('*').in('status', ['PETICION', 'ENVIADO']).limit(50),
-        supabase.from('inventory').select('*').limit(50)
+        supabase.from('inventory').select('*').limit(50),
+        supabase.from('system_config').select('value').eq('key', 'bank_accounts_registry').maybeSingle(),
+        supabase.from('system_config').select('value').eq('key', 'sales_payment_metadata').maybeSingle()
       ]);
+
+      // Cargar bancos designados (Finanzas / Gerencia)
+      let resolvedBanks: Array<{ id: string; bank_name: string; account_number?: string; account_type?: string }> = [];
+      if (Array.isArray(banksRes?.data?.value) && banksRes.data.value.length > 0) {
+        resolvedBanks = banksRes.data.value;
+      } else if (typeof window !== 'undefined') {
+        try {
+          const localBanks = localStorage.getItem('nexway_bank_accounts');
+          if (localBanks) resolvedBanks = JSON.parse(localBanks);
+        } catch {}
+      }
+      if (resolvedBanks.length === 0) {
+        resolvedBanks = [
+          { id: 'acc_agricola', bank_name: 'Banco Agrícola', account_number: 'Cuenta Principal', account_type: 'Corriente' },
+          { id: 'acc_cuscatlan', bank_name: 'Banco Cuscatlán', account_number: 'Cuenta Operativa', account_type: 'Corriente' },
+          { id: 'acc_bac', bank_name: 'BAC Credomatic', account_number: 'Cuenta Transferencias', account_type: 'Corriente' },
+          { id: 'acc_davivienda', bank_name: 'Davivienda', account_number: 'Cuenta Transferencias', account_type: 'Corriente' },
+        ];
+      }
+      setBankAccounts(resolvedBanks);
+      setSelectedTransferBankId(prev => prev || resolvedBanks[0]?.id || '');
+
+      // Cargar metadatos espejo de pagos (últimos 4 dígitos tarjeta / banco transferencia)
+      let localPayMeta: Record<string, any> = {};
+      if (typeof window !== 'undefined') {
+        try {
+          const rawPm = localStorage.getItem('nexway_sales_payment_metadata');
+          if (rawPm) localPayMeta = JSON.parse(rawPm);
+        } catch {}
+      }
+      const remotePayMeta: Record<string, any> =
+        payMetaRes?.data?.value && typeof payMetaRes.data.value === 'object' ? payMetaRes.data.value : {};
+      const combinedPayMeta = { ...localPayMeta, ...remotePayMeta };
+      setSalesPaymentMeta(combinedPayMeta);
+
+      // Sincronizar configuración de impresora predeterminada desde Gerencia
+      loadDefaultPrinterSettings().catch(() => {});
 
       let localCustMeta: Record<string, any> = {};
       if (typeof window !== 'undefined') {
@@ -1860,7 +1940,7 @@ export default function BillingPage() {
         status: s.status,
         timestamp: s.created_at,
         paymentMethod: s.payment_method || 'Efectivo',
-        paymentDetails: s.payment_details || null,
+        paymentDetails: s.payment_details || combinedPayMeta[s.correlative] || null,
         customer: s.customer_name || 'Consumidor Final'
       })));
 
@@ -1868,8 +1948,10 @@ export default function BillingPage() {
       setPastDailyClosings(closingsData);
       if (closingsData.length > 0) {
         setLastClosingTimestamp(closingsData[0].created_at || closingsData[0].date);
+        setLastClosingDateStr(closingsData[0].date || null);
       } else {
         setLastClosingTimestamp(null);
+        setLastClosingDateStr(null);
       }
 
       setJournalPayments(journalRes.data || []);
@@ -2141,58 +2223,128 @@ export default function BillingPage() {
     loadBillingData();
   }, [activeBranchId]);
 
+  const openAbonoModalForSale = (sale: any) => {
+    const custName = sale?.customer || '';
+    setSelectedSaleForAbono(sale);
+    setAbonoCustomerFilter(custName);
+    setAbonoAllocations(sale?.id ? { [sale.id]: '' } : {});
+    setAbonoAmount('');
+    setAbonoPaymentMethod('Efectivo');
+    setAbonoBankId(bankAccounts[0]?.id || '');
+    setAbonoCardLast4('');
+    setAbonoNotes('');
+  };
+
   const handleRegisterAbono = async () => {
-    if (!selectedSaleForAbono || !abonoAmount || parseFloat(abonoAmount) <= 0) {
-      toast({ variant: "destructive", title: "Datos inválidos", description: "Ingrese un monto válido." });
+    const customerNameTarget = abonoCustomerFilter || selectedSaleForAbono?.customer || '';
+    const customerPendingSales = (salesAll || []).filter(
+      s => s.paymentMethod === 'Credito' && s.status === 'PENDIENTE' && (s.customer || '') === customerNameTarget
+    );
+
+    // Construir lista de aplicaciones multi-factura (o fallback a la factura seleccionada)
+    const applications: Array<{ sale: any; amount: number; currentBalance: number }> = [];
+    for (const s of customerPendingSales) {
+      const rawVal = abonoAllocations[s.id];
+      const parsed = parseFloat(rawVal || '0');
+      if (parsed > 0) {
+        const prevPaid = (journalPayments || [])
+          .filter(j => {
+            const d = String(j.description || '');
+            return !d.toUpperCase().includes('CIERRE DIARIO DE CAJA') && d.includes(`[${s.correlative}]`);
+          })
+          .reduce((sum, j) => sum + (parseFloat(j.amount) || 0), 0);
+        const bal = Math.max(0, Number((s.total - prevPaid).toFixed(2)));
+        if (parsed > bal + 0.01) {
+          toast({
+            variant: "destructive",
+            title: "Monto Excedido",
+            description: `El abono de $${parsed.toFixed(2)} para ${s.correlative} supera su saldo pendiente de $${bal.toFixed(2)}.`
+          });
+          return;
+        }
+        applications.push({ sale: s, amount: Number(parsed.toFixed(2)), currentBalance: bal });
+      }
+    }
+
+    if (applications.length === 0 && selectedSaleForAbono && parseFloat(abonoAmount || '0') > 0) {
+      const amt = parseFloat(abonoAmount);
+      const prevPaid = (journalPayments || [])
+        .filter(j => {
+          const d = String(j.description || '');
+          return !d.toUpperCase().includes('CIERRE DIARIO DE CAJA') && d.includes(`[${selectedSaleForAbono.correlative}]`);
+        })
+        .reduce((sum, j) => sum + (parseFloat(j.amount) || 0), 0);
+      const bal = Math.max(0, Number((selectedSaleForAbono.total - prevPaid).toFixed(2)));
+      if (amt > bal + 0.01) {
+        toast({
+          variant: "destructive",
+          title: "Monto Excedido",
+          description: `El abono de $${amt.toFixed(2)} supera el saldo pendiente de $${bal.toFixed(2)}.`
+        });
+        return;
+      }
+      applications.push({ sale: selectedSaleForAbono, amount: Number(amt.toFixed(2)), currentBalance: bal });
+    }
+
+    if (applications.length === 0) {
+      toast({ variant: "destructive", title: "Sin montos a aplicar", description: "Seleccione al menos una factura e ingrese el monto a abonar." });
       return;
     }
 
-    const amt = parseFloat(abonoAmount);
-    const saleTotal = selectedSaleForAbono.total;
-    
-    const prevPaid = journalPayments
-      ?.filter(j => j.description.includes(`[${selectedSaleForAbono.correlative}]`))
-      .reduce((sum, j) => sum + (parseFloat(j.amount) || 0), 0) || 0;
-      
-    const currentBalance = saleTotal - prevPaid;
-
-    if (amt > currentBalance + 0.01) {
-      toast({ 
-        variant: "destructive", 
-        title: "Monto Excedido", 
-        description: `El abono de $${amt.toFixed(2)} supera el saldo pendiente de $${currentBalance.toFixed(2)}.` 
-      });
+    if (abonoPaymentMethod === 'Tarjeta' && abonoCardLast4.replace(/\D/g, '').length !== 4) {
+      toast({ variant: "destructive", title: "Faltan 4 dígitos", description: "Ingrese los últimos 4 dígitos de la tarjeta para registrar el abono." });
       return;
     }
+
+    const chosenBank = abonoPaymentMethod === 'Transferencia'
+      ? bankAccounts.find(b => b.id === abonoBankId)
+      : null;
+
+    const methodExtra =
+      abonoPaymentMethod === 'Tarjeta'
+        ? `Tarjeta •••• ${abonoCardLast4.replace(/\D/g, '').slice(-4)}`
+        : abonoPaymentMethod === 'Transferencia' && chosenBank
+        ? `Transferencia (${chosenBank.bank_name})`
+        : abonoPaymentMethod;
 
     setIsRegisteringAbono(true);
     try {
-      const { error: journalErr } = await supabase
-        .from('journal')
-        .insert({
-          description: `Abono a Crédito [${selectedSaleForAbono.correlative}] - Cliente: ${selectedSaleForAbono.customer}`,
-          type: 'Ingreso',
-          amount: amt
-        });
+      let liquidatedCount = 0;
+      let totalApplied = 0;
 
-      if (journalErr) throw journalErr;
+      for (const app of applications) {
+        const noteSuffix = abonoNotes.trim() ? ` | Ref: ${abonoNotes.trim()}` : '';
+        const { error: journalErr } = await supabase
+          .from('journal')
+          .insert({
+            description: `Abono a Crédito [${app.sale.correlative}] - Cliente: ${app.sale.customer} | Pago: ${methodExtra}${noteSuffix}`,
+            type: 'Ingreso',
+            amount: app.amount
+          });
 
-      const newBalance = currentBalance - amt;
-      if (newBalance <= 0.01) {
-        const { error: saleUpdateErr } = await supabase
-          .from('sales')
-          .update({ status: 'ACTIVA' })
-          .eq('id', selectedSaleForAbono.id);
+        if (journalErr) throw journalErr;
 
-        if (saleUpdateErr) throw saleUpdateErr;
-        
-        toast({ title: "¡Crédito Cancelado!", description: `La factura ${selectedSaleForAbono.correlative} ha sido pagada en su totalidad.` });
-      } else {
-        toast({ title: "Abono Registrado", description: `Se abonó $${amt.toFixed(2)} a la factura ${selectedSaleForAbono.correlative}. Saldo restante: $${newBalance.toFixed(2)}.` });
+        totalApplied += app.amount;
+        const newBalance = app.currentBalance - app.amount;
+        if (newBalance <= 0.01) {
+          const { error: saleUpdateErr } = await supabase
+            .from('sales')
+            .update({ status: 'ACTIVA' })
+            .eq('id', app.sale.id);
+          if (saleUpdateErr) throw saleUpdateErr;
+          liquidatedCount += 1;
+        }
       }
 
+      toast({
+        title: liquidatedCount > 0 ? "¡Pago / Abono Aplicado y Factura(s) Cancelada(s)!" : "Abono Registrado Exitosamente",
+        description: `Se aplicó $${totalApplied.toFixed(2)} en ${applications.length} factura(s) vía ${methodExtra}.${liquidatedCount > 0 ? ` (${liquidatedCount} cancelada(s) en totalidad)` : ''}`
+      });
+
       setSelectedSaleForAbono(null);
+      setAbonoAllocations({});
       setAbonoAmount('');
+      setAbonoCardLast4('');
       setAbonoNotes('');
       await loadBillingData();
     } catch (err: any) {
@@ -2449,9 +2601,14 @@ export default function BillingPage() {
     return baseFloatFromDenoms;
   }, [baseFloatDirectAmount, baseFloatFromDenoms]);
 
-  const countedDeliveryCash = useMemo(() =>
+  const deliveryCashFromDenoms = useMemo(() =>
     Object.entries(cashDenominations).reduce((acc, [den, qty]) => acc + (parseFloat(den) * qty), 0)
   , [cashDenominations]);
+
+  const countedDeliveryCash = useMemo(() => {
+    if (deliveryCashDirectAmount !== '') return Math.max(0, parseFloat(deliveryCashDirectAmount) || 0);
+    return deliveryCashFromDenoms;
+  }, [deliveryCashDirectAmount, deliveryCashFromDenoms]);
 
   const totalPhysicalCash = useMemo(() =>
     Number((countedBaseFloat + countedDeliveryCash).toFixed(2))
@@ -2498,19 +2655,118 @@ export default function BillingPage() {
   const checkDifference = useMemo(() => physicalCheck - systemCheckSales, [physicalCheck, systemCheckSales]);
 
   const activeShiftDateObj = useMemo(() => {
+    const parseLocalYmd = (ymd: string): Date | null => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(ymd.trim());
+      if (!m) return null;
+      return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    };
+
     const today = new Date();
-    if (!lastClosingTimestamp) return today;
+    const todayLocal = new Date(today.getFullYear(), today.getMonth(), today.getDate());
 
-    const lastClosing = new Date(lastClosingTimestamp);
-    const todayDateOnly = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-    const lastClosingDateOnly = new Date(lastClosing.getFullYear(), lastClosing.getMonth(), lastClosing.getDate()).getTime();
-
-    // Si el último cierre registrado fue hoy (o después), la jornada activa en curso avanza al siguiente día
-    if (lastClosingDateOnly >= todayDateOnly) {
-      return new Date(todayDateOnly + 86400000);
+    // 1. Si existen ventas sin cerrar en la jornada activa, mantener el día de la venta más antigua pendiente de cierre
+    const openSales = (activeShiftSales || []).filter(
+      s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && s.timestamp
+    );
+    if (openSales.length > 0) {
+      const earliest = openSales.reduce((minDate, s) => {
+        const d = new Date(s.timestamp);
+        return d.getTime() < minDate.getTime() ? d : minDate;
+      }, new Date(openSales[0].timestamp));
+      return new Date(earliest.getFullYear(), earliest.getMonth(), earliest.getDate());
     }
-    return today;
-  }, [lastClosingTimestamp]);
+
+    // 2. Si hay un último cierre registrado, la jornada abierta corresponde al día siguiente de ese último cierre
+    //    (se mantiene en el día que falta cerrar y NO salta automáticamente por el reloj del calendario)
+    if (lastClosingDateStr) {
+      const parsedLast = parseLocalYmd(lastClosingDateStr);
+      if (parsedLast) {
+        return new Date(parsedLast.getFullYear(), parsedLast.getMonth(), parsedLast.getDate() + 1);
+      }
+    }
+
+    if (lastClosingTimestamp) {
+      const lastClosing = new Date(lastClosingTimestamp);
+      return new Date(lastClosing.getFullYear(), lastClosing.getMonth(), lastClosing.getDate() + 1);
+    }
+
+    return todayLocal;
+  }, [activeShiftSales, lastClosingDateStr, lastClosingTimestamp]);
+
+  const activeShiftDateIso = useMemo(() => {
+    const y = activeShiftDateObj.getFullYear();
+    const m = String(activeShiftDateObj.getMonth() + 1).padStart(2, '0');
+    const d = String(activeShiftDateObj.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }, [activeShiftDateObj]);
+
+  const isPendingPreviousDay = useMemo(() => {
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    return activeShiftDateIso < todayIso;
+  }, [activeShiftDateIso]);
+
+  // Desglose detallado de ventas con Tarjeta del turno (para Cuadre de Caja)
+  const cardTransactionsBreakdown = useMemo(() => {
+    return (activeShiftSales || [])
+      .filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && s.status !== 'PENDIENTE')
+      .map(s => {
+        const amount =
+          s.paymentMethod === 'Tarjeta'
+            ? Number(s.total || 0)
+            : s.paymentMethod === 'Mixto' && Number(s.paymentDetails?.card || 0) > 0
+            ? Number(s.paymentDetails.card)
+            : 0;
+        if (amount <= 0) return null;
+        return {
+          correlative: s.correlative,
+          customer: s.customer || 'Consumidor Final',
+          cardLast4: s.paymentDetails?.cardLast4 || '----',
+          cardBrand: s.paymentDetails?.cardBrand || 'Tarjeta',
+          amount,
+          timestamp: s.timestamp,
+        };
+      })
+      .filter(Boolean) as Array<{
+        correlative: string;
+        customer: string;
+        cardLast4: string;
+        cardBrand: string;
+        amount: number;
+        timestamp?: string;
+      }>;
+  }, [activeShiftSales]);
+
+  // Desglose de Transferencias por Banco Designado (para Cuadre de Caja / Gerencia)
+  const transferBankBreakdown = useMemo(() => {
+    const grouped: Record<string, { bankName: string; accountNumber: string; total: number; count: number; items: Array<{ correlative: string; customer: string; amount: number; reference?: string }> }> = {};
+    (activeShiftSales || [])
+      .filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && s.status !== 'PENDIENTE')
+      .forEach(s => {
+        const amount =
+          s.paymentMethod === 'Transferencia'
+            ? Number(s.total || 0)
+            : s.paymentMethod === 'Mixto' && Number(s.paymentDetails?.transfer || 0) > 0
+            ? Number(s.paymentDetails.transfer)
+            : 0;
+        if (amount <= 0) return;
+        const bName = s.paymentDetails?.bankName || 'Banco sin especificar';
+        const bAcc = s.paymentDetails?.bankAccount || '';
+        const key = `${bName}__${bAcc}`;
+        if (!grouped[key]) {
+          grouped[key] = { bankName: bName, accountNumber: bAcc, total: 0, count: 0, items: [] };
+        }
+        grouped[key].total += amount;
+        grouped[key].count += 1;
+        grouped[key].items.push({
+          correlative: s.correlative,
+          customer: s.customer || 'Consumidor Final',
+          amount,
+          reference: s.paymentDetails?.transferReference || '',
+        });
+      });
+    return Object.values(grouped);
+  }, [activeShiftSales]);
 
   const formattedTodayDate = useMemo(() => {
     return activeShiftDateObj.toLocaleDateString('es-SV', {
@@ -2983,19 +3239,82 @@ export default function BillingPage() {
 
       const isPreFacturaOnly = activeStation?.station_role === 'PREFACTURACION_ONLY';
 
+      const needsCardLast4 =
+        !isPreFacturaOnly &&
+        (paymentMethod === 'Tarjeta' || (paymentMethod === 'Mixto' && (parseFloat(splitAmounts.card) || 0) > 0));
+      const cleanCardLast4 = cardLast4.replace(/\D/g, '').slice(-4);
+      if (needsCardLast4 && cleanCardLast4.length !== 4) {
+        toast({
+          variant: "destructive",
+          title: "Faltan los últimos 4 dígitos",
+          description: "Ingrese los últimos 4 dígitos de la tarjeta antes de finalizar el cobro."
+        });
+        setIsProcessing(false);
+        return;
+      }
+
+      const needsTransferBank =
+        !isPreFacturaOnly &&
+        (paymentMethod === 'Transferencia' || (paymentMethod === 'Mixto' && (parseFloat(splitAmounts.transfer) || 0) > 0));
+      const chosenBank = bankAccounts.find(b => b.id === selectedTransferBankId) || bankAccounts[0] || null;
+      if (needsTransferBank && !chosenBank) {
+        toast({
+          variant: "destructive",
+          title: "Seleccione un Banco Designado",
+          description: "Debe elegir el banco destino para registrar la transferencia."
+        });
+        setIsProcessing(false);
+        return;
+      }
+
+      const correlativeDatePart = activeShiftDateIso.replace(/-/g, '');
       const correlative = isPreFacturaOnly 
-        ? `PRE-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`
-        : `${docType}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+        ? `PRE-${correlativeDatePart}-${Math.floor(1000 + Math.random() * 9000)}`
+        : `${docType}-${correlativeDatePart}-${Math.floor(1000 + Math.random() * 9000)}`;
 
       const selectedCust = customers.find(c => c.name === customerName);
 
-      const paymentDetails = paymentMethod === 'Mixto' ? {
+      const baseSplitDetails = paymentMethod === 'Mixto' ? {
         cash: parseFloat(splitAmounts.cash) || 0,
         card: parseFloat(splitAmounts.card) || 0,
         transfer: parseFloat(splitAmounts.transfer) || 0,
         credit: parseFloat(splitAmounts.credit) || 0,
         cheque: parseFloat(splitAmounts.cheque) || 0,
-      } : null;
+      } : {};
+
+      const cardMeta = needsCardLast4 ? {
+        cardLast4: cleanCardLast4,
+        cardBrand: cardBrand || 'Tarjeta',
+      } : {};
+
+      const transferMeta = needsTransferBank && chosenBank ? {
+        bankId: chosenBank.id,
+        bankName: chosenBank.bank_name,
+        bankAccount: chosenBank.account_number || '',
+        transferReference: transferReference.trim() || undefined,
+      } : {};
+
+      const mergedPaymentDetails = {
+        ...baseSplitDetails,
+        ...cardMeta,
+        ...transferMeta,
+      };
+      const paymentDetails = Object.keys(mergedPaymentDetails).length > 0 ? mergedPaymentDetails : null;
+
+      // Persistir espejo de metadatos (últimos 4 dígitos y banco designado) para el Cuadre de Caja y Gerencia
+      if (paymentDetails && (needsCardLast4 || needsTransferBank)) {
+        const nextMeta = { ...salesPaymentMeta, [correlative]: paymentDetails };
+        setSalesPaymentMeta(nextMeta);
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem('nexway_sales_payment_metadata', JSON.stringify(nextMeta));
+          } catch {}
+        }
+        supabase
+          .from('system_config')
+          .upsert({ key: 'sales_payment_metadata', value: nextMeta }, { onConflict: 'key' })
+          .then(() => {});
+      }
 
       // --- RUTA DE CONTINGENCIA OFFLINE SI NO HAY RED ---
       if (typeof window !== 'undefined' && !navigator.onLine) {
@@ -3415,7 +3734,7 @@ export default function BillingPage() {
       }
 
       // Desplegar Modal de Venta Completada
-      setCompletedSaleData({
+      const completedPayload = {
         correlative,
         docType,
         total: totalCart,
@@ -3434,7 +3753,45 @@ export default function BillingPage() {
         customerAddress: selectedCustomer?.address,
         items: [...cart],
         ...dteTransmitSummary
-      });
+      };
+      setCompletedSaleData(completedPayload);
+
+      // Impresión rápida automática según impresora predeterminada configurada en Gerencia
+      if (!isPreFacturaOnly) {
+        const printerCfg = getCachedDefaultPrinterSettings();
+        if (printerCfg.autoPrintOnSale) {
+          loadPrintBranding('billing')
+            .then(branding => {
+              const html = buildInvoiceDocumentHtml({
+                branding,
+                paperSize: printerCfg.paperSize || '80mm',
+                correlative: completedPayload.correlative,
+                docType: completedPayload.docType,
+                customerName: completedPayload.customerName,
+                customerNit: completedPayload.customerNit,
+                customerNrc: completedPayload.customerNrc,
+                customerGiro: completedPayload.customerGiro,
+                customerAddress: completedPayload.customerAddress,
+                paymentMethod: completedPayload.paymentMethod,
+                total: completedPayload.total,
+                cashReceived: completedPayload.cashReceived,
+                change: completedPayload.change,
+                creditDays: completedPayload.creditDays,
+                creditAmount: completedPayload.creditAmount,
+                creditAuthorizedBy: completedPayload.creditAuthorizedBy,
+                creditAuthReason: completedPayload.creditAuthReason,
+                items: completedPayload.items.map((it: any) => ({
+                  sku: it.sku,
+                  name: it.name,
+                  quantity: Number(it.quantity) || 1,
+                  price: Number(it.price) || 0,
+                })),
+              });
+              printHtmlDocument(html, `${completedPayload.docType} ${completedPayload.correlative}`);
+            })
+            .catch(err => console.warn('Auto-impresión rápida omitida:', err));
+        }
+      }
 
       toast({ title: "Venta Registrada Exitosamente", description: `DTE: ${correlative}` });
       setCart([]);
@@ -3451,6 +3808,8 @@ export default function BillingPage() {
         credit: '',
         cheque: ''
       });
+      setCardLast4('');
+      setTransferReference('');
       setIsCheckoutOpen(false);
       await loadBillingData();
 
@@ -3548,12 +3907,27 @@ export default function BillingPage() {
           });
         }
         
-        const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {
-          p_stock_updates: stockUpdates,
-          p_kardex_inserts: kardexInserts
-        });
-        
-        if (rpcErr) throw rpcErr;
+        try {
+          const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {
+            p_stock_updates: stockUpdates,
+            p_kardex_inserts: kardexInserts
+          });
+          if (rpcErr) throw rpcErr;
+        } catch (rpcFallbackErr) {
+          console.warn('RPC process_inventory_transaction fallback execution (NC/ND):', rpcFallbackErr);
+          for (const update of stockUpdates) {
+            const { error: stockErr } = await supabase.from('inventory_stock').upsert({
+              sku: update.sku,
+              warehouse_id: update.warehouse_id,
+              quantity: update.quantity
+            }, { onConflict: 'sku,warehouse_id' });
+            if (stockErr) throw stockErr;
+          }
+          for (const kItem of kardexInserts) {
+            const { error: kardexErr } = await supabase.from('kardex').insert(kItem);
+            if (kardexErr) console.warn('Kardex insert warning (NC/ND):', kardexErr);
+          }
+        }
       }
 
       // 2. Vincular directamente con la factura original del cliente (CXC) y generar partida doble contable
@@ -3677,8 +4051,46 @@ export default function BillingPage() {
         title: resolvedClientAlerts.length > 0
           ? `🔔 Nota de Crédito Emitida y Aviso BMS Resuelto (${docCode})`
           : `Nota de ${type === 'CREDITO' ? 'Crédito' : 'Débito'} Emitida (${docCode})`, 
-        description: `Se vinculó a factura ${adjustmentForm.refDoc}, se actualizó CXC/Stock y se contabilizó por $${totalAdjustment.toFixed(2)}.` 
+        description: `Se vinculó a factura ${adjustmentForm.refDoc}, se actualizó CXC/Stock y se contabilizó por $${totalAdjustment.toFixed(2)}. Generando impresión...` 
       });
+
+      // Imprimir Nota de Crédito / Débito con diseño configurado en Gerencia
+      try {
+        const matchedCustomerObj = customers.find(
+          c =>
+            (adjustmentForm.customerId && c.id === adjustmentForm.customerId) ||
+            (c.name || '').toLowerCase() === (adjustmentForm.customerName || '').toLowerCase()
+        );
+        const [ncBranding, printerCfg] = await Promise.all([
+          loadPrintBranding('credit_notes'),
+          loadDefaultPrinterSettings(),
+        ]);
+        const ncHtml = buildCreditNoteDocumentHtml({
+          branding: ncBranding,
+          docCode,
+          noteType: type,
+          refDoc: adjustmentForm.refDoc,
+          reason: adjustmentForm.reason,
+          customerName: adjustmentForm.customerName || 'Consumidor Final',
+          customerNit: matchedCustomerObj?.nit,
+          customerNrc: matchedCustomerObj?.nrc,
+          customerAddress: matchedCustomerObj?.address,
+          items: adjustmentForm.items.map(it => ({
+            sku: it.sku,
+            name: it.name,
+            quantity: Number(it.quantity) || 1,
+            price: Number(it.price) || 0,
+          })),
+          subtotal: netAdj,
+          iva: ivaAdj,
+          total: totalAdjustment,
+          paperSize: ncBranding.visualTemplate?.paperSize || printerCfg.paperSize || 'letter',
+        });
+        printHtmlDocument(ncHtml, `${type === 'CREDITO' ? 'Nota de Crédito' : 'Nota de Débito'} ${docCode}`);
+      } catch (printErr) {
+        console.warn('No se pudo imprimir la Nota de Crédito automáticamente:', printErr);
+      }
+
       setAdjustmentForm({ refDoc: '', customerId: null, customerName: '', reason: '', items: [], total: 0 });
       await loadBillingData();
     } catch (e: any) {
@@ -3731,7 +4143,7 @@ export default function BillingPage() {
 
     setIsProcessing(true);
     try {
-      const closingDateStr = new Date().toISOString().split('T')[0];
+      const closingDateStr = activeShiftDateIso;
       const salesReportedAmt = Number(reportedSalesAmount) || (systemCashSales + systemCardSales + systemTransferSales + systemCheckSales + systemCreditSales);
 
       const outgoingUser = outgoingCashierEmail || user?.email || 'Admin';
@@ -3754,7 +4166,9 @@ export default function BillingPage() {
           delivery_cash_expected: expectedDeliveryCash,
           closing_note: closingDifferenceNote.trim() || diffLabel,
           incoming_cashier: incomingUser,
-          cash_deliveries: cashDeliveries
+          cash_deliveries: cashDeliveries,
+          card_breakdown: cardTransactionsBreakdown,
+          transfer_bank_breakdown: transferBankBreakdown,
         }
       };
 
@@ -3833,6 +4247,7 @@ export default function BillingPage() {
         '0.25': 0, '0.10': 0, '0.05': 0, '0.01': 0
       });
       setBaseFloatDirectAmount('');
+      setDeliveryCashDirectAmount('');
       setClosingDifferenceNote('');
       setExpenses([]);
       setCashDeliveries([]);
@@ -3849,6 +4264,7 @@ export default function BillingPage() {
 
       await supabase.from('system_config').delete().eq('key', 'active_cash_draft');
       setLastClosingTimestamp(new Date().toISOString());
+      setLastClosingDateStr(closingDateStr);
       setIsDayClosingConfirmOpen(false);
       await loadBillingData();
 
@@ -3866,12 +4282,20 @@ export default function BillingPage() {
   const addCashDelivery = () => {
     const amt = parseFloat(deliveryAmount);
     if (!deliveryConcept.trim() || isNaN(amt) || amt <= 0) return;
+    if (!deliveryRecipient.trim()) {
+      toast({
+        variant: "destructive",
+        title: "Seleccione un Encargado / Administrativo",
+        description: "Debe elegir a qué usuario administrativo o encargado se le entrega el efectivo."
+      });
+      return;
+    }
     const nextIdx = cashDeliveries.length + 2;
     setCashDeliveries((prev) => [
       ...prev,
       {
         concept: deliveryConcept.trim(),
-        recipient: deliveryRecipient.trim() || 'EFECTIVO A GERENCIA',
+        recipient: deliveryRecipient.trim(),
         amount: Number(amt.toFixed(2)),
       },
     ]);
@@ -4762,6 +5186,80 @@ export default function BillingPage() {
                       <Receipt size={13} /> Crédito {creditValidation.needsOverride ? '🔒' : ''}
                     </button>
                   </div>
+
+                  {/* CAMPOS ADICIONALES PARA TARJETA (ÚLTIMOS 4 DÍGITOS) */}
+                  {paymentMethod === 'Tarjeta' && (
+                    <div className="mt-2.5 p-3 rounded-xl bg-blue-500/10 border border-blue-500/30 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-7 space-y-1">
+                        <Label className="text-[10px] font-black uppercase text-blue-700 dark:text-blue-300 tracking-wider flex items-center gap-1">
+                          <CardIcon size={11} /> Últimos 4 dígitos de la Tarjeta *
+                        </Label>
+                        <div className="relative">
+                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono text-slate-400">••••</span>
+                          <Input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={4}
+                            placeholder="1234"
+                            value={cardLast4}
+                            onChange={e => setCardLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                            className="h-9 pl-12 font-mono font-black tracking-[0.25em] text-sm bg-white/80 dark:bg-black/30 border-blue-500/30 rounded-lg"
+                          />
+                        </div>
+                      </div>
+                      <div className="sm:col-span-5 space-y-1">
+                        <Label className="text-[10px] font-bold uppercase text-slate-500 dark:text-white/50 tracking-wider">
+                          Tipo / Red
+                        </Label>
+                        <Select value={cardBrand} onValueChange={setCardBrand}>
+                          <SelectTrigger className="h-9 text-xs font-bold bg-white/80 dark:bg-black/30 border-blue-500/30 rounded-lg">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Visa" className="text-xs">Visa</SelectItem>
+                            <SelectItem value="Mastercard" className="text-xs">Mastercard</SelectItem>
+                            <SelectItem value="Amex" className="text-xs">American Express</SelectItem>
+                            <SelectItem value="Débito" className="text-xs">Tarjeta Débito</SelectItem>
+                            <SelectItem value="Otra" className="text-xs">Otra</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* CAMPOS ADICIONALES PARA TRANSFERENCIA (BANCO DESIGNADO) */}
+                  {paymentMethod === 'Transferencia' && (
+                    <div className="mt-2.5 p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-7 space-y-1">
+                        <Label className="text-[10px] font-black uppercase text-indigo-700 dark:text-indigo-300 tracking-wider flex items-center gap-1">
+                          <Landmark size={11} /> Banco Designado (Destino) *
+                        </Label>
+                        <Select value={selectedTransferBankId} onValueChange={setSelectedTransferBankId}>
+                          <SelectTrigger className="h-9 text-xs font-bold bg-white/80 dark:bg-black/30 border-indigo-500/30 rounded-lg">
+                            <SelectValue placeholder="Seleccionar banco..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {bankAccounts.map(b => (
+                              <SelectItem key={b.id} value={b.id} className="text-xs">
+                                {b.bank_name}{b.account_number ? ` · ${b.account_number}` : ''}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="sm:col-span-5 space-y-1">
+                        <Label className="text-[10px] font-bold uppercase text-slate-500 dark:text-white/50 tracking-wider">
+                          N° Ref. (Opcional)
+                        </Label>
+                        <Input
+                          placeholder="Ej: TRF-9482"
+                          value={transferReference}
+                          onChange={e => setTransferReference(e.target.value)}
+                          className="h-9 text-xs font-mono bg-white/80 dark:bg-black/30 border-indigo-500/30 rounded-lg"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   {/* SEMÁFORO COMPACTO DE CRÉDITO (Verde sano / Amarillo revisar al clic / Rojo debe) */}
                   {selectedCustomer && (() => {
@@ -6076,9 +6574,16 @@ export default function BillingPage() {
                   <Clock size={18} />
                 </div>
                 <div>
-                  <h3 className="text-sm font-black text-foreground uppercase tracking-tight">
-                    {selectedPastClosure ? `Cierre Histórico: ${selectedPastClosure.date}` : 'Cierre de Caja del Día'}
-                  </h3>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-black text-foreground uppercase tracking-tight">
+                      {selectedPastClosure ? `Cierre Histórico: ${selectedPastClosure.date}` : 'Cierre de Caja del Día'}
+                    </h3>
+                    {!selectedPastClosure && isPendingPreviousDay && (
+                      <Badge className="bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40 text-[10px] font-black uppercase">
+                        Jornada sin cerrar ({activeShiftDateIso})
+                      </Badge>
+                    )}
+                  </div>
                   <p className="text-xs text-muted-foreground capitalize">
                     {selectedPastClosure
                       ? `Cerrado por: ${selectedPastClosure.closed_by || 'Cajero'} · Recaudación: $${((selectedPastClosure.physical_cash_found || 0) - (selectedPastClosure.cash_float || 0)).toFixed(2)}`
@@ -6389,6 +6894,65 @@ export default function BillingPage() {
                     </Table>
                   </div>
 
+                  {/* DESGLOSE DE TARJETAS POS (ÚLTIMOS 4 DÍGITOS) */}
+                  {cardTransactionsBreakdown.length > 0 && (
+                    <div className="p-3 border-t border-border bg-blue-500/5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-black uppercase tracking-wider text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
+                          <CardIcon size={13} /> Desglose de Tarjetas ({cardTransactionsBreakdown.length})
+                        </span>
+                        <span className="text-xs font-mono font-black text-blue-700 dark:text-blue-300">
+                          Total: ${systemCardSales.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
+                        {cardTransactionsBreakdown.map((tx, idx) => (
+                          <div key={`${tx.correlative}-${idx}`} className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-background/80 border border-border/70">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Badge variant="outline" className="font-mono text-[10px] font-black border-blue-500/30 text-blue-600 dark:text-blue-300 shrink-0">
+                                {tx.cardBrand} •••• {tx.cardLast4}
+                              </Badge>
+                              <span className="font-semibold truncate text-foreground">{tx.customer}</span>
+                              <span className="text-[10px] font-mono text-muted-foreground shrink-0">{tx.correlative}</span>
+                            </div>
+                            <span className="font-mono font-black text-blue-600 dark:text-blue-400 shrink-0">
+                              ${tx.amount.toFixed(2)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* DESGLOSE DE TRANSFERENCIAS POR BANCO DESIGNADO */}
+                  {transferBankBreakdown.length > 0 && (
+                    <div className="p-3 border-t border-border bg-indigo-500/5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                          <Landmark size={13} /> Transferencias por Banco Designado
+                        </span>
+                        <span className="text-xs font-mono font-black text-indigo-700 dark:text-indigo-300">
+                          Total: ${systemTransferSales.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {transferBankBreakdown.map((grp, idx) => (
+                          <div key={idx} className="px-2.5 py-1.5 rounded-lg bg-background/80 border border-border/70 text-xs">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-foreground">
+                                {grp.bankName}
+                                {grp.accountNumber ? <span className="text-[10px] font-mono text-muted-foreground ml-1.5">({grp.accountNumber})</span> : null}
+                              </span>
+                              <span className="font-mono font-black text-indigo-600 dark:text-indigo-400">
+                                {grp.count} op. · ${grp.total.toFixed(2)}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Gastos Menores Opcional (Colapsable) */}
                   <div className="p-3 border-t border-border bg-muted/20">
                     <div className="flex items-center justify-between">
@@ -6447,7 +7011,7 @@ export default function BillingPage() {
                     )}
                   </div>
 
-                  {/* Entregas Parciales de Efectivo / Remesas (Opcional, para Reporte Cuadre de Caja) */}
+                  {/* Entregas Parciales de Efectivo / Remesas (Solo usuarios administrativos / encargados) */}
                   <div className="p-3 border-t border-border bg-muted/10">
                     <div className="flex items-center justify-between">
                       <button
@@ -6456,12 +7020,15 @@ export default function BillingPage() {
                         className="text-xs font-bold text-muted-foreground hover:text-foreground flex items-center gap-1.5"
                       >
                         <Banknote size={14} className="text-indigo-500" />
-                        Entregas Parciales / Remesas ({cashDeliveries.length})
-                        {cashDeliveries.length > 0
-                          ? ` · $${cashDeliveries.reduce((s, d) => s + d.amount, 0).toFixed(2)}`
-                          : ' · Opcional'}
+                        Entregas Parciales / Remesas
                       </button>
-                      <span className="text-[10px] text-muted-foreground">{showDeliveriesBox ? 'Ocultar ▲' : 'Agregar ▼'}</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowDeliveriesBox(prev => !prev)}
+                        className="text-[10px] font-bold text-muted-foreground hover:text-foreground"
+                      >
+                        {showDeliveriesBox ? 'Ocultar ▲' : 'Registrar ▼'}
+                      </button>
                     </div>
 
                     {showDeliveriesBox && (
@@ -6473,12 +7040,29 @@ export default function BillingPage() {
                             onChange={e => setDeliveryConcept(e.target.value)}
                             className="h-9 sm:col-span-4 text-xs rounded-xl"
                           />
-                          <Input
-                            placeholder="Ej: EFECTIVO A GERENCIA"
-                            value={deliveryRecipient}
-                            onChange={e => setDeliveryRecipient(e.target.value)}
-                            className="h-9 sm:col-span-5 text-xs rounded-xl"
-                          />
+                          <div className="sm:col-span-5">
+                            <Select value={deliveryRecipient} onValueChange={setDeliveryRecipient}>
+                              <SelectTrigger className="h-9 text-xs font-bold rounded-xl">
+                                <SelectValue placeholder="Entregar a (Admin / Encargado)..." />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {managerialRecipients.length === 0 ? (
+                                  <SelectItem value="Gerencia / Encargado" className="text-xs">
+                                    Gerencia / Encargado
+                                  </SelectItem>
+                                ) : (
+                                  managerialRecipients.map((u: any) => {
+                                    const label = `${u.full_name || u.email} (${u.role || 'Encargado'})`;
+                                    return (
+                                      <SelectItem key={u.id || u.email} value={label} className="text-xs">
+                                        {label}
+                                      </SelectItem>
+                                    );
+                                  })
+                                )}
+                              </SelectContent>
+                            </Select>
+                          </div>
                           <div className="sm:col-span-3 flex gap-1.5">
                             <Input
                               type="number"
@@ -6499,7 +7083,7 @@ export default function BillingPage() {
                               <div key={idx} className="flex justify-between items-center text-xs px-2.5 py-1.5 rounded-lg bg-background border border-border">
                                 <div className="truncate">
                                   <span className="font-bold text-foreground">{del.concept}</span>
-                                  <span className="text-muted-foreground ml-2 text-[11px]">{del.recipient}</span>
+                                  <span className="text-muted-foreground ml-2 text-[11px]">→ {del.recipient}</span>
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
                                   <span className="font-mono font-black text-indigo-600 dark:text-indigo-400">${del.amount.toFixed(2)}</span>
@@ -6524,14 +7108,14 @@ export default function BillingPage() {
               {/* COLUMNA DERECHA (PASOS 3 Y 4) */}
               <div className="lg:col-span-6 space-y-5">
 
-                {/* PASO 2: CONTAR DINERO PARA LA ENTREGA DE EFECTIVO */}
+                {/* PASO 2: DINERO PARA ENTREGA DE EFECTIVO (MODO RÁPIDO + DESGLOSE OPCIONAL) */}
                 <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
                   <div className="p-4 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <span className="w-7 h-7 rounded-full bg-emerald-600 text-white text-xs font-black flex items-center justify-center shrink-0">2</span>
                       <div>
                         <h4 className="text-sm font-black text-foreground">Dinero para Entrega de Efectivo</h4>
-                        <p className="text-[11px] text-muted-foreground">Cuenta los billetes y monedas que vas a entregar (aparte del fondo base).</p>
+                        <p className="text-[11px] text-muted-foreground">Ingresa directo el total a entregar (aparte del fondo base) o detalla billetes si lo prefieres.</p>
                       </div>
                     </div>
                     <Badge variant="outline" className="border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-mono font-black text-xs px-2.5 py-1">
@@ -6539,7 +7123,55 @@ export default function BillingPage() {
                     </Badge>
                   </div>
 
-                  <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Entrada Rápida Directa */}
+                  <div className="p-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5">
+                      <div className="flex-1 space-y-1">
+                        <Label className="text-[10px] font-black uppercase text-emerald-600 dark:text-emerald-400 tracking-wider">
+                          Total Efectivo a Entregar ($)
+                        </Label>
+                        <Input
+                          type="number"
+                          step="0.01"
+                          placeholder="0.00"
+                          value={deliveryCashDirectAmount !== '' ? deliveryCashDirectAmount : (deliveryCashFromDenoms > 0 ? deliveryCashFromDenoms.toFixed(2) : '')}
+                          onFocus={e => e.target.select()}
+                          onChange={e => setDeliveryCashDirectAmount(e.target.value)}
+                          className="h-11 text-lg font-mono font-black text-emerald-600 dark:text-emerald-400 rounded-xl border-emerald-500/30"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setDeliveryCashDirectAmount(expectedDeliveryCash.toFixed(2))}
+                        className="h-11 px-3.5 text-xs font-black rounded-xl border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 shrink-0"
+                      >
+                        ✓ Igual al esperado (${expectedDeliveryCash.toFixed(2)})
+                      </Button>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowDeliveryDenoms(prev => !prev)}
+                        className="text-[11px] font-bold text-muted-foreground hover:text-foreground underline underline-offset-4"
+                      >
+                        {showDeliveryDenoms ? 'Ocultar conteo por billetes y monedas ▲' : 'Detallar por billetes y monedas (Opcional) ▼'}
+                      </button>
+                      {deliveryCashDirectAmount !== '' && (
+                        <button
+                          type="button"
+                          onClick={() => setDeliveryCashDirectAmount('')}
+                          className="text-[10px] font-bold text-rose-500 hover:underline"
+                        >
+                          Limpiar monto
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {showDeliveryDenoms && (
+                  <div className="px-4 pb-4 pt-1 border-t border-border/60 grid grid-cols-1 sm:grid-cols-2 gap-4">
                     {/* Billetes */}
                     <div className="space-y-2">
                       <h5 className="text-[10px] font-black uppercase text-emerald-600 dark:text-emerald-400 tracking-wider">Billetes</h5>
@@ -6586,7 +7218,10 @@ export default function BillingPage() {
                                 value={qty || ''}
                                 placeholder="0"
                                 onFocus={e => e.target.select()}
-                                onChange={e => setCashDenominations({ ...cashDenominations, [den]: Math.max(0, parseInt(e.target.value) || 0) })}
+                                onChange={e => {
+                                  setDeliveryCashDirectAmount('');
+                                  setCashDenominations({ ...cashDenominations, [den]: Math.max(0, parseInt(e.target.value) || 0) });
+                                }}
                               />
                               <Button type="button" variant="ghost" size="icon" className="h-6 w-6 rounded-md font-bold" onClick={() => adjustDenomination(den, 1)}>+</Button>
                             </div>
@@ -6596,6 +7231,7 @@ export default function BillingPage() {
                       })}
                     </div>
                   </div>
+                  )}
 
                   {/* Resumen de Entrega */}
                   <div className="px-4 py-3 border-t border-border bg-muted/30 grid grid-cols-3 gap-2 text-center">
@@ -7061,10 +7697,7 @@ export default function BillingPage() {
                                         <Mail size={12} />
                                       </Button>
                                       <Button 
-                                        onClick={() => {
-                                          setSelectedSaleForAbono(s);
-                                          setAbonoAmount('');
-                                        }} 
+                                        onClick={() => openAbonoModalForSale(s)} 
                                         className="h-8 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] px-3 flex items-center gap-1 active:scale-95 transition-all shadow-sm shadow-indigo-500/10 border-none"
                                       >
                                         <Coins size={12} />
@@ -7458,6 +8091,30 @@ export default function BillingPage() {
                       onChange={e => setSplitAmounts(prev => ({ ...prev, card: e.target.value }))}
                       className="h-10 text-sm font-bold rounded-xl"
                     />
+                    {splitCardVal > 0 && (
+                      <div className="pt-1 flex items-center gap-1.5">
+                        <Input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
+                          placeholder="Últimos 4 *"
+                          value={cardLast4}
+                          onChange={e => setCardLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                          className="h-8 text-xs font-mono font-black tracking-widest rounded-lg border-blue-500/40"
+                        />
+                        <Select value={cardBrand} onValueChange={setCardBrand}>
+                          <SelectTrigger className="h-8 w-28 text-[11px] font-bold rounded-lg">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Visa" className="text-xs">Visa</SelectItem>
+                            <SelectItem value="Mastercard" className="text-xs">Mastercard</SelectItem>
+                            <SelectItem value="Débito" className="text-xs">Débito</SelectItem>
+                            <SelectItem value="Otra" className="text-xs">Otra</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-1">
@@ -7482,6 +8139,22 @@ export default function BillingPage() {
                       onChange={e => setSplitAmounts(prev => ({ ...prev, transfer: e.target.value }))}
                       className="h-10 text-sm font-bold rounded-xl"
                     />
+                    {splitTransferVal > 0 && (
+                      <div className="pt-1">
+                        <Select value={selectedTransferBankId} onValueChange={setSelectedTransferBankId}>
+                          <SelectTrigger className="h-8 text-[11px] font-bold rounded-lg border-indigo-500/40">
+                            <SelectValue placeholder="Banco destino..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {bankAccounts.map(b => (
+                              <SelectItem key={b.id} value={b.id} className="text-xs">
+                                {b.bank_name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-1">
@@ -7915,91 +8588,349 @@ export default function BillingPage() {
         )}
       </Dialog>
 
-      {/* DIALOG DE REGISTRO DE ABONO */}
+      {/* DIALOG EJECUTIVO DE PAGOS Y ABONOS (MULTI-FACTURA POR CLIENTE) */}
       <Dialog open={selectedSaleForAbono !== null} onOpenChange={(open) => !open && setSelectedSaleForAbono(null)}>
         {selectedSaleForAbono && (() => {
-          const totalAbonado = journalPayments
-            ?.filter(j => j.description.includes(`[${selectedSaleForAbono.correlative}]`))
-            .reduce((sum, j) => sum + (parseFloat(j.amount) || 0), 0) || 0;
-          
-          const saldoPendiente = selectedSaleForAbono.total - totalAbonado;
+          const allPendingCreditSales = (salesAll || []).filter(
+            s => s.paymentMethod === 'Credito' && s.status === 'PENDIENTE'
+          );
+          const uniqueCreditCustomers = Array.from(
+            new Set(allPendingCreditSales.map(s => s.customer || 'Cliente'))
+          ).sort();
+          const activeCustomerName = abonoCustomerFilter || selectedSaleForAbono.customer || '';
+
+          const customerInvoices = allPendingCreditSales
+            .filter(s => (s.customer || '') === activeCustomerName)
+            .map(s => {
+              const paid = (journalPayments || [])
+                .filter(j => {
+                  const d = String(j.description || '');
+                  return !d.toUpperCase().includes('CIERRE DIARIO DE CAJA') && d.includes(`[${s.correlative}]`);
+                })
+                .reduce((sum, j) => sum + (parseFloat(j.amount) || 0), 0);
+              const balance = Math.max(0, Number((s.total - paid).toFixed(2)));
+              const daysOld = s.timestamp
+                ? Math.max(0, Math.floor((Date.now() - new Date(s.timestamp).getTime()) / 86400000))
+                : 0;
+              return { ...s, paid, balance, daysOld };
+            })
+            .sort((a, b) => new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime());
+
+          const totalCustomerDebt = customerInvoices.reduce((acc, inv) => acc + inv.balance, 0);
+          const totalToApply = customerInvoices.reduce(
+            (acc, inv) => acc + Math.max(0, parseFloat(abonoAllocations[inv.id] || '0') || 0),
+            0
+          );
+          const remainingAfterPayment = Math.max(0, Number((totalCustomerDebt - totalToApply).toFixed(2)));
+          const selectedCount = customerInvoices.filter(inv => (parseFloat(abonoAllocations[inv.id] || '0') || 0) > 0).length;
+
+          const handleDistributeFifo = (globalVal: string) => {
+            setAbonoAmount(globalVal);
+            let remaining = Math.max(0, parseFloat(globalVal) || 0);
+            const nextAlloc: Record<string, string> = {};
+            for (const inv of customerInvoices) {
+              if (remaining <= 0.005) {
+                nextAlloc[inv.id] = '';
+              } else {
+                const apply = Math.min(inv.balance, remaining);
+                nextAlloc[inv.id] = apply.toFixed(2);
+                remaining = Number((remaining - apply).toFixed(2));
+              }
+            }
+            setAbonoAllocations(nextAlloc);
+          };
+
+          const handlePayAllCustomerInvoices = () => {
+            const nextAlloc: Record<string, string> = {};
+            customerInvoices.forEach(inv => {
+              nextAlloc[inv.id] = inv.balance.toFixed(2);
+            });
+            setAbonoAllocations(nextAlloc);
+            setAbonoAmount(totalCustomerDebt.toFixed(2));
+          };
 
           return (
-            <DialogContent className="rounded-2xl max-w-md p-6 bg-card border shadow-2xl border-slate-100 dark:border-border">
-              <DialogHeader>
-                <DialogTitle className="text-xl font-black flex items-center gap-2 text-foreground">
-                  <Coins size={20} className="text-indigo-600 dark:text-indigo-400" /> Registrar Abono a Crédito
-                </DialogTitle>
-                <DialogDescription className="text-xs dark:text-muted-foreground">
-                  Factura: <strong>{selectedSaleForAbono.correlative}</strong> | Cliente: <strong>{selectedSaleForAbono.customer}</strong>
-                </DialogDescription>
+            <DialogContent className="rounded-2xl max-w-3xl max-h-[92vh] overflow-y-auto p-6 bg-card border shadow-2xl border-border">
+              <DialogHeader className="pb-3 border-b border-border">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <DialogTitle className="text-lg font-black flex items-center gap-2 text-foreground">
+                      <Coins size={20} className="text-indigo-500" /> Módulo de Pagos y Abonos a Cartera
+                    </DialogTitle>
+                    <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                      Seleccione las facturas pendientes del cliente y defina el abono a aplicar en cada documento.
+                    </DialogDescription>
+                  </div>
+                  <Badge variant="outline" className="font-mono text-xs font-black bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border-indigo-500/30 px-3 py-1">
+                    {customerInvoices.length} {customerInvoices.length === 1 ? 'Factura Pendiente' : 'Facturas Pendientes'}
+                  </Badge>
+                </div>
               </DialogHeader>
-              <div className="space-y-4 py-3">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="p-3 bg-background border-input/40 border dark:border-border rounded-xl">
-                    <span className="text-[9px] font-black uppercase text-slate-400 block">Total de Venta</span>
-                    <span className="text-sm font-black text-slate-950 dark:text-foreground">${selectedSaleForAbono.total.toFixed(2)}</span>
+
+              <div className="space-y-4 py-2">
+                {/* Selector de Cliente + Tarjetas Resumen */}
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                  <div className="md:col-span-5 space-y-1">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-wider">Cliente con Saldo Pendiente</Label>
+                    <Select
+                      value={activeCustomerName}
+                      onValueChange={(val) => {
+                        setAbonoCustomerFilter(val);
+                        setAbonoAllocations({});
+                        setAbonoAmount('');
+                      }}
+                    >
+                      <SelectTrigger className="h-10 rounded-xl font-bold text-xs">
+                        <SelectValue placeholder="Seleccionar cliente..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {uniqueCreditCustomers.map(cName => (
+                          <SelectItem key={cName} value={cName} className="text-xs font-semibold">
+                            {cName}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
-                  <div className="p-3 bg-rose-50/50 dark:bg-rose-950/20 border border-rose-100 dark:border-rose-900/50 rounded-xl">
-                    <span className="text-[9px] font-black uppercase text-rose-500 block">Saldo Pendiente</span>
-                    <span className="text-sm font-black text-rose-600 dark:text-rose-400">${saldoPendiente.toFixed(2)}</span>
+
+                  <div className="md:col-span-7 grid grid-cols-3 gap-2">
+                    <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25">
+                      <span className="text-[9px] font-black uppercase text-rose-500 block">Deuda Total</span>
+                      <span className="text-sm font-mono font-black text-rose-600 dark:text-rose-400">${totalCustomerDebt.toFixed(2)}</span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
+                      <span className="text-[9px] font-black uppercase text-emerald-600 dark:text-emerald-400 block">A Aplicar ({selectedCount})</span>
+                      <span className="text-sm font-mono font-black text-emerald-600 dark:text-emerald-400">${totalToApply.toFixed(2)}</span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-muted/40 border border-border">
+                      <span className="text-[9px] font-black uppercase text-muted-foreground block">Nuevo Saldo</span>
+                      <span className="text-sm font-mono font-black text-foreground">${remainingAfterPayment.toFixed(2)}</span>
+                    </div>
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label className="text-[10px] font-black uppercase text-slate-400">Monto del Abono ($)</Label>
-                  <Input 
-                    type="number" 
-                    placeholder="0.00" 
-                    value={abonoAmount}
-                    onChange={e => setAbonoAmount(e.target.value)}
-                    className="h-11 bg-background border-input border-slate-100 dark:border-border rounded-xl font-black text-emerald-600 dark:text-emerald-400"
-                  />
+                {/* Barra de distribución rápida FIFO */}
+                <div className="p-3 rounded-xl bg-indigo-500/5 border border-indigo-500/20 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                    <Label className="text-[10px] font-black uppercase text-indigo-600 dark:text-indigo-300 shrink-0">
+                      Monto Global ($):
+                    </Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      placeholder="Distribuir automático..."
+                      value={abonoAmount}
+                      onChange={e => handleDistributeFifo(e.target.value)}
+                      className="h-9 max-w-[170px] font-mono font-black text-sm text-emerald-600 dark:text-emerald-400 rounded-lg bg-background"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handlePayAllCustomerInvoices}
+                      className="h-8 text-[11px] font-bold rounded-lg border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+                    >
+                      Liquidar Todo (${totalCustomerDebt.toFixed(2)})
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => { setAbonoAllocations({}); setAbonoAmount(''); }}
+                      className="h-8 text-[11px] font-bold text-muted-foreground rounded-lg"
+                    >
+                      Limpiar
+                    </Button>
+                  </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label className="text-[10px] font-black uppercase text-slate-400">Método de Pago</Label>
-                  <Select value={abonoPaymentMethod} onValueChange={setAbonoPaymentMethod}>
-                    <SelectTrigger className="h-11 bg-background border-input border-slate-100 dark:border-border rounded-xl text-xs font-bold text-foreground">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="Efectivo">Efectivo</SelectItem>
-                      <SelectItem value="Tarjeta">Tarjeta de Crédito / Débito</SelectItem>
-                      <SelectItem value="Transferencia">Transferencia Bancaria</SelectItem>
-                      <SelectItem value="Cheque">Cheque</SelectItem>
-                    </SelectContent>
-                  </Select>
+                {/* Tabla explícita de Facturas Pendientes del Cliente */}
+                <div className="border border-border rounded-xl overflow-hidden">
+                  <div className="max-h-60 overflow-y-auto">
+                    <Table>
+                      <TableHeader className="bg-muted/50 sticky top-0 z-10">
+                        <TableRow>
+                          <TableHead className="w-10 text-center py-2.5">Sel.</TableHead>
+                          <TableHead className="text-[10px] font-black uppercase py-2.5">Documento</TableHead>
+                          <TableHead className="text-[10px] font-black uppercase py-2.5">Fecha / Antig.</TableHead>
+                          <TableHead className="text-right text-[10px] font-black uppercase py-2.5">Original</TableHead>
+                          <TableHead className="text-right text-[10px] font-black uppercase py-2.5">Abonado</TableHead>
+                          <TableHead className="text-right text-[10px] font-black uppercase py-2.5">Saldo Pend.</TableHead>
+                          <TableHead className="text-right text-[10px] font-black uppercase py-2.5 w-36">Monto a Abonar</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {customerInvoices.map(inv => {
+                          const currentVal = abonoAllocations[inv.id] ?? '';
+                          const isChecked = (parseFloat(currentVal) || 0) > 0;
+                          const isOrigin = inv.id === selectedSaleForAbono.id;
+                          return (
+                            <TableRow
+                              key={inv.id}
+                              className={`${isChecked ? 'bg-emerald-500/5' : isOrigin ? 'bg-indigo-500/5' : ''} border-b border-border/60`}
+                            >
+                              <TableCell className="text-center py-2">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    setAbonoAllocations(prev => ({
+                                      ...prev,
+                                      [inv.id]: e.target.checked ? inv.balance.toFixed(2) : ''
+                                    }));
+                                  }}
+                                  className="h-4 w-4 accent-indigo-600 rounded cursor-pointer"
+                                />
+                              </TableCell>
+                              <TableCell className="py-2">
+                                <span className="font-mono font-black text-xs text-foreground block">{inv.correlative}</span>
+                                {isOrigin && (
+                                  <span className="text-[9px] font-bold text-indigo-500 uppercase">Seleccionada</span>
+                                )}
+                              </TableCell>
+                              <TableCell className="py-2 text-xs text-muted-foreground">
+                                <div>{inv.timestamp ? new Date(inv.timestamp).toLocaleDateString() : '-'}</div>
+                                <span className={`text-[10px] font-bold ${inv.daysOld > 30 ? 'text-rose-500' : 'text-amber-600 dark:text-amber-400'}`}>
+                                  {inv.daysOld} día(s)
+                                </span>
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs py-2">${inv.total.toFixed(2)}</TableCell>
+                              <TableCell className="text-right font-mono text-xs text-emerald-600 dark:text-emerald-400 py-2">
+                                ${inv.paid.toFixed(2)}
+                              </TableCell>
+                              <TableCell className="text-right font-mono font-black text-xs text-rose-600 dark:text-rose-400 py-2">
+                                ${inv.balance.toFixed(2)}
+                              </TableCell>
+                              <TableCell className="text-right py-2">
+                                <div className="flex items-center justify-end gap-1">
+                                  <Input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    max={inv.balance}
+                                    placeholder="0.00"
+                                    value={currentVal}
+                                    onFocus={e => e.target.select()}
+                                    onChange={e =>
+                                      setAbonoAllocations(prev => ({
+                                        ...prev,
+                                        [inv.id]: e.target.value
+                                      }))
+                                    }
+                                    className="h-8 w-24 text-right font-mono font-black text-xs text-emerald-600 dark:text-emerald-400 rounded-lg"
+                                  />
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    title="Liquidar esta factura"
+                                    onClick={() =>
+                                      setAbonoAllocations(prev => ({
+                                        ...prev,
+                                        [inv.id]: inv.balance.toFixed(2)
+                                      }))
+                                    }
+                                    className="h-8 px-1.5 text-[10px] font-black text-indigo-600 hover:bg-indigo-500/10 rounded-lg"
+                                  >
+                                    100%
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label className="text-[10px] font-black uppercase text-slate-400">Notas del Abono</Label>
-                  <Textarea 
-                    placeholder="Referencia de pago, detalles..." 
-                    value={abonoNotes}
-                    onChange={e => setAbonoNotes(e.target.value)}
-                    className="bg-background border-input border-slate-100 dark:border-border rounded-xl text-xs text-foreground"
-                    rows={2}
-                  />
+                {/* Método de Pago + Detalles (Banco / Últimos 4 dígitos) + Notas */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-4 space-y-1">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground">Método de Pago</Label>
+                    <Select value={abonoPaymentMethod} onValueChange={setAbonoPaymentMethod}>
+                      <SelectTrigger className="h-10 bg-background rounded-xl text-xs font-bold">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="Efectivo">Efectivo</SelectItem>
+                        <SelectItem value="Tarjeta">Tarjeta de Crédito / Débito</SelectItem>
+                        <SelectItem value="Transferencia">Transferencia Bancaria</SelectItem>
+                        <SelectItem value="Cheque">Cheque</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {abonoPaymentMethod === 'Transferencia' && (
+                    <div className="sm:col-span-4 space-y-1">
+                      <Label className="text-[10px] font-black uppercase text-indigo-600 dark:text-indigo-400">Banco Designado</Label>
+                      <Select value={abonoBankId} onValueChange={setAbonoBankId}>
+                        <SelectTrigger className="h-10 bg-background rounded-xl text-xs font-bold border-indigo-500/40">
+                          <SelectValue placeholder="Elegir banco..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {bankAccounts.map(b => (
+                            <SelectItem key={b.id} value={b.id} className="text-xs">
+                              {b.bank_name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+
+                  {abonoPaymentMethod === 'Tarjeta' && (
+                    <div className="sm:col-span-4 space-y-1">
+                      <Label className="text-[10px] font-black uppercase text-blue-600 dark:text-blue-400">Últimos 4 Dígitos *</Label>
+                      <Input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={4}
+                        placeholder="1234"
+                        value={abonoCardLast4}
+                        onChange={e => setAbonoCardLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                        className="h-10 font-mono font-black tracking-widest rounded-xl border-blue-500/40"
+                      />
+                    </div>
+                  )}
+
+                  <div className={`${abonoPaymentMethod === 'Transferencia' || abonoPaymentMethod === 'Tarjeta' ? 'sm:col-span-4' : 'sm:col-span-8'} space-y-1`}>
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground">Referencia / Observación</Label>
+                    <Input
+                      placeholder="N° recibo, transferencia, cheque o notas..."
+                      value={abonoNotes}
+                      onChange={e => setAbonoNotes(e.target.value)}
+                      className="h-10 bg-background rounded-xl text-xs"
+                    />
+                  </div>
                 </div>
               </div>
-              <DialogFooter>
-                <div className="flex gap-3 w-full">
-                  <Button 
-                    variant="outline"
-                    className="flex-1 h-11 rounded-xl text-xs font-bold border-slate-200 dark:border-border text-foreground bg-card border-border shadow-sm" 
-                    onClick={() => setSelectedSaleForAbono(null)}
-                  >
-                    Cancelar
-                  </Button>
-                  <Button 
-                    className="flex-1 h-11 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs shadow-lg shadow-indigo-500/20 active:scale-95 transition-all border-none" 
-                    onClick={handleRegisterAbono}
-                    disabled={isRegisteringAbono || !abonoAmount}
-                  >
-                    {isRegisteringAbono ? <Loader2 className="animate-spin mr-1.5" size={12} /> : null}
-                    Registrar Abono
-                  </Button>
+
+              <DialogFooter className="pt-3 border-t border-border">
+                <div className="flex flex-wrap items-center justify-between gap-3 w-full">
+                  <div className="text-xs text-muted-foreground">
+                    Aplicando <strong className="font-mono text-emerald-600 dark:text-emerald-400">${totalToApply.toFixed(2)}</strong> a{' '}
+                    <strong>{selectedCount}</strong> factura(s)
+                  </div>
+                  <div className="flex gap-2.5">
+                    <Button
+                      variant="outline"
+                      className="h-10 px-5 rounded-xl text-xs font-bold"
+                      onClick={() => setSelectedSaleForAbono(null)}
+                    >
+                      Cancelar
+                    </Button>
+                    <Button
+                      className="h-10 px-6 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs shadow-lg shadow-indigo-500/20"
+                      onClick={handleRegisterAbono}
+                      disabled={isRegisteringAbono || totalToApply <= 0}
+                    >
+                      {isRegisteringAbono ? <Loader2 className="animate-spin mr-1.5" size={14} /> : <CheckCircle2 size={14} className="mr-1.5" />}
+                      Aplicar Pago (${totalToApply.toFixed(2)})
+                    </Button>
+                  </div>
                 </div>
               </DialogFooter>
             </DialogContent>
@@ -8101,6 +9032,45 @@ export default function BillingPage() {
                               Pre-Factura
                             </Badge>
                           </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              try {
+                                const branding = await loadPrintBranding('quotations');
+                                const qTotal = Number(q.total || 0);
+                                const qSub = Number(q.subtotal ?? (qTotal / 1.13));
+                                const qIva = Number(q.iva ?? (qTotal - qSub));
+                                const html = buildQuotationDocumentHtml({
+                                  branding,
+                                  quoteNumber: q.quote_number || `PRE-${String(q.id).slice(0, 6).toUpperCase()}`,
+                                  customerName: q.customer_name || 'Cliente de Mostrador',
+                                  sellerName: q.sellerName || undefined,
+                                  paymentMethod: q.paymentMethod || 'Efectivo',
+                                  creditDays: q.creditDays,
+                                  taxMode: 'con-iva',
+                                  subtotal: qSub,
+                                  iva: qIva,
+                                  total: qTotal,
+                                  items: itemsArr.map((it: any) => ({
+                                    sku: it.sku || '',
+                                    name: it.name || 'Producto',
+                                    quantity: Number(it.quantity || 1),
+                                    price: Number(it.price || 0),
+                                  })),
+                                });
+                                printHtmlDocument(html, `Pre-Factura ${q.quote_number || ''}`);
+                              } catch (err: any) {
+                                toast({ variant: 'destructive', title: 'Error al imprimir', description: err?.message });
+                              }
+                            }}
+                            className="h-9 px-2.5 text-xs font-bold rounded-xl gap-1.5"
+                            title="Imprimir pre-factura"
+                          >
+                            <Printer size={13} /> Imprimir
+                          </Button>
                           <Button
                             type="button"
                             size="sm"

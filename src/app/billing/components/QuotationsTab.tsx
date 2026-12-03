@@ -356,6 +356,73 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
     });
   }, [quotePaymentMethod, selectedQuoteCustomer, customerName, customers, quoteCustomerDebt, total]);
 
+  const handlePrintCurrentQuote = async () => {
+    if (quoteItems.length === 0) {
+      toast({ variant: 'destructive', title: 'Cotización Vacía', description: 'Agregue al menos un producto para imprimir.' });
+      return;
+    }
+    try {
+      const matchedSeller = appUsersList.find((u) => u.email === selectedSellerEmail);
+      const branding = await loadPrintBranding('quotations');
+      const html = buildQuotationDocumentHtml({
+        branding,
+        quoteNumber,
+        customerName: customerName.trim() || 'Cliente de Mostrador',
+        customerNit: customerNit.trim() || undefined,
+        customerNrc: customerNrc.trim() || undefined,
+        sellerName: matchedSeller?.full_name || selectedSellerEmail || undefined,
+        paymentMethod: quotePaymentMethod,
+        creditDays: quotePaymentMethod === 'Credito' ? (parseInt(quoteCreditDays) || 30) : undefined,
+        taxMode,
+        subtotal,
+        iva,
+        total,
+        items: quoteItems
+      });
+      printHtmlDocument(html, `Cotizacion ${quoteNumber}`);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al imprimir', description: err?.message || 'No se pudo generar la impresión.' });
+    }
+  };
+
+  const handlePrintSavedQuote = async (q: any) => {
+    try {
+      const refCode = q.quote_number || `PRE-${String(q.id).slice(0, 6).toUpperCase()}`;
+      const itemsArr = Array.isArray(q.items) ? q.items : [];
+      const sellerInfo = quoteSellerMeta[q.id];
+      const qTotal = Number(q.total || 0);
+      const qSubtotal = Number(q.subtotal ?? (qTotal / 1.13));
+      const qIva = Number(q.iva ?? (qTotal - qSubtotal));
+      const matchedCustomer = customers.find(
+        c => (c.name || '').toLowerCase() === (q.customer_name || '').toLowerCase()
+      );
+      const branding = await loadPrintBranding('quotations');
+      const html = buildQuotationDocumentHtml({
+        branding,
+        quoteNumber: refCode,
+        customerName: q.customer_name || 'Cliente de Mostrador',
+        customerNit: matchedCustomer?.nit || undefined,
+        customerNrc: matchedCustomer?.nrc || undefined,
+        sellerName: sellerInfo?.sellerName || undefined,
+        paymentMethod: sellerInfo?.paymentMethod || 'Efectivo',
+        creditDays: sellerInfo?.creditDays,
+        taxMode: 'con-iva',
+        subtotal: qSubtotal,
+        iva: qIva,
+        total: qTotal,
+        items: itemsArr.map((it: any) => ({
+          sku: it.sku || '',
+          name: it.name || 'Producto',
+          quantity: Number(it.quantity || 1),
+          price: Number(it.price || 0),
+        })),
+      });
+      printHtmlDocument(html, `Pre-Factura ${refCode}`);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al imprimir', description: err?.message || 'No se pudo imprimir la pre-factura.' });
+    }
+  };
+
   const handleSavePreInvoice = async (shouldPrint: boolean) => {
     if (quoteItems.length === 0) {
       toast({ variant: 'destructive', title: 'Pre-Factura Vacía', description: 'Debe agregar al menos un producto.' });
@@ -597,14 +664,24 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                 {isSaving ? 'GUARDANDO PRE-FACTURA...' : 'GUARDAR PRE-FACTURA (ENVIAR A CAJA)'}
               </button>
 
-              <button
-                type="button"
-                onClick={() => handleSavePreInvoice(true)}
-                disabled={quoteItems.length === 0 || isSaving}
-                className="w-full rounded-[11px] p-[11px] text-[12px] font-bold text-slate-700 dark:text-white/70 bg-white/50 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-              >
-                <Printer size={14} /> Guardar e Imprimir Cotización
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSavePreInvoice(true)}
+                  disabled={quoteItems.length === 0 || isSaving}
+                  className="w-full rounded-[11px] p-[11px] text-[12px] font-bold text-slate-700 dark:text-white/80 bg-white/60 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                >
+                  <Printer size={14} /> Guardar e Imprimir
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintCurrentQuote}
+                  disabled={quoteItems.length === 0}
+                  className="w-full rounded-[11px] p-[11px] text-[12px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/25 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                >
+                  <Printer size={14} /> Solo Imprimir
+                </button>
+              </div>
             </div>
           </div>
 
@@ -628,143 +705,162 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
               </div>
             </div>
 
-            {/* Tarjeta Cliente Receptor (mismo diseño que Facturación) */}
-            <div className="bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 p-4 rounded-[13px] flex flex-col sm:flex-row gap-3 shadow-sm dark:shadow-none">
-              <div className="flex-1 space-y-1.5">
-                <Label className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/30 tracking-wider">
-                  Cliente Receptor
-                </Label>
-                <div className="flex gap-2">
-                  <Input
-                    placeholder="Buscar cliente o ingrese nombre..."
-                    value={customerName}
-                    onChange={e => setCustomerName(e.target.value)}
-                    className="h-10 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-xl text-xs font-medium text-slate-800 dark:text-white/80"
-                  />
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="h-10 w-10 shrink-0 border-slate-200 dark:border-white/10 bg-white/50 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 rounded-xl px-0 flex items-center justify-center"
-                        title="Seleccionar cliente registrado"
+            {/* Tarjeta Cliente Receptor (Diseño amplio en 2 filas para máxima legibilidad) */}
+            <div className="bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 p-4 rounded-[13px] space-y-3.5 shadow-sm dark:shadow-none">
+              {/* Fila 1: Cliente Receptor (protagonista) + Vendedor / Asesor */}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                <div className="md:col-span-8 space-y-1.5">
+                  <Label className="text-[11px] font-bold uppercase text-slate-600 dark:text-white/60 tracking-wider flex items-center justify-between">
+                    <span>Cliente Receptor</span>
+                    {selectedQuoteCustomer && (
+                      <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 normal-case">
+                        ✓ Cliente registrado
+                      </span>
+                    )}
+                  </Label>
+                  <div className="flex gap-2">
+                    <Input
+                      placeholder="Buscar o escribir nombre completo del cliente receptor..."
+                      value={customerName}
+                      onChange={e => {
+                        setCustomerName(e.target.value);
+                        if (selectedQuoteCustomer && e.target.value !== selectedQuoteCustomer.name) {
+                          setSelectedQuoteCustomer(null);
+                        }
+                      }}
+                      className="h-11 flex-1 bg-white/70 dark:bg-black/25 border-slate-200 dark:border-white/15 rounded-xl text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-400"
+                    />
+                    <Popover>
+                      <PopoverTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="h-11 px-3.5 shrink-0 border-slate-200 dark:border-white/15 bg-white/70 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 rounded-xl flex items-center gap-1.5 text-xs font-bold"
+                          title="Seleccionar cliente registrado"
+                        >
+                          <Users size={16} className="text-indigo-500" />
+                          <span className="hidden sm:inline">Directorio</span>
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        className="w-96 p-0 rounded-2xl overflow-hidden bg-white dark:bg-[#0a0a14] border-slate-200 dark:border-white/10 shadow-xl"
+                        align="end"
                       >
-                        <Users size={16} className="text-slate-500 dark:text-white/40" />
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent
-                      className="w-80 p-0 rounded-2xl overflow-hidden bg-white dark:bg-[#0a0a14] border-slate-200 dark:border-white/10 shadow-lg"
-                      align="end"
-                    >
-                      <div className="p-3 border-b border-slate-100 dark:border-white/5">
-                        <Input
-                          placeholder="Buscar cliente..."
-                          value={customerSearch}
-                          onChange={e => setCustomerSearch(e.target.value)}
-                          className="h-8 text-xs bg-slate-50 dark:bg-white/5 border-none rounded-lg"
-                        />
-                      </div>
-                      <ScrollArea className="h-48">
-                        {filteredCustomers.length === 0 ? (
-                          <div className="p-4 text-center text-xs text-muted-foreground">Sin coincidencias</div>
-                        ) : (
-                          filteredCustomers.map(c => (
-                            <div
-                              key={c.id}
-                              onClick={() => {
-                                setSelectedQuoteCustomer(c);
-                                setCustomerName(c.name || '');
-                                setCustomerNit(c.nit || '');
-                                setCustomerNrc(c.nrc || '');
-                              }}
-                              className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer border-b border-slate-100 dark:border-white/5 transition-colors"
-                            >
-                              <p className="text-[11px] font-bold text-slate-800 dark:text-white/80">{c.name}</p>
-                              <p className="text-[9px] text-slate-400 mt-0.5">{c.email || c.nit || 'Cliente registrado'}</p>
-                            </div>
-                          ))
-                        )}
-                      </ScrollArea>
-                    </PopoverContent>
-                  </Popover>
+                        <div className="p-3 border-b border-slate-100 dark:border-white/5">
+                          <Input
+                            placeholder="Buscar por nombre, NIT o NRC..."
+                            value={customerSearch}
+                            onChange={e => setCustomerSearch(e.target.value)}
+                            className="h-9 text-xs bg-slate-50 dark:bg-white/5 border-none rounded-lg"
+                          />
+                        </div>
+                        <ScrollArea className="h-60">
+                          {filteredCustomers.length === 0 ? (
+                            <div className="p-4 text-center text-xs text-muted-foreground">Sin coincidencias</div>
+                          ) : (
+                            filteredCustomers.map(c => (
+                              <div
+                                key={c.id}
+                                onClick={() => {
+                                  setSelectedQuoteCustomer(c);
+                                  setCustomerName(c.name || '');
+                                  setCustomerNit(c.nit || '');
+                                  setCustomerNrc(c.nrc || '');
+                                }}
+                                className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer border-b border-slate-100 dark:border-white/5 transition-colors"
+                              >
+                                <p className="text-xs font-bold text-slate-800 dark:text-white/90">{c.name}</p>
+                                <p className="text-[10px] text-slate-400 mt-0.5">
+                                  {[c.nit ? `NIT: ${c.nit}` : '', c.nrc ? `NRC: ${c.nrc}` : '', c.email || ''].filter(Boolean).join(' · ') || 'Cliente registrado'}
+                                </p>
+                              </div>
+                            ))
+                          )}
+                        </ScrollArea>
+                      </PopoverContent>
+                    </Popover>
+                  </div>
+                </div>
+
+                <div className="md:col-span-4 space-y-1.5">
+                  <Label className="text-[11px] font-bold uppercase text-indigo-600 dark:text-indigo-400 tracking-wider flex items-center gap-1">
+                    <UserCheck size={12} /> Vendedor / Asesor
+                  </Label>
+                  <Select value={selectedSellerEmail} onValueChange={setSelectedSellerEmail}>
+                    <SelectTrigger className="h-11 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800 text-xs font-bold text-slate-800 dark:text-white">
+                      <SelectValue placeholder="Seleccionar Vendedor" />
+                    </SelectTrigger>
+                    <SelectContent className="rounded-xl dark:bg-[#0a0a14] dark:border-white/10">
+                      {appUsersList.map((u) => (
+                        <SelectItem key={u.id} value={u.email} className="text-xs">
+                          {u.full_name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
 
-              <div className="w-full sm:w-48 space-y-1.5">
-                <Label className="text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400 tracking-wider flex items-center gap-1">
-                  <UserCheck size={12} /> Vendedor / Asesor
-                </Label>
-                <Select value={selectedSellerEmail} onValueChange={setSelectedSellerEmail}>
-                  <SelectTrigger className="h-10 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800 text-xs font-bold text-slate-800 dark:text-white">
-                    <SelectValue placeholder="Seleccionar Vendedor" />
-                  </SelectTrigger>
-                  <SelectContent className="rounded-xl dark:bg-[#0a0a14] dark:border-white/10">
-                    {appUsersList.map((u) => (
-                      <SelectItem key={u.id} value={u.email} className="text-xs">
-                        {u.full_name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="w-full sm:w-32 space-y-1.5">
-                <Label className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/30 tracking-wider">
-                  NIT / DUI
-                </Label>
-                <Input
-                  placeholder="Opcional"
-                  value={customerNit}
-                  onChange={e => setCustomerNit(e.target.value)}
-                  className="h-10 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-xl text-xs font-mono"
-                />
-              </div>
-
-              <div className="w-full sm:w-28 space-y-1.5">
-                <Label className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/30 tracking-wider">
-                  NRC
-                </Label>
-                <Input
-                  placeholder="Opcional"
-                  value={customerNrc}
-                  onChange={e => setCustomerNrc(e.target.value)}
-                  className="h-10 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-xl text-xs font-mono"
-                />
-              </div>
-
-              <div className="w-full sm:w-40 space-y-1.5">
-                <Label className="text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-400 tracking-wider">
-                  Forma de Pago
-                </Label>
-                <Select value={quotePaymentMethod} onValueChange={setQuotePaymentMethod}>
-                  <SelectTrigger className="h-10 rounded-xl bg-white/60 dark:bg-black/25 border-slate-200 dark:border-white/10 text-xs font-bold">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent className="rounded-xl dark:bg-[#0a0a14] dark:border-white/10">
-                    <SelectItem value="Efectivo" className="text-xs">Efectivo</SelectItem>
-                    <SelectItem value="Tarjeta" className="text-xs">Tarjeta POS</SelectItem>
-                    <SelectItem value="Transferencia" className="text-xs">Transferencia</SelectItem>
-                    <SelectItem value="Cheque" className="text-xs">Cheque</SelectItem>
-                    <SelectItem value="Credito" className="text-xs font-bold text-amber-600 dark:text-amber-400">Crédito (CXC)</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {quotePaymentMethod === 'Credito' && (
-                <div className="w-full sm:w-24 space-y-1.5">
-                  <Label className="text-[10px] font-bold uppercase text-amber-600 dark:text-amber-400 tracking-wider">
-                    Plazo (Días)
+              {/* Fila 2: NIT / DUI, NRC, Forma de Pago y Plazo */}
+              <div className="grid grid-cols-2 sm:grid-cols-12 gap-3 pt-1 border-t border-slate-200/50 dark:border-white/5">
+                <div className="col-span-1 sm:col-span-4 space-y-1">
+                  <Label className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/40 tracking-wider">
+                    NIT / DUI
                   </Label>
                   <Input
-                    type="number"
-                    min={1}
-                    value={quoteCreditDays}
-                    onChange={e => setQuoteCreditDays(e.target.value)}
-                    className="h-10 bg-amber-500/10 border-amber-500/30 rounded-xl text-xs font-mono font-bold text-center text-amber-700 dark:text-amber-300"
-                    placeholder="30"
+                    placeholder="Opcional"
+                    value={customerNit}
+                    onChange={e => setCustomerNit(e.target.value)}
+                    className="h-9 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-xl text-xs font-mono"
                   />
                 </div>
-              )}
+
+                <div className="col-span-1 sm:col-span-3 space-y-1">
+                  <Label className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/40 tracking-wider">
+                    NRC
+                  </Label>
+                  <Input
+                    placeholder="Opcional"
+                    value={customerNrc}
+                    onChange={e => setCustomerNrc(e.target.value)}
+                    className="h-9 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-xl text-xs font-mono"
+                  />
+                </div>
+
+                <div className={`col-span-2 ${quotePaymentMethod === 'Credito' ? 'sm:col-span-3' : 'sm:col-span-5'} space-y-1`}>
+                  <Label className="text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-400 tracking-wider">
+                    Forma de Pago
+                  </Label>
+                  <Select value={quotePaymentMethod} onValueChange={setQuotePaymentMethod}>
+                    <SelectTrigger className="h-9 rounded-xl bg-white/60 dark:bg-black/25 border-slate-200 dark:border-white/10 text-xs font-bold">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="rounded-xl dark:bg-[#0a0a14] dark:border-white/10">
+                      <SelectItem value="Efectivo" className="text-xs">Efectivo</SelectItem>
+                      <SelectItem value="Tarjeta" className="text-xs">Tarjeta POS</SelectItem>
+                      <SelectItem value="Transferencia" className="text-xs">Transferencia</SelectItem>
+                      <SelectItem value="Cheque" className="text-xs">Cheque</SelectItem>
+                      <SelectItem value="Credito" className="text-xs font-bold text-amber-600 dark:text-amber-400">Crédito (CXC)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {quotePaymentMethod === 'Credito' && (
+                  <div className="col-span-2 sm:col-span-2 space-y-1">
+                    <Label className="text-[10px] font-bold uppercase text-amber-600 dark:text-amber-400 tracking-wider">
+                      Plazo (Días)
+                    </Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      value={quoteCreditDays}
+                      onChange={e => setQuoteCreditDays(e.target.value)}
+                      className="h-9 bg-amber-500/10 border-amber-500/30 rounded-xl text-xs font-mono font-bold text-center text-amber-700 dark:text-amber-300"
+                      placeholder="30"
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* SEMÁFORO DE LÍMITE DE CRÉDITO EN COTIZACIÓN */}
@@ -1087,6 +1183,16 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                       <span className="font-mono font-black text-sm text-slate-800 dark:text-white mr-1">
                         ${Number(q.total || 0).toFixed(2)}
                       </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handlePrintSavedQuote(q)}
+                        className="h-8 px-2.5 text-xs font-bold rounded-xl gap-1.5 border-slate-200 dark:border-white/15"
+                        title="Imprimir cotización / pre-factura"
+                      >
+                        <Printer size={13} /> Imprimir
+                      </Button>
                       {onLoadQuoteToCart && (
                         <Button
                           type="button"

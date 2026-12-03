@@ -2,7 +2,7 @@
 
 import { useBms } from '@/contexts/BmsContext';
 import React, { useState, useEffect, useRef } from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { 
   X, 
   Send, 
@@ -74,6 +74,7 @@ const MODULE_NAMES: Record<string, string> = {
 
 export function NexBotFlotante() {
   const pathname = usePathname();
+  const router = useRouter();
   const { toast } = useToast();
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([
@@ -215,12 +216,39 @@ export function NexBotFlotante() {
         }
       }
 
-      const [pendingNcAlerts, creditDueAlerts, invRes, supRes] = await Promise.all([
+      const [pendingNcAlerts, creditDueAlerts, invRes, stockRes, supRes, whRes] = await Promise.all([
         loadPendingCreditNoteAlerts().catch(() => []),
         loadBmsCreditDueAlerts().catch(() => ({ clientAlerts: [], supplierAlerts: [] })),
-        supabase.from('inventory').select('sku, name, price, cost').limit(300).then(r => r.data || [], () => []),
+        supabase.from('inventory').select('sku, name, price, cost, min_stock').limit(300).then(r => r.data || [], () => []),
+        supabase.from('inventory_stock').select('sku, quantity').limit(600).then(r => r.data || [], () => []),
         supabase.from('suppliers').select('name, nit').limit(100).then(r => r.data || [], () => []),
+        supabase.from('warehouses').select('name').order('name').limit(20).then(r => r.data || [], () => []),
       ]);
+
+      // Calcular stock consolidado y productos con stock bajo/crítico para órdenes automáticas
+      const stockBySku: Record<string, number> = {};
+      (stockRes || []).forEach((row: any) => {
+        if (!row?.sku) return;
+        stockBySku[row.sku] = (stockBySku[row.sku] || 0) + (parseFloat(row.quantity) || 0);
+      });
+
+      const lowStockItems = (invRes || [])
+        .map((p: any) => {
+          const stock = stockBySku[p.sku] ?? 0;
+          const minStock = Number(p.min_stock || 5);
+          const cost = Number(p.cost || (p.price ? Number(p.price) * 0.65 : 10));
+          return {
+            sku: p.sku,
+            name: p.name,
+            stock,
+            minStock,
+            suggestedQty: Math.max(5, Math.ceil(minStock * 2 - stock)),
+            cost,
+          };
+        })
+        .filter((p: any) => p.stock <= p.minStock)
+        .sort((a: any, b: any) => a.stock - b.stock)
+        .slice(0, 15);
 
       const response = await fetch('/api/chat-asistente', {
         method: 'POST',
@@ -235,7 +263,9 @@ export function NexBotFlotante() {
             pendingNcAlerts,
             creditDueAlerts,
             catalog: invRes,
+            lowStockItems,
             suppliers: supRes,
+            defaultWarehouse: whRes?.[0]?.name || 'Bodega Central',
           }
         })
       });
@@ -482,12 +512,12 @@ export function NexBotFlotante() {
                       {msg.orderProposal && (
                         <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-2.5 space-y-2 text-[11px]">
                           <div className="font-black text-emerald-300 uppercase text-[10px]">
-                            📦 Borrador de Pedido a Proveedor (Sandbox MH)
+                            📦 Orden de Pedido Autogenerada (Compras)
                           </div>
                           <div className="text-white font-bold">
                             Proveedor: {msg.orderProposal.supplierName}
                           </div>
-                          <div className="space-y-1 bg-black/25 rounded-lg p-2">
+                          <div className="space-y-1 bg-black/25 rounded-lg p-2 max-h-36 overflow-y-auto">
                             {msg.orderProposal.items.map((it, i) => (
                               <div key={i} className="flex justify-between gap-2 text-[10px]">
                                 <span className="text-slate-200 truncate">
@@ -498,6 +528,12 @@ export function NexBotFlotante() {
                                 </span>
                               </div>
                             ))}
+                          </div>
+                          <div className="flex justify-between text-[10px] font-bold text-emerald-200 px-1">
+                            <span>Total Estimado (+IVA 13%):</span>
+                            <span className="font-mono">
+                              ${(msg.orderProposal.items.reduce((s, it) => s + it.quantity * it.cost, 0) * 1.13).toFixed(2)}
+                            </span>
                           </div>
 
                           {msg.orderStatus === 'pending' && (
@@ -523,26 +559,37 @@ export function NexBotFlotante() {
                                   setSavingAlertIdx(idx);
                                   try {
                                     const prop = msg.orderProposal!;
-                                    const orderCode = `NEXBOT-${Date.now().toString().slice(-6)}`;
-                                    const totalEst = prop.items.reduce((s, it) => s + it.quantity * it.cost, 0);
+                                    const orderCode = `OC-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+                                    const subtotalEst = prop.items.reduce((s, it) => s + it.quantity * it.cost, 0);
+                                    const totalEst = Number((subtotalEst * 1.13).toFixed(2));
 
-                                    // 1. Registrar Orden en supplier_orders
-                                    await supabase.from('supplier_orders').insert({
-                                      order_number: orderCode,
+                                    const { data: whList } = await supabase.from('warehouses').select('name').order('name').limit(1);
+                                    const destWh = whList?.[0]?.name || 'Bodega Central';
+                                    const { data: authData } = await supabase.auth.getUser();
+                                    const requester = authData?.user?.email || 'NexBot IA';
+
+                                    // 1. Insertar Orden real en supplier_orders con las columnas oficiales de OrdersTab
+                                    const { error: insertErr } = await supabase.from('supplier_orders').insert({
+                                      code: orderCode,
                                       supplier_name: prop.supplierName,
+                                      destination_warehouse: destWh,
+                                      requested_by: requester,
                                       items: prop.items,
-                                      total_estimated: Number(totalEst.toFixed(2)),
+                                      total: totalEst,
                                       status: 'PENDIENTE',
-                                      notes: prop.notes,
+                                      authorized_by: 'Generado automáticamente por NexBot IA',
+                                      digitized_by: prop.notes || 'Orden autogenerada vía NexBot',
                                     });
 
-                                    // 2. Enviar pedido al Sandbox MH para recibir DTE en Compras
+                                    if (insertErr) throw insertErr;
+
+                                    // 2. Intentar sincronización Sandbox MH en segundo plano sin bloquear la creación
                                     const res = await executeRestockOrderAndReceiveDte({
                                       orderCode,
                                       supplierName: prop.supplierName,
                                       supplierNit: prop.supplierNit,
                                       items: prop.items,
-                                    });
+                                    }).catch(() => ({ ok: false, numeroControl: '' }));
 
                                     setMessages(prev =>
                                       prev.map((m, i) =>
@@ -550,7 +597,7 @@ export function NexBotFlotante() {
                                           ? {
                                               ...m,
                                               orderStatus: 'sent',
-                                              orderControlNum: res.numeroControl || orderCode,
+                                              orderControlNum: orderCode,
                                             }
                                           : m
                                       )
@@ -558,10 +605,16 @@ export function NexBotFlotante() {
                                     auditSystem?.();
                                     window.dispatchEvent(new CustomEvent('nexway:bms-refresh'));
                                     toast({
-                                      title: res.ok ? '📦 Pedido Enviado y DTE Recibido ✓' : '📦 Orden de Compra Creada ✓',
-                                      description: res.ok
-                                        ? `Orden ${orderCode} procesada vía Sandbox (${res.numeroControl || 'DTE listo en Compras'}).`
-                                        : `Se creó la orden ${orderCode} en Compras → Órdenes de Compra.`,
+                                      title: `📦 Orden ${orderCode} Creada en Compras ✓`,
+                                      description: res?.ok
+                                        ? `Guardada en Órdenes de Compra y procesada en Sandbox (${res.numeroControl || orderCode}).`
+                                        : `Lista en Compras → Órdenes de Compra por $${totalEst.toFixed(2)}.`,
+                                    });
+                                  } catch (orderErr: any) {
+                                    toast({
+                                      variant: 'destructive',
+                                      title: 'Error al crear orden',
+                                      description: orderErr?.message || 'No se pudo guardar en supplier_orders.',
                                     });
                                   } finally {
                                     setSavingAlertIdx(null);
@@ -574,18 +627,30 @@ export function NexBotFlotante() {
                                 ) : (
                                   <CheckCircle2 size={12} className="mr-1" />
                                 )}
-                                Confirmar y Enviar Pedido
+                                Crear Orden en Compras
                               </Button>
                             </div>
                           )}
 
                           {msg.orderStatus === 'sent' && (
-                            <div className="text-emerald-400 font-bold text-[10px] flex items-center gap-1">
-                              <CheckCircle2 size={12} /> Pedido enviado · Ref: {msg.orderControlNum || 'OK'} (listo en Compras) ✓
+                            <div className="flex items-center justify-between gap-2 pt-1">
+                              <div className="text-emerald-400 font-bold text-[10px] flex items-center gap-1">
+                                <CheckCircle2 size={12} /> Orden {msg.orderControlNum || 'OK'} creada ✓
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsOpen(false);
+                                  router.push('/compras?tab=ordenes');
+                                }}
+                                className="text-[10px] font-black text-indigo-300 hover:text-white underline"
+                              >
+                                Ver en Compras →
+                              </button>
                             </div>
                           )}
                           {msg.orderStatus === 'discarded' && (
-                            <div className="text-slate-400 text-[10px]">Pedido descartado</div>
+                            <div className="text-slate-400 text-[10px]">Orden descartada</div>
                           )}
                         </div>
                       )}
@@ -609,10 +674,10 @@ export function NexBotFlotante() {
             {/* Sugerencias Rápidas */}
             <div className="p-2.5 border-t border-white/5 bg-black/30 flex gap-1.5 overflow-x-auto no-scrollbar scroll-smooth shrink-0">
               <button 
-                onClick={() => suggestQuestion('Pide 10 unidades de ACEITE 1 al proveedor')} 
+                onClick={() => suggestQuestion('Genera una orden de pedido automática con lo que está bajo de stock')} 
                 className="text-[10px] bg-emerald-500/15 border border-emerald-500/30 hover:border-emerald-400/60 text-emerald-300 hover:text-white px-2.5 py-1 rounded-full whitespace-nowrap transition-all shadow-sm"
               >
-                📦 Pedir a Proveedor
+                📦 Generar Orden de Pedido
               </button>
               <button 
                 onClick={() => suggestQuestion('¿Qué alertas tiene el BMS hoy?')} 

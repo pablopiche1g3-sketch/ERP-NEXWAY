@@ -96,62 +96,116 @@ function buildBmsDirectResponse(userText: string, bmsData: any): {
   const pendingNc = ncAlerts.filter(a => a.status === 'PENDIENTE');
   const clientDue: any[] = Array.isArray(bmsData?.creditDueAlerts?.clientAlerts) ? bmsData.creditDueAlerts.clientAlerts : [];
   const supplierDue: any[] = Array.isArray(bmsData?.creditDueAlerts?.supplierAlerts) ? bmsData.creditDueAlerts.supplierAlerts : [];
-  const catalog: Array<{ sku: string; name: string; price?: number; cost?: number }> = Array.isArray(bmsData?.catalog) ? bmsData.catalog : [];
+  const catalog: Array<{ sku: string; name: string; price?: number; cost?: number; min_stock?: number; stock?: number }> = Array.isArray(bmsData?.catalog) ? bmsData.catalog : [];
+  const lowStockItems: Array<{ sku: string; name: string; stock: number; minStock: number; suggestedQty: number; cost: number }> = Array.isArray(bmsData?.lowStockItems) ? bmsData.lowStockItems : [];
   const suppliersList: Array<{ name: string; nit?: string }> = Array.isArray(bmsData?.suppliers) ? bmsData.suppliers : [];
 
-  // 0. Crear Pedido / Orden de Compra de emergencia a un Proveedor (Sandbox MH)
-  const wantsOrder = /(pide|pedir|pidan|ordena|ordenar|solicita|solicitar|abastece|reabastece|compra.*emergencia|pedido.*proveedor|necesito que se pidan)/i.test(lower);
-  const qtyMatch = userText.match(/\b(\d+(?:[.,]\d{1,2})?)\b/);
-  if (wantsOrder && qtyMatch && !/(qu[eé] pedidos|cu[aá]ntos pedidos|estado)/i.test(lower)) {
-    const qty = Math.max(1, Math.round(parseFloat(qtyMatch[1].replace(',', '.')) || 1));
+  // 0. Generar automáticamente una Orden de Pedido / Compra (específica o basada en stock bajo real)
+  const wantsOrder = /(orden de pedido|orden de compra|genera.*pedido|genera.*orden|haz.*pedido|haz.*orden|crea.*pedido|crea.*orden|hacer.*orden|hacer.*pedido|pide|pedir|pidan|ordena|ordenar|solicita.*pedido|abastece|reabastece|compra.*emergencia|pedido.*proveedor|necesito que se pidan|necesito.*pedido)/i.test(lower);
+  const isOnlyAskingHowOrStatus = /(c[oó]mo funciona|qu[eé] pedidos|cu[aá]ntos pedidos|estado de los pedidos|ver pedidos)/i.test(lower);
 
-    // Buscar proveedor mencionado (coincidencia con directorio o texto tras "a ")
+  if (wantsOrder && !isOnlyAskingHowOrStatus) {
+    const qtyMatch = userText.match(/\b(\d+(?:[.,]\d{1,2})?)\b/);
+    const explicitQty = qtyMatch ? Math.max(1, Math.round(parseFloat(qtyMatch[1].replace(',', '.')) || 1)) : null;
+
+    // Buscar proveedor mencionado (coincidencia con directorio o texto tras "a " / "proveedor ")
     let matchedSupplier = suppliersList.find(s =>
       s.name && lower.includes(s.name.toLowerCase())
     );
     if (!matchedSupplier) {
-      const supAfterA = userText.match(/(?:a proveedor|al proveedor|proveedor|a)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ0-9 .&-]{3,35})/i);
+      const supAfterA = userText.match(/(?:a proveedor|al proveedor|proveedor|para proveedor)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ0-9 .&-]{3,35})/i);
       const rawSup = supAfterA?.[1]?.trim();
       if (rawSup) {
         matchedSupplier = suppliersList.find(s => s.name?.toLowerCase().includes(rawSup.toLowerCase())) || { name: rawSup };
       }
     }
-    const supplierName = matchedSupplier?.name || suppliersList[0]?.name || 'Proveedor Sandbox MH';
+    const supplierName = matchedSupplier?.name || suppliersList[0]?.name || 'Proveedor Principal';
     const supplierNit = matchedSupplier?.nit || '';
 
-    // Buscar mejor producto coincidente en el catálogo por palabras clave
+    // Buscar producto(s) mencionados en el catálogo por palabras clave
+    const stopWords = new Set([
+      'pide', 'pedir', 'pidan', 'ordena', 'ordenar', 'orden', 'pedido', 'compra', 'genera', 'generame',
+      'genérame', 'generar', 'crea', 'creame', 'créame', 'crear', 'haz', 'hazme', 'hacer', 'necesito',
+      'que', 'para', 'con', 'del', 'las', 'los', 'una', 'uno', 'unos', 'unas', 'proveedor', 'emergencia',
+      'sandbox', 'unidades', 'uds', 'por', 'favor', 'automatica', 'automática', 'automaticamente',
+      'automáticamente', 'stock', 'bajo', 'faltante', 'faltantes', 'agotado', 'agotados', 'reabastecer',
+      'abastecer', 'inventario', 'productos', 'producto', 'aqui', 'aquí', 'ahora', 'hoy', 'tambien', 'también'
+    ]);
     const cleanWords = lower
       .replace(/[^a-záéíóúñ0-9\s-]/g, ' ')
       .split(/\s+/)
-      .filter(w => w.length >= 3 && !['pide', 'pedir', 'pidan', 'ordena', 'ordenar', 'necesito', 'que', 'para', 'con', 'del', 'las', 'los', 'una', 'unos', 'proveedor', 'emergencia', 'sandbox', 'unidades', 'uds', 'por', 'favor'].includes(w));
+      .filter(w => w.length >= 3 && !stopWords.has(w) && !/^\d+$/.test(w));
 
-    let bestProd: { sku: string; name: string; price?: number; cost?: number } | null = null;
-    let bestScore = 0;
-    for (const prod of catalog) {
-      const hay = `${prod.sku} ${prod.name}`.toLowerCase();
-      let score = 0;
-      for (const w of cleanWords) {
-        if (hay.includes(w)) score += w.length;
+    const scoredProds: Array<{ prod: typeof catalog[number]; score: number }> = [];
+    if (cleanWords.length > 0) {
+      for (const prod of catalog) {
+        const hay = `${prod.sku} ${prod.name}`.toLowerCase();
+        let score = 0;
+        for (const w of cleanWords) {
+          if (hay.includes(w)) score += w.length;
+        }
+        if (score >= 4) {
+          scoredProds.push({ prod, score });
+        }
       }
-      if (score > bestScore) {
-        bestScore = score;
-        bestProd = prod;
-      }
+      scoredProds.sort((a, b) => b.score - a.score);
     }
 
-    const itemSku = bestProd?.sku || 'INSUMO-EMG';
-    const itemName = bestProd?.name || userText.replace(/.*?\b\d+\b\s*/i, '').replace(/\s+a\s+.*$/i, '').trim().slice(0, 60) || 'Producto de Emergencia';
-    const unitCost = Number(bestProd?.cost || (bestProd?.price ? Number(bestProd.price) * 0.65 : 10));
+    const wantsRestockAll = /(stock bajo|agotad|faltant|reabastec|autom[aá]tic|lo que falta|todos)/i.test(lower) || scoredProds.length === 0;
 
-    return {
-      response: `Preparé el **borrador de pedido** de **${qty}x ${itemName}** (${itemSku}) para **${supplierName}** vía Sandbox MH. Revísalo abajo y pulsa **Confirmar y Enviar Pedido** para generar la orden y recibir el DTE en Compras.`,
-      orderProposal: {
-        supplierName,
-        supplierNit,
-        items: [{ sku: itemSku, name: itemName, quantity: qty, cost: Number(unitCost.toFixed(2)) }],
-        notes: `Pedido de emergencia solicitado vía NexBot: "${userText.trim().slice(0, 100)}"`,
-      },
-    };
+    let orderItems: Array<{ sku: string; name: string; quantity: number; cost: number }> = [];
+
+    if (!wantsRestockAll && scoredProds.length > 0) {
+      const top = scoredProds[0].prod;
+      const unitCost = Number(top.cost || (top.price ? Number(top.price) * 0.65 : 10));
+      orderItems = [{
+        sku: top.sku,
+        name: top.name,
+        quantity: explicitQty || Math.max(5, Number(top.min_stock || 10)),
+        cost: Number(unitCost.toFixed(2)),
+      }];
+    } else if (lowStockItems.length > 0) {
+      orderItems = lowStockItems.slice(0, 8).map(it => ({
+        sku: it.sku,
+        name: it.name,
+        quantity: explicitQty || Math.max(1, it.suggestedQty || 10),
+        cost: Number((it.cost || 10).toFixed(2)),
+      }));
+    } else if (scoredProds.length > 0) {
+      const top = scoredProds[0].prod;
+      const unitCost = Number(top.cost || (top.price ? Number(top.price) * 0.65 : 10));
+      orderItems = [{
+        sku: top.sku,
+        name: top.name,
+        quantity: explicitQty || 10,
+        cost: Number(unitCost.toFixed(2)),
+      }];
+    } else if (catalog.length > 0) {
+      orderItems = catalog.slice(0, 5).map(prod => ({
+        sku: prod.sku,
+        name: prod.name,
+        quantity: explicitQty || 10,
+        cost: Number((Number(prod.cost || (prod.price ? Number(prod.price) * 0.65 : 10))).toFixed(2)),
+      }));
+    }
+
+    if (orderItems.length > 0) {
+      const totalEst = orderItems.reduce((acc, it) => acc + it.quantity * it.cost, 0);
+      const summaryLabel =
+        orderItems.length === 1
+          ? `**${orderItems[0].quantity}x ${orderItems[0].name}** (${orderItems[0].sku})`
+          : `**${orderItems.length} producto(s)** ${lowStockItems.length > 0 && wantsRestockAll ? 'con stock bajo/crítico del inventario' : 'del catálogo'}`;
+
+      return {
+        response: `Listo — generé automáticamente la **Orden de Pedido** con ${summaryLabel} para **${supplierName}** (Total estimado: **$${totalEst.toFixed(2)}**).\n\nRevísala en la tarjeta de abajo y pulsa **Crear Orden en Compras** para guardarla al instante en **Compras → Órdenes de Compra**.`,
+        orderProposal: {
+          supplierName,
+          supplierNit,
+          items: orderItems,
+          notes: `Orden de pedido autogenerada por NexBot: "${userText.trim().slice(0, 110)}"`,
+        },
+      };
+    }
   }
 
   // 1. Crear aviso de devolución / Nota de Crédito pendiente en el BMS

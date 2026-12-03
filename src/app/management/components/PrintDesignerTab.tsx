@@ -42,7 +42,15 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
-import { printHtmlDocument, loadPrintBranding, type PrintBranding } from '@/lib/print-engine';
+import {
+  printHtmlDocument,
+  loadPrintBranding,
+  saveDefaultPrinterSettingsLocal,
+  getCachedDefaultPrinterSettings,
+  type PrintBranding,
+  type DefaultPrinterSettings,
+  type PaperSize,
+} from '@/lib/print-engine';
 import {
   type VisualDocArea,
   type VisualPaperSize,
@@ -92,7 +100,14 @@ export default function PrintDesignerTab() {
     quotations: getDefaultVisualTemplate('quotations'),
     purchases: getDefaultVisualTemplate('purchases'),
     quedan: getDefaultVisualTemplate('quedan'),
+    credit_notes: getDefaultVisualTemplate('credit_notes'),
   });
+
+  // Configuración de Impresora Predeterminada e Impresión Rápida (Gerencia)
+  const [printerSettings, setPrinterSettings] = useState<DefaultPrinterSettings>(() => getCachedDefaultPrinterSettings());
+  const [detectedPrinters, setDetectedPrinters] = useState<Array<{ name: string; isDefault?: boolean }>>([]);
+  const [detectingPrinters, setDetectingPrinters] = useState(false);
+  const [savingPrinter, setSavingPrinter] = useState(false);
 
   const [selectedBlockId, setSelectedBlockId] = useState<string>('blk_logo');
   const [rightTab, setRightTab] = useState<'properties' | 'layers'>('properties');
@@ -152,9 +167,16 @@ export default function PrintDesignerTab() {
           quotations: savedVisuals.quotations || getDefaultVisualTemplate('quotations', loadedBranding),
           purchases: savedVisuals.purchases || getDefaultVisualTemplate('purchases', loadedBranding),
           quedan: savedVisuals.quedan || getDefaultVisualTemplate('quedan', loadedBranding),
+          credit_notes: savedVisuals.credit_notes || getDefaultVisualTemplate('credit_notes', loadedBranding),
         };
         setTemplatesByArea(nextTemplates);
         setSelectedBlockId(nextTemplates.billing.blocks[0]?.id || '');
+
+        if (cfgVal.defaultPrinter && typeof cfgVal.defaultPrinter === 'object') {
+          const mergedPrinter = { ...getCachedDefaultPrinterSettings(), ...cfgVal.defaultPrinter };
+          setPrinterSettings(mergedPrinter);
+          saveDefaultPrinterSettingsLocal(mergedPrinter);
+        }
       } catch (err) {
         console.warn('Error cargando configurador visual de impresión:', err);
       } finally {
@@ -469,6 +491,65 @@ export default function PrintDesignerTab() {
     return renderVisualTemplateHtml(currentTemplate, sampleData, bInput);
   }, [currentTemplate, sampleData, branding]);
 
+  const handleDetectLocalPrinters = async () => {
+    setDetectingPrinters(true);
+    try {
+      const baseUrl = (printerSettings.localAgentUrl || 'http://localhost:8000').replace(/\/$/, '');
+      const res = await fetch(`${baseUrl}/api/v1/printers`);
+      if (!res.ok) throw new Error('Agente local no responde');
+      const data = await res.json();
+      const list = Array.isArray(data?.printers) ? data.printers : [];
+      setDetectedPrinters(list);
+      if (list.length > 0 && !printerSettings.printerName) {
+        const def = list.find((p: any) => p.isDefault) || list[0];
+        setPrinterSettings(prev => ({ ...prev, printerName: def.name }));
+      }
+      toast({
+        title: list.length > 0 ? `${list.length} impresora(s) detectadas` : 'Sin impresoras detectadas',
+        description: list.length > 0 ? 'Selecciona tu impresora predeterminada y guarda.' : 'Puedes escribir el nombre manualmente.',
+      });
+    } catch {
+      toast({
+        variant: 'destructive',
+        title: 'Agente local de impresión no detectado',
+        description: 'Puedes escribir el nombre exacto de la impresora manualmente o iniciar el servicio local dte-pdf-service.',
+      });
+    } finally {
+      setDetectingPrinters(false);
+    }
+  };
+
+  const handleSavePrinterSettings = async () => {
+    setSavingPrinter(true);
+    try {
+      saveDefaultPrinterSettingsLocal(printerSettings);
+      const nextPrintConfig = {
+        ...rawPrintConfig,
+        defaultPrinter: printerSettings,
+      };
+      const { error } = await supabase.from('system_config').upsert({
+        key: 'print_config',
+        value: nextPrintConfig,
+      });
+      if (error) throw error;
+      setRawPrintConfig(nextPrintConfig);
+      toast({
+        title: 'Impresora Predeterminada Guardada ✓',
+        description: printerSettings.printerName
+          ? `Impresora "${printerSettings.printerName}" configurada (${printerSettings.autoPrintOnSale ? 'impresión rápida automática activa' : 'impresión manual'}).`
+          : 'Preferencias de impresión rápida actualizadas.',
+      });
+    } catch (err: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Error al guardar impresora',
+        description: err?.message || 'No se pudo guardar la configuración.',
+      });
+    } finally {
+      setSavingPrinter(false);
+    }
+  };
+
   const handleTestPrint = () => {
     printHtmlDocument(previewHtml, `Prueba ${AREA_LABELS[activeArea]}`);
   };
@@ -498,6 +579,118 @@ export default function PrintDesignerTab() {
 
   return (
     <div className="space-y-4">
+      {/* CONFIGURACIÓN DE IMPRESORA PREDETERMINADA E IMPRESIÓN RÁPIDA (GERENCIA) */}
+      <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+              <Printer size={16} />
+            </div>
+            <div>
+              <h3 className="text-xs font-black uppercase tracking-wider text-foreground">
+                Impresora Predeterminada e Impresión Rápida POS
+              </h3>
+              <p className="text-[11px] text-muted-foreground">
+                Define la impresora predeterminada para imprimir facturas, cotizaciones y notas de crédito de forma inmediata al finalizar.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={detectingPrinters}
+              onClick={handleDetectLocalPrinters}
+              className="h-8 rounded-xl text-xs font-bold gap-1.5"
+            >
+              {detectingPrinters ? <Loader2 size={13} className="animate-spin" /> : <Printer size={13} />}
+              Detectar impresoras
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={savingPrinter}
+              onClick={handleSavePrinterSettings}
+              className="h-8 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold gap-1.5"
+            >
+              {savingPrinter ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+              Guardar Impresora
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end pt-1 border-t border-border/60">
+          <div className="md:col-span-4 space-y-1">
+            <Label className="text-[10px] font-black uppercase text-muted-foreground">Impresora Predeterminada</Label>
+            {detectedPrinters.length > 0 ? (
+              <Select
+                value={printerSettings.printerName}
+                onValueChange={v => setPrinterSettings(prev => ({ ...prev, printerName: v }))}
+              >
+                <SelectTrigger className="h-9 rounded-xl text-xs font-bold">
+                  <SelectValue placeholder="Seleccionar impresora del sistema..." />
+                </SelectTrigger>
+                <SelectContent>
+                  {detectedPrinters.map(p => (
+                    <SelectItem key={p.name} value={p.name} className="text-xs">
+                      {p.name}{p.isDefault ? ' (Predeterminada Windows)' : ''}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <Input
+                placeholder="Ej: EPSON TM-T20III / HP LaserJet..."
+                value={printerSettings.printerName}
+                onChange={e => setPrinterSettings(prev => ({ ...prev, printerName: e.target.value }))}
+                className="h-9 rounded-xl text-xs font-semibold"
+              />
+            )}
+          </div>
+
+          <div className="md:col-span-2 space-y-1">
+            <Label className="text-[10px] font-black uppercase text-muted-foreground">Formato Rápido</Label>
+            <Select
+              value={printerSettings.paperSize}
+              onValueChange={v => setPrinterSettings(prev => ({ ...prev, paperSize: v as PaperSize }))}
+            >
+              <SelectTrigger className="h-9 rounded-xl text-xs font-bold">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="80mm" className="text-xs">Ticket 80 mm</SelectItem>
+                <SelectItem value="58mm" className="text-xs">Ticket 58 mm</SelectItem>
+                <SelectItem value="letter" className="text-xs">Carta</SelectItem>
+                <SelectItem value="a4" className="text-xs">A4</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="md:col-span-3 flex items-center justify-between gap-2 p-2.5 rounded-xl bg-muted/40 border border-border">
+            <div>
+              <span className="text-[11px] font-bold text-foreground block leading-tight">Auto-imprimir al vender</span>
+              <span className="text-[9px] text-muted-foreground">Dispara impresión inmediata</span>
+            </div>
+            <Switch
+              checked={printerSettings.autoPrintOnSale}
+              onCheckedChange={checked => setPrinterSettings(prev => ({ ...prev, autoPrintOnSale: checked }))}
+            />
+          </div>
+
+          <div className="md:col-span-3 flex items-center justify-between gap-2 p-2.5 rounded-xl bg-muted/40 border border-border">
+            <div>
+              <span className="text-[11px] font-bold text-foreground block leading-tight">Directa sin diálogo</span>
+              <span className="text-[9px] text-muted-foreground">Usa agente local (puerto 8000)</span>
+            </div>
+            <Switch
+              checked={printerSettings.silentPrintViaLocalAgent}
+              onCheckedChange={checked => setPrinterSettings(prev => ({ ...prev, silentPrintViaLocalAgent: checked }))}
+            />
+          </div>
+        </div>
+      </div>
+
       {/* BARRA SUPERIOR ESTILO EDITOR DE DOCUMENTOS */}
       <div className="bg-card border border-border rounded-2xl p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
@@ -509,11 +702,12 @@ export default function PrintDesignerTab() {
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold text-muted-foreground hidden sm:inline">Plantilla actual:</span>
             <Select value={activeArea} onValueChange={v => handleAreaChange(v as VisualDocArea)}>
-              <SelectTrigger className="h-9 w-44 rounded-xl text-xs font-bold">
+              <SelectTrigger className="h-9 w-52 rounded-xl text-xs font-bold">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="billing" className="text-xs">Factura / DTE</SelectItem>
+                <SelectItem value="credit_notes" className="text-xs font-semibold text-rose-600 dark:text-rose-400">Nota de Crédito / Débito</SelectItem>
                 <SelectItem value="quotations" className="text-xs">Cotización</SelectItem>
                 <SelectItem value="purchases" className="text-xs">Orden de Compra</SelectItem>
                 <SelectItem value="quedan" className="text-xs">Quedan / Recibo</SelectItem>

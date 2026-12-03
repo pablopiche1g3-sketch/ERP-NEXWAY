@@ -6,6 +6,60 @@ import {
 
 export type PaperSize = 'letter' | 'a4' | '80mm' | '58mm';
 
+export interface DefaultPrinterSettings {
+  printerName: string;
+  autoPrintOnSale: boolean;
+  silentPrintViaLocalAgent: boolean;
+  paperSize: PaperSize;
+  localAgentUrl?: string;
+}
+
+const DEFAULT_PRINTER_STORAGE_KEY = 'nexway_default_printer_settings';
+
+export function getCachedDefaultPrinterSettings(): DefaultPrinterSettings {
+  const fallback: DefaultPrinterSettings = {
+    printerName: '',
+    autoPrintOnSale: true,
+    silentPrintViaLocalAgent: false,
+    paperSize: '80mm',
+    localAgentUrl: process.env.NEXT_PUBLIC_PDF_SERVICE_URL || 'http://localhost:8000',
+  };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(DEFAULT_PRINTER_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return { ...fallback, ...(parsed || {}) };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveDefaultPrinterSettingsLocal(settings: DefaultPrinterSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DEFAULT_PRINTER_STORAGE_KEY, JSON.stringify(settings));
+  } catch {}
+}
+
+export async function loadDefaultPrinterSettings(): Promise<DefaultPrinterSettings> {
+  const cached = getCachedDefaultPrinterSettings();
+  try {
+    const { data } = await supabase
+      .from('system_config')
+      .select('value')
+      .eq('key', 'print_config')
+      .maybeSingle();
+    const remote = (data?.value as any)?.defaultPrinter;
+    if (remote && typeof remote === 'object') {
+      const merged = { ...cached, ...remote };
+      saveDefaultPrinterSettingsLocal(merged);
+      return merged;
+    }
+  } catch {}
+  return cached;
+}
+
 export interface PrintBranding {
   companyName: string;
   razonSocial: string;
@@ -52,7 +106,9 @@ function esc(val: any): string {
     .replace(/"/g, '&quot;');
 }
 
-export async function loadPrintBranding(area: 'quotations' | 'billing' | 'purchases' | 'quedan' = 'quotations'): Promise<PrintBranding> {
+export async function loadPrintBranding(
+  area: 'quotations' | 'billing' | 'purchases' | 'quedan' | 'credit_notes' = 'quotations'
+): Promise<PrintBranding> {
   try {
     const [compRes, printRes] = await Promise.all([
       supabase.from('system_config').select('value').eq('key', 'company_profile').maybeSingle(),
@@ -96,54 +152,84 @@ export async function loadPrintBranding(area: 'quotations' | 'billing' | 'purcha
 }
 
 /**
- * Imprime un documento HTML puro usando un iframe oculto para evitar
- * bloqueadores de popups, modo oscuro accidental y elementos de la web.
+ * Imprime un documento HTML puro usando la impresora predeterminada configurada en Gerencia
+ * (impresión directa silenciosa si el agente local está activo, o iframe oculto rápido en navegador).
  */
 export function printHtmlDocument(html: string, title = 'Documento ERP NEXWAY'): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
-  const existing = document.getElementById('nexway-print-iframe');
-  if (existing) existing.remove();
+  const printerCfg = getCachedDefaultPrinterSettings();
+  const printViaBrowserIframe = () => {
+    const existing = document.getElementById('nexway-print-iframe');
+    if (existing) existing.remove();
 
-  const iframe = document.createElement('iframe');
-  iframe.id = 'nexway-print-iframe';
-  iframe.title = title;
-  iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
-  iframe.style.border = '0';
-  iframe.style.visibility = 'hidden';
+    const iframe = document.createElement('iframe');
+    iframe.id = 'nexway-print-iframe';
+    iframe.title = title;
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
 
-  document.body.appendChild(iframe);
+    document.body.appendChild(iframe);
 
-  const doc = iframe.contentDocument || iframe.contentWindow?.document;
-  if (!doc || !iframe.contentWindow) {
-    iframe.remove();
-    return;
-  }
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (!doc || !iframe.contentWindow) {
+      iframe.remove();
+      return;
+    }
 
-  doc.open();
-  doc.write(html);
-  doc.close();
+    doc.open();
+    doc.write(html);
+    doc.close();
 
-  const triggerPrint = () => {
-    try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } finally {
-      setTimeout(() => {
-        iframe.remove();
-      }, 1500);
+    const triggerPrint = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } finally {
+        setTimeout(() => {
+          iframe.remove();
+        }, 1500);
+      }
+    };
+
+    if (iframe.contentWindow.document.readyState === 'complete') {
+      setTimeout(triggerPrint, 180);
+    } else {
+      iframe.onload = () => setTimeout(triggerPrint, 180);
     }
   };
 
-  if (iframe.contentWindow.document.readyState === 'complete') {
-    setTimeout(triggerPrint, 250);
-  } else {
-    iframe.onload = () => setTimeout(triggerPrint, 250);
+  if (printerCfg.silentPrintViaLocalAgent && printerCfg.printerName) {
+    const agentUrl = (printerCfg.localAgentUrl || 'http://localhost:8000').replace(/\/$/, '');
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 1800);
+    fetch(`${agentUrl}/api/v1/print-direct`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        html,
+        printer_name: printerCfg.printerName,
+        title,
+      }),
+      signal: controller.signal,
+    })
+      .then(res => {
+        clearTimeout(timeoutId);
+        if (!res.ok) printViaBrowserIframe();
+      })
+      .catch(() => {
+        clearTimeout(timeoutId);
+        printViaBrowserIframe();
+      });
+    return;
   }
+
+  printViaBrowserIframe();
 }
 
 function baseLetterStyles(accentColor: string, paperSize: 'letter' | 'a4' = 'letter'): string {
@@ -1987,4 +2073,231 @@ export function buildAccountStatementHtml(params: {
     </div>
   </body>
   </html>`;
+}
+
+export interface CreditNotePrintParams {
+  branding: PrintBranding;
+  docCode: string;
+  noteType: 'CREDITO' | 'DEBITO';
+  refDoc: string;
+  reason: string;
+  customerName: string;
+  customerNit?: string;
+  customerNrc?: string;
+  customerAddress?: string;
+  dateStr?: string;
+  items: Array<{ sku?: string; name: string; quantity: number; price: number }>;
+  subtotal?: number;
+  iva?: number;
+  total: number;
+  paperSize?: PaperSize;
+}
+
+export function buildCreditNoteDocumentHtml(params: CreditNotePrintParams): string {
+  const {
+    branding,
+    docCode,
+    noteType,
+    refDoc,
+    reason,
+    customerName,
+    customerNit,
+    customerNrc,
+    customerAddress,
+    items,
+    total,
+    paperSize = 'letter',
+  } = params;
+
+  const isCredit = noteType === 'CREDITO';
+  const titleLabel = isCredit ? 'NOTA DE CRÉDITO (DTE-05)' : 'NOTA DE DÉBITO (DTE-06)';
+  const accent = isCredit ? '#be123c' : '#b45309';
+  const dateText = params.dateStr || new Date().toLocaleString('es-SV');
+  const netVal = params.subtotal !== undefined ? params.subtotal : Number((total / 1.13).toFixed(2));
+  const ivaVal = params.iva !== undefined ? params.iva : Number((total - netVal).toFixed(2));
+
+  if (branding.visualTemplate?.enabled) {
+    return renderVisualTemplateHtml(
+      branding.visualTemplate,
+      {
+        docTitle: titleLabel,
+        docNumber: docCode,
+        dateStr: dateText,
+        customerName: customerName || 'Consumidor Final',
+        customerNit,
+        customerNrc,
+        customerAddress,
+        paymentMethod: `Doc. Relacionado: ${refDoc}`,
+        observations: `Motivo: ${reason}`,
+        items: items.map(it => ({
+          qty: Number(it.quantity || 0),
+          description: it.name,
+          sku: it.sku,
+          unitPrice: Number(it.price || 0),
+          total: Number(it.quantity || 0) * Number(it.price || 0),
+        })),
+        subtotal: netVal,
+        iva: ivaVal,
+        total,
+      },
+      {
+        companyName: branding.companyName,
+        razonSocial: branding.razonSocial,
+        slogan: branding.slogan,
+        nit: branding.nit,
+        nrc: branding.nrc,
+        address: branding.address,
+        phone: branding.phone,
+        email: branding.email,
+        logoUrl: branding.logoUrl,
+        accentColor: accent,
+        termsConditions: branding.termsConditions,
+      }
+    );
+  }
+
+  const isThermal = paperSize === '80mm' || paperSize === '58mm';
+  const rowsHtml = items
+    .map(
+      (it, idx) => `
+      <tr>
+        <td class="ctr">${idx + 1}</td>
+        <td class="mono">${esc(it.sku || '-')}</td>
+        <td><strong>${esc(it.name)}</strong></td>
+        <td class="num">${Number(it.quantity || 0)}</td>
+        <td class="num">$${Number(it.price || 0).toFixed(2)}</td>
+        <td class="num"><strong>$${(Number(it.quantity || 0) * Number(it.price || 0)).toFixed(2)}</strong></td>
+      </tr>`
+    )
+    .join('');
+
+  if (isThermal) {
+    const widthMm = paperSize === '58mm' ? 58 : 80;
+    return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>${esc(titleLabel)} ${esc(docCode)}</title>
+  <style>
+    @page { size: ${widthMm}mm auto; margin: 3mm; }
+    body { margin: 0; padding: 2mm; width: ${widthMm - 6}mm; font-family: 'Consolas', monospace; font-size: 10px; color: #000; background: #fff; }
+    .c { text-align: center; }
+    .b { font-weight: bold; }
+    .hr { border-top: 1px dashed #000; margin: 6px 0; }
+    .row { display: flex; justify-content: space-between; margin: 2px 0; }
+  </style>
+</head>
+<body>
+  <div class="c b" style="font-size:12px;">${esc(branding.companyName)}</div>
+  ${branding.nit ? `<div class="c">NIT: ${esc(branding.nit)} ${branding.nrc ? '| NRC: ' + esc(branding.nrc) : ''}</div>` : ''}
+  <div class="hr"></div>
+  <div class="c b">${esc(titleLabel)}</div>
+  <div class="c b">No. ${esc(docCode)}</div>
+  <div class="c">${esc(dateText)}</div>
+  <div class="hr"></div>
+  <div><span class="b">Cliente:</span> ${esc(customerName || 'Consumidor Final')}</div>
+  <div><span class="b">Doc. Ref:</span> ${esc(refDoc)}</div>
+  <div><span class="b">Motivo:</span> ${esc(reason)}</div>
+  <div class="hr"></div>
+  ${items
+    .map(
+      it => `
+    <div>
+      <div class="b">${esc(it.name)}</div>
+      <div class="row"><span>${it.quantity} x $${Number(it.price).toFixed(2)}</span><span class="b">$${(Number(it.quantity) * Number(it.price)).toFixed(2)}</span></div>
+    </div>`
+    )
+    .join('')}
+  <div class="hr"></div>
+  <div class="row"><span>Subtotal Gravado:</span><span>$${netVal.toFixed(2)}</span></div>
+  <div class="row"><span>IVA (13%):</span><span>$${ivaVal.toFixed(2)}</span></div>
+  <div class="row b" style="font-size:12px;margin-top:4px;"><span>${isCredit ? 'TOTAL ACREDITADO:' : 'TOTAL CARGADO:'}</span><span>$${total.toFixed(2)}</span></div>
+  <div class="hr"></div>
+  <div class="c" style="margin-top:16px;">__________________________<br/>Firma de Recibido</div>
+</body>
+</html>`;
+  }
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>${esc(titleLabel)} ${esc(docCode)}</title>
+  <style>
+    ${baseLetterStyles(accent, paperSize === 'a4' ? 'a4' : 'letter')}
+    .totals-box { width: 290px; margin-left: auto; border: 1.5px solid ${accent}; border-radius: 8px; overflow: hidden; }
+    .totals-row { display: flex; justify-content: space-between; padding: 6px 12px; font-size: 11px; border-bottom: 1px solid #e2e8f0; }
+    .totals-final { background: ${accent}; color: #fff; font-weight: 800; font-size: 13px; border-bottom: none; }
+    .sig-row { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 34px; }
+    .sig-box { border-top: 1px solid #64748b; padding-top: 6px; text-align: center; font-size: 10px; color: #475569; }
+  </style>
+</head>
+<body>
+  <div class="doc">
+    <div class="header">
+      <div class="brand">
+        ${branding.showLogo && branding.logoUrl ? `<img src="${esc(branding.logoUrl)}" alt="Logo" />` : ''}
+        <div>
+          <div class="company-name">${esc(branding.companyName)}</div>
+          <div class="company-sub">${esc(branding.razonSocial)}</div>
+          <div class="company-sub">${esc(branding.address)}</div>
+          ${branding.nit || branding.nrc ? `<div class="company-sub">NIT: ${esc(branding.nit || '-')} · NRC: ${esc(branding.nrc || '-')}</div>` : ''}
+        </div>
+      </div>
+      <div class="doc-box">
+        <div class="doc-badge">${esc(titleLabel)}</div>
+        <div class="doc-number">${esc(docCode)}</div>
+        <div class="doc-meta">Fecha: ${esc(dateText)}</div>
+        <div class="doc-meta"><strong>Doc. Relacionado:</strong> ${esc(refDoc)}</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="info-card">
+        <h4>Datos del Cliente Receptor</h4>
+        <div class="info-row"><strong>Nombre:</strong> ${esc(customerName || 'Consumidor Final')}</div>
+        ${customerNit ? `<div class="info-row"><strong>NIT / DUI:</strong> ${esc(customerNit)}</div>` : ''}
+        ${customerNrc ? `<div class="info-row"><strong>NRC:</strong> ${esc(customerNrc)}</div>` : ''}
+        ${customerAddress ? `<div class="info-row"><strong>Dirección:</strong> ${esc(customerAddress)}</div>` : ''}
+      </div>
+      <div class="info-card">
+        <h4>Detalle del Ajuste Fiscal</h4>
+        <div class="info-row"><strong>Tipo de Documento:</strong> ${isCredit ? 'Nota de Crédito (Devolución / Rebaja)' : 'Nota de Débito (Cargo Adicional)'}</div>
+        <div class="info-row"><strong>Factura / CCF de Origen:</strong> <span class="mono">${esc(refDoc)}</span></div>
+        <div class="info-row"><strong>Motivo del Ajuste:</strong> ${esc(reason)}</div>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th class="ctr" style="width:36px;">#</th>
+          <th style="width:110px;">Código / SKU</th>
+          <th>Descripción del Producto / Concepto</th>
+          <th class="num" style="width:70px;">Cant.</th>
+          <th class="num" style="width:90px;">Precio Unit.</th>
+          <th class="num" style="width:95px;">Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+
+    <div class="totals-box">
+      <div class="totals-row"><span>Subtotal Gravado</span><span class="mono">$${netVal.toFixed(2)}</span></div>
+      <div class="totals-row"><span>IVA (13%)</span><span class="mono">$${ivaVal.toFixed(2)}</span></div>
+      <div class="totals-row totals-final">
+        <span>${isCredit ? 'TOTAL ACREDITADO' : 'TOTAL CARGADO'}</span>
+        <span class="mono">$${total.toFixed(2)}</span>
+      </div>
+    </div>
+
+    <div class="sig-row">
+      <div class="sig-box">Emitido por: ${esc(branding.companyName)}</div>
+      <div class="sig-box">Recibido Conforme (Nombre, DUI y Firma del Cliente)</div>
+    </div>
+  </div>
+</body>
+</html>`;
 }

@@ -1,6 +1,9 @@
 import base64
 import io
+import json
 import os
+import subprocess
+import tempfile
 from typing import List, Optional, Any, Dict
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -235,3 +238,63 @@ async def generate_quedan_pdf(payload: QuedanPayload):
         return Response(content=pdf_bytes, media_type="application/pdf", headers={"Content-Disposition": f"inline; filename={filename}"})
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+class DirectPrintPayload(BaseModel):
+    html: str
+    printer_name: Optional[str] = None
+    title: Optional[str] = "Documento ERP NEXWAY"
+
+
+@app.get("/api/v1/printers", tags=["Impresión Directa"])
+async def list_system_printers():
+    """Lista las impresoras instaladas en el equipo local (Windows) para configurarlas desde Gerencia."""
+    try:
+        cmd = [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "Get-CimInstance Win32_Printer | Select-Object Name, Default, DriverName, PortName | ConvertTo-Json -Compress",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=6)
+        raw = (res.stdout or "").strip()
+        if not raw:
+            return {"printers": []}
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            parsed = [parsed]
+        printers = [
+            {
+                "name": p.get("Name", ""),
+                "isDefault": bool(p.get("Default", False)),
+                "driver": p.get("DriverName", ""),
+                "port": p.get("PortName", ""),
+            }
+            for p in parsed
+            if p.get("Name")
+        ]
+        return {"printers": printers}
+    except Exception as e:
+        return {"printers": [], "error": str(e)}
+
+
+@app.post("/api/v1/print-direct", tags=["Impresión Directa"])
+async def direct_print_html(payload: DirectPrintPayload):
+    """Convierte HTML a PDF y lo envía directo a la impresora predeterminada configurada en Gerencia."""
+    tmp_path = None
+    try:
+        pdf_bytes = HTML(string=payload.html, base_url=TEMPLATE_DIR).write_pdf()
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf", prefix="nexway_") as tf:
+            tf.write(pdf_bytes)
+            tmp_path = tf.name
+
+        printer = (payload.printer_name or "").strip()
+        if printer:
+            ps_cmd = f"Start-Process -FilePath '{tmp_path}' -Verb PrintTo -ArgumentList '\"{printer}\"' -WindowStyle Hidden"
+        else:
+            ps_cmd = f"Start-Process -FilePath '{tmp_path}' -Verb Print -WindowStyle Hidden"
+
+        subprocess.Popen(["powershell", "-NoProfile", "-Command", ps_cmd])
+        return {"ok": True, "printer": printer or "default", "file": os.path.basename(tmp_path)}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error en impresión directa: {e}")

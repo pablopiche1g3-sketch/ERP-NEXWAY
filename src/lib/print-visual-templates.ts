@@ -1,4 +1,4 @@
-export type VisualDocArea = 'billing' | 'quotations' | 'purchases' | 'quedan';
+export type VisualDocArea = 'billing' | 'quotations' | 'purchases' | 'quedan' | 'credit_notes';
 
 export type VisualPaperSize = 'letter' | 'a4' | '80mm' | '58mm';
 
@@ -104,6 +104,7 @@ export const AREA_LABELS: Record<VisualDocArea, string> = {
   quotations: 'Cotización',
   purchases: 'Orden de Compra',
   quedan: 'Quedan / Recibo',
+  credit_notes: 'Nota de Crédito / Débito',
 };
 
 function esc(val: any): string {
@@ -118,7 +119,15 @@ export function getDefaultVisualTemplate(
   area: VisualDocArea,
   branding?: Partial<VisualBrandingInput>
 ): VisualTemplateConfig {
-  const accent = branding?.accentColor || (area === 'quotations' ? '#1e3a8a' : area === 'purchases' ? '#0f766e' : '#172554');
+  const accent =
+    branding?.accentColor ||
+    (area === 'credit_notes'
+      ? '#be123c'
+      : area === 'quotations'
+      ? '#1e3a8a'
+      : area === 'purchases'
+      ? '#0f766e'
+      : '#172554');
   const docTitle =
     area === 'billing'
       ? 'FACTURA'
@@ -126,6 +135,8 @@ export function getDefaultVisualTemplate(
       ? 'COTIZACIÓN'
       : area === 'purchases'
       ? 'ORDEN DE COMPRA'
+      : area === 'credit_notes'
+      ? 'NOTA DE CRÉDITO'
       : 'QUEDAN';
 
   return {
@@ -309,16 +320,28 @@ export function getDefaultVisualTemplate(
 export function getSampleRenderData(area: VisualDocArea): VisualRenderData {
   return {
     docTitle: AREA_LABELS[area].toUpperCase(),
-    docNumber: area === 'billing' ? '0001-0000142' : area === 'quotations' ? 'COT-2026-089' : area === 'purchases' ? 'OC-2026-045' : 'QDN-2026-019',
+    docNumber:
+      area === 'billing'
+        ? '0001-0000142'
+        : area === 'quotations'
+        ? 'COT-2026-089'
+        : area === 'purchases'
+        ? 'OC-2026-045'
+        : area === 'credit_notes'
+        ? 'NC-2026-0018'
+        : 'QDN-2026-019',
     dateStr: new Date().toLocaleDateString('es-SV'),
     customerName: area === 'purchases' ? 'Distribuidora Química Industrial S.A.' : 'Constructora El Progreso S.A. de C.V.',
     customerNit: '0614-220518-104-2',
     customerNrc: '248910-5',
     customerAddress: 'Col. Escalón, San Salvador',
-    paymentMethod: 'Contado / Transferencia',
+    paymentMethod: area === 'credit_notes' ? 'Ajuste / Devolución (Ref. CF-20261203-7752)' : 'Contado / Transferencia',
     isCredit: false,
     isCcf: true,
-    observations: 'Entrega inmediata en bodega central. Precios expresados en USD.',
+    observations:
+      area === 'credit_notes'
+        ? 'Motivo: Devolución de mercancías. Documento relacionado: CF-20261203-7752.'
+        : 'Entrega inmediata en bodega central. Precios expresados en USD.',
     items: [
       { qty: 2, description: 'Pintura Látex Premium Blanco Galón', sku: 'PINT-BL-1G', unitPrice: 24.5, total: 49.0 },
       { qty: 4, description: 'Brocha Profesional 3 pulgadas', sku: 'BRO-3P', unitPrice: 3.75, total: 15.0 },

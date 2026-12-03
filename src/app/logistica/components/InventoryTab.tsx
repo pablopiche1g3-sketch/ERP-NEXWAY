@@ -1216,12 +1216,26 @@ export default function InventoryTab() {
         unit_cost: product.price || 0
       }];
 
-      const { error } = await supabase.rpc('process_inventory_transaction', {
-        p_stock_updates: stockUpdates,
-        p_kardex_inserts: kardexInserts
-      });
-
-      if (error) throw error;
+      try {
+        const { error } = await supabase.rpc('process_inventory_transaction', {
+          p_stock_updates: stockUpdates,
+          p_kardex_inserts: kardexInserts
+        });
+        if (error) throw error;
+      } catch (rpcFallbackErr) {
+        console.warn('RPC process_inventory_transaction fallback execution (Ingreso Rápido):', rpcFallbackErr);
+        for (const update of stockUpdates) {
+          const { error: stErr } = await supabase.from('inventory_stock').upsert({
+            sku: update.sku,
+            warehouse_id: update.warehouse_id,
+            quantity: update.quantity
+          }, { onConflict: 'sku,warehouse_id' });
+          if (stErr) throw stErr;
+        }
+        for (const kItem of kardexInserts) {
+          await supabase.from('kardex').insert(kItem);
+        }
+      }
       
       console.log(`[NEXBOT EVENT] Recibidos ${quickEntry.quantity} de ${product.sku} en ${targetWarehouseName}`);
 
@@ -1275,10 +1289,26 @@ export default function InventoryTab() {
           unit_cost: item.price || product.price || 0
         }];
 
-        await supabase.rpc('process_inventory_transaction', {
-          p_stock_updates: stockUpdates,
-          p_kardex_inserts: kardexInserts
-        });
+        try {
+          const { error: trRpcErr } = await supabase.rpc('process_inventory_transaction', {
+            p_stock_updates: stockUpdates,
+            p_kardex_inserts: kardexInserts
+          });
+          if (trRpcErr) throw trRpcErr;
+        } catch (rpcFallbackErr) {
+          console.warn('RPC process_inventory_transaction fallback execution (Recepción Tránsito):', rpcFallbackErr);
+          for (const update of stockUpdates) {
+            const { error: stErr } = await supabase.from('inventory_stock').upsert({
+              sku: update.sku,
+              warehouse_id: update.warehouse_id,
+              quantity: update.quantity
+            }, { onConflict: 'sku,warehouse_id' });
+            if (stErr) throw stErr;
+          }
+          for (const kItem of kardexInserts) {
+            await supabase.from('kardex').insert(kItem);
+          }
+        }
           
         console.log(`[NEXBOT EVENT] Compra Pre-pagada Recibida: ${item.quantity} de ${product.sku}`);
       }
