@@ -2861,12 +2861,12 @@ export default function BillingPage() {
       measureShort: baseMeasureDef?.shortLabel || 'Ud',
     };
 
-    if (!rule || !Array.isArray(rule.enabledFractions) || rule.enabledFractions.length === 0) {
+    if (!rule || rule.enabledForSale === false || !Array.isArray(rule.enabledFractions) || rule.enabledFractions.length === 0) {
       return [baseOpt];
     }
 
     const enabledOpts = rule.enabledFractions.map(f => {
-      const sup = f.fixedSupplies || rule.defaultSupplies;
+      const sup = f.fixedSupplies || undefined;
       const supCost = f.suppliesTotalCost !== undefined ? f.suppliesTotalCost : computeSuppliesCost(sup);
       return {
         value: f.fractionText,
@@ -3484,35 +3484,76 @@ export default function BillingPage() {
         return;
       }
 
-      // 3. Update Inventory Stock and Kardex Atomically
+      // 3. Update Inventory Stock and Kardex Atomically (incluyendo envases/tapas vinculados a cada medida de fracción)
       if (deductWh) {
-        const stockUpdates = [];
-        const kardexInserts = [];
-        
-        for (const item of cart) {
-          const currentStock = stockMap[item.sku] || 0;
-          const fracFactor = Number((item as any).fractionFactor) || 1;
-          const qty = Number(((Number(item.quantity) || 0) * fracFactor).toFixed(4));
-          const newQty = Number((currentStock - qty).toFixed(4)); // Descuento proporcional automático en fracciones
+        const runningStock: Record<string, number> = { ...stockMap };
+        const stockUpdatesMap = new Map<string, { action: string; sku: string; warehouse_id: string; quantity: number }>();
+        const kardexInserts: any[] = [];
 
-          stockUpdates.push({
-            action: 'UPSERT',
-            sku: item.sku,
-            warehouse_id: deductWh.id,
-            quantity: newQty
+        // Precargar existencias en bodega de los envases vinculados que no estuvieran en stockMap
+        const supplySkusNeeded = new Set<string>();
+        for (const item of cart) {
+          const sup = (item as any).fixedSupplies;
+          if (sup?.packageSku && runningStock[sup.packageSku] === undefined) supplySkusNeeded.add(sup.packageSku);
+          if (sup?.capSku && runningStock[sup.capSku] === undefined) supplySkusNeeded.add(sup.capSku);
+          if (sup?.extraSku && runningStock[sup.extraSku] === undefined) supplySkusNeeded.add(sup.extraSku);
+        }
+        if (supplySkusNeeded.size > 0) {
+          const { data: supStockRows } = await supabase
+            .from('inventory_stock')
+            .select('sku, quantity')
+            .eq('warehouse_id', deductWh.id)
+            .in('sku', Array.from(supplySkusNeeded));
+          (supStockRows || []).forEach((r: any) => {
+            runningStock[r.sku] = parseFloat(r.quantity) || 0;
           });
-          
+        }
+
+        const applyDeduction = (sku: string, deductQty: number, movementType: string, unitCost: number) => {
+          const prev = runningStock[sku] || 0;
+          const next = Number((prev - deductQty).toFixed(4));
+          runningStock[sku] = next;
+          stockUpdatesMap.set(sku, {
+            action: 'UPSERT',
+            sku,
+            warehouse_id: deductWh.id,
+            quantity: next,
+          });
           kardexInserts.push({
-            sku: item.sku,
-            movement_type: 'FACTURA',
+            sku,
+            movement_type: movementType,
             location: deductWh.name,
             document_ref: `${docType}-${correlative}`,
             qty_in: 0,
-            qty_out: qty,
-            balance: newQty,
-            unit_cost: item.price
+            qty_out: deductQty,
+            balance: next,
+            unit_cost: unitCost,
           });
+        };
+
+        for (const item of cart) {
+          const fracFactor = Number((item as any).fractionFactor) || 1;
+          const unitsSold = Number(item.quantity) || 0;
+          const qty = Number((unitsSold * fracFactor).toFixed(4));
+
+          applyDeduction(item.sku, qty, 'FACTURA', item.price);
+
+          // Descontar automáticamente envase / tapa / complemento vinculado a la medida de fracción vendida
+          const sup = (item as any).fixedSupplies;
+          if (sup && unitsSold > 0 && fracFactor !== 1) {
+            if (sup.packageSku) {
+              applyDeduction(sup.packageSku, unitsSold, 'ENVASE_FRACCION', Number(sup.packageCost || 0));
+            }
+            if (sup.capSku) {
+              applyDeduction(sup.capSku, unitsSold, 'ENVASE_FRACCION', Number(sup.capCost || 0));
+            }
+            if (sup.extraSku) {
+              applyDeduction(sup.extraSku, unitsSold, 'ENVASE_FRACCION', Number(sup.extraCost || 0));
+            }
+          }
         }
+
+        const stockUpdates = Array.from(stockUpdatesMap.values());
         
         try {
           const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {

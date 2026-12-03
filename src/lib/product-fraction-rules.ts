@@ -150,6 +150,7 @@ export interface ProductFractionRule {
   parentSku: string;
   parentName: string;
   baseMeasure: BaseMeasureType;
+  enabledForSale?: boolean; // Determina explícitamente si el producto está habilitado para fracción en venta (POS)
   enabledFractions: ProductFractionOption[];
   defaultSupplies?: FixedSupplyConfig;
   updatedAt: string;

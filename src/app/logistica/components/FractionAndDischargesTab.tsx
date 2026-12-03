@@ -39,6 +39,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
@@ -53,6 +54,7 @@ import {
   parseFractionExpression,
   loadProductFractionRules,
   saveProductFractionRule,
+  deleteProductFractionRule,
   computeSuppliesCost,
   PackagingBomPreset,
   loadPackagingPresets,
@@ -847,6 +849,7 @@ export default function FractionAndDischargesTab() {
         parentSku: selectedSourceProduct.sku,
         parentName: selectedSourceProduct.name,
         baseMeasure: selectedBaseMeasure,
+        enabledForSale: true,
         enabledFractions: updatedFractions,
         defaultSupplies: currentSupplies,
         updatedAt: new Date().toISOString()
@@ -874,6 +877,175 @@ export default function FractionAndDischargesTab() {
       });
     } catch (e: any) {
       toast({ variant: 'destructive', title: 'Error', description: e.message || 'No se pudo guardar la regla.' });
+    } finally {
+      setIsSavingRule(false);
+    }
+  };
+
+  // Determinar si el producto actual está habilitado como "Producto para Fracción en Venta (POS)"
+  const isCurrentProductFractionEnabled = useMemo(() => {
+    if (!sourceSku) return false;
+    const rule = productRules[sourceSku];
+    return Boolean(rule && rule.enabledForSale !== false);
+  }, [sourceSku, productRules]);
+
+  const enabledFractionProductsList = useMemo(() => {
+    return Object.values(productRules).filter(r => r && r.enabledForSale !== false);
+  }, [productRules]);
+
+  const handleToggleProductForFraction = async (enable: boolean) => {
+    if (!selectedSourceProduct) {
+      toast({ variant: 'destructive', title: 'Selecciona un Producto', description: 'Primero elige el producto padre.' });
+      return;
+    }
+    setIsSavingRule(true);
+    try {
+      if (enable) {
+        const basePrice = Number(selectedSourceProduct.price || 0);
+        const preparedFractions: ProductFractionOption[] = enabledProductFractions.map(f => {
+          const supCost = f.fixedSupplies ? computeSuppliesCost(f.fixedSupplies) : (f.suppliesTotalCost || 0);
+          return {
+            ...f,
+            suppliesTotalCost: supCost,
+            customSalePrice:
+              f.customSalePrice !== undefined && f.customSalePrice > 0
+                ? f.customSalePrice
+                : Number(((basePrice * f.factor) + supCost).toFixed(2)),
+          };
+        });
+        const rule: ProductFractionRule = {
+          parentSku: selectedSourceProduct.sku,
+          parentName: selectedSourceProduct.name,
+          baseMeasure: selectedBaseMeasure,
+          enabledForSale: true,
+          enabledFractions: preparedFractions,
+          updatedAt: new Date().toISOString(),
+        };
+        const savedMap = await saveProductFractionRule(rule);
+        setProductRules(savedMap);
+        setEnabledProductFractions(preparedFractions);
+        toast({
+          title: '✓ Producto Habilitado para Fracción en Venta',
+          description: `"${selectedSourceProduct.name}" ya está activo para venderse fraccionado en Facturación POS. Vincula los envases por cada medida abajo.`,
+        });
+      } else {
+        const updatedMap = await deleteProductFractionRule(selectedSourceProduct.sku);
+        setProductRules(updatedMap);
+        toast({
+          title: 'Producto Deshabilitado para Fracción',
+          description: `"${selectedSourceProduct.name}" ya no aparecerá como producto fraccionable en POS.`,
+        });
+      }
+    } catch (e: any) {
+      toast({ variant: 'destructive', title: 'Error', description: e?.message || 'No se pudo actualizar el estado del producto.' });
+    } finally {
+      setIsSavingRule(false);
+    }
+  };
+
+  // Vincular envase / tapa / extra específico para UNA medida de fracción concreta
+  const handleUpdateFractionRowSupply = (
+    fractionText: string,
+    field: 'packageSku' | 'capSku' | 'extraSku',
+    skuVal: string
+  ) => {
+    const cleanSku = skuVal === 'none' ? undefined : skuVal;
+    const prodObj = cleanSku ? products.find(p => p.sku === cleanSku) : undefined;
+    const basePrice = Number(selectedSourceProduct?.price || 0);
+
+    setEnabledProductFractions(prev =>
+      prev.map(f => {
+        if (f.fractionText !== fractionText) return f;
+        const nextSupplies: FixedSupplyConfig = { ...(f.fixedSupplies || {}) };
+        if (field === 'packageSku') {
+          nextSupplies.packageSku = cleanSku;
+          nextSupplies.packageName = prodObj?.name;
+          nextSupplies.packageCost = prodObj ? Number(prodObj.cost || 0) : 0;
+        } else if (field === 'capSku') {
+          nextSupplies.capSku = cleanSku;
+          nextSupplies.capName = prodObj?.name;
+          nextSupplies.capCost = prodObj ? Number(prodObj.cost || 0) : 0;
+        } else if (field === 'extraSku') {
+          nextSupplies.extraSku = cleanSku;
+          nextSupplies.extraName = prodObj?.name;
+          nextSupplies.extraCost = prodObj ? Number(prodObj.cost || 0) : 0;
+        }
+        const supCost = computeSuppliesCost(nextSupplies);
+        const suggestedPrice = Number(((basePrice * f.factor) + supCost).toFixed(2));
+        return {
+          ...f,
+          fixedSupplies: nextSupplies,
+          suppliesTotalCost: supCost,
+          customSalePrice: suggestedPrice,
+        };
+      })
+    );
+
+    if (fractionText === selectedFractionText) {
+      if (field === 'packageSku') setSelectedPackageSku(skuVal);
+      if (field === 'capSku') setSelectedCapSku(skuVal);
+      if (field === 'extraSku') setSelectedExtraSku(skuVal);
+    }
+  };
+
+  const handleUpdateFractionRowPrice = (fractionText: string, rawVal: string) => {
+    const parsed = parseFloat(rawVal);
+    setEnabledProductFractions(prev =>
+      prev.map(f =>
+        f.fractionText === fractionText
+          ? { ...f, customSalePrice: isNaN(parsed) ? 0 : Number(parsed.toFixed(2)) }
+          : f
+      )
+    );
+    if (fractionText === selectedFractionText) {
+      setEditableSalePrice(rawVal);
+    }
+  };
+
+  const handleSaveAllFractionBindings = async () => {
+    if (!selectedSourceProduct) {
+      toast({ variant: 'destructive', title: 'Selecciona un Producto Padre', description: 'Primero elige el producto a configurar.' });
+      return;
+    }
+    setIsSavingRule(true);
+    try {
+      const basePrice = Number(selectedSourceProduct.price || 0);
+      const normalizedFractions: ProductFractionOption[] = enabledProductFractions.map(f => {
+        const supCost = f.fixedSupplies ? computeSuppliesCost(f.fixedSupplies) : (f.suppliesTotalCost || 0);
+        const finalPrice =
+          f.customSalePrice !== undefined && f.customSalePrice > 0
+            ? Number(f.customSalePrice.toFixed(2))
+            : Number(((basePrice * f.factor) + supCost).toFixed(2));
+        return {
+          ...f,
+          suppliesTotalCost: supCost,
+          customSalePrice: finalPrice,
+        };
+      });
+
+      const rule: ProductFractionRule = {
+        parentSku: selectedSourceProduct.sku,
+        parentName: selectedSourceProduct.name,
+        baseMeasure: selectedBaseMeasure,
+        enabledForSale: true,
+        enabledFractions: normalizedFractions,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const savedMap = await saveProductFractionRule(rule);
+      setProductRules(savedMap);
+      setEnabledProductFractions(normalizedFractions);
+
+      const linkedCount = normalizedFractions.filter(
+        f => f.fixedSupplies?.packageSku || f.fixedSupplies?.capSku || f.fixedSupplies?.extraSku
+      ).length;
+
+      toast({
+        title: '✅ Producto y Envases por Medida Guardados',
+        description: `"${selectedSourceProduct.name}" habilitado con ${normalizedFractions.length} medida(s) (${linkedCount} con envase vinculado). Al facturar en POS se descontará automáticamente la fracción y su envase.`,
+      });
+    } catch (e: any) {
+      toast({ variant: 'destructive', title: 'Error al guardar configuración', description: e?.message || 'No se pudo guardar.' });
     } finally {
       setIsSavingRule(false);
     }
@@ -1775,6 +1947,72 @@ export default function FractionAndDischargesTab() {
                     </div>
                   )}
 
+                  {/* OPCIÓN EXPLÍCITA: DETERMINAR PRODUCTO COMO "PRODUCTO PARA FRACCIÓN EN VENTA" */}
+                  {fractionFlow === 'VENTA' && selectedSourceProduct && (
+                    <div
+                      className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                        isCurrentProductFractionEnabled
+                          ? 'bg-emerald-500/10 border-emerald-500/35'
+                          : 'bg-amber-500/10 border-amber-500/35'
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-black text-foreground">
+                            ¿Habilitar como Producto para Fracción en Venta (POS)?
+                          </span>
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] font-black uppercase ${
+                              isCurrentProductFractionEnabled
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40'
+                            }`}
+                          >
+                            {isCurrentProductFractionEnabled ? '✓ Producto para Fracción' : 'No habilitado'}
+                          </Badge>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          {isCurrentProductFractionEnabled
+                            ? 'Este producto se puede vender fraccionado en POS y descontará automáticamente la medida y su envase vinculado.'
+                            : 'Activa esta opción para marcar este producto como fraccionable y vincularle sus envases por medida.'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          checked={isCurrentProductFractionEnabled}
+                          disabled={isSavingRule}
+                          onCheckedChange={handleToggleProductForFraction}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Chips rápidos de Productos ya marcados para Fracción */}
+                  {fractionFlow === 'VENTA' && enabledFractionProductsList.length > 0 && (
+                    <div className="pt-1 space-y-1.5">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">
+                        Productos habilitados para fracción ({enabledFractionProductsList.length}):
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {enabledFractionProductsList.map(r => (
+                          <button
+                            key={r.parentSku}
+                            type="button"
+                            onClick={() => handleSourceProductChange(r.parentSku)}
+                            className={`text-[10.5px] font-bold px-2.5 py-1 rounded-full border transition-all ${
+                              sourceSku === r.parentSku
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-card border-border hover:border-indigo-500/50 text-foreground'
+                            }`}
+                          >
+                            ★ {r.parentName} ({r.enabledFractions?.length || 0} med.)
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {selectedSourceProduct && isStockInsufficient && (
                     <div className="text-xs text-rose-500 flex items-center gap-1.5 bg-rose-500/10 p-2.5 rounded-lg font-medium border border-rose-500/30">
                       <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -1844,10 +2082,123 @@ export default function FractionAndDischargesTab() {
                                 PVP: ${opt.customSalePrice.toFixed(2)}
                               </div>
                             )}
+                            {opt.fixedSupplies?.packageName && (
+                              <div className={`text-[9px] truncate mt-0.5 ${isSelected ? 'text-indigo-100' : 'text-amber-600 dark:text-amber-400 font-semibold'}`} title={`Envase: ${opt.fixedSupplies.packageName}`}>
+                                🧴 {opt.fixedSupplies.packageName}
+                              </div>
+                            )}
                           </div>
                         );
                       })}
                     </div>
+
+                    {/* MATRIZ DE VINCULACIÓN DE ENVASES SEGÚN CADA MEDIDA DE FRACCIÓN (ÁREA VENTA) */}
+                    {fractionFlow === 'VENTA' && selectedSourceProduct && enabledProductFractions.length > 0 && (
+                      <div className="mt-3 rounded-xl border border-indigo-500/30 bg-card overflow-hidden shadow-sm">
+                        <div className="px-3.5 py-2.5 bg-indigo-500/10 border-b border-indigo-500/20 flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h4 className="text-xs font-black text-indigo-700 dark:text-indigo-300 uppercase tracking-wide flex items-center gap-1.5">
+                              <PackageOpen size={14} /> Envases y PVP Vinculados por Medida de Fracción
+                            </h4>
+                            <p className="text-[10.5px] text-muted-foreground">
+                              Asigna el envase y tapa exactos para cada medida (ej. 1/2 → bote 1/2, 1/4 → bote 1/4). Al vender en POS se descuentan automáticamente.
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={isSavingRule}
+                            onClick={handleSaveAllFractionBindings}
+                            className="h-8 px-3.5 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black rounded-xl gap-1.5 shrink-0"
+                          >
+                            {isSavingRule ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                            Guardar Fracciones y Envases
+                          </Button>
+                        </div>
+
+                        <div className="overflow-x-auto">
+                          <Table>
+                            <TableHeader className="bg-muted/40">
+                              <TableRow>
+                                <TableHead className="text-[10px] font-black uppercase py-2 px-3 w-24">Medida</TableHead>
+                                <TableHead className="text-[10px] font-black uppercase py-2 px-2">Envase / Bote para esta medida</TableHead>
+                                <TableHead className="text-[10px] font-black uppercase py-2 px-2">Tapa / Cierre</TableHead>
+                                <TableHead className="text-right text-[10px] font-black uppercase py-2 px-2 w-20">Insumos</TableHead>
+                                <TableHead className="text-right text-[10px] font-black uppercase py-2 px-3 w-28">PVP Final ($)</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {enabledProductFractions.map(opt => {
+                                const supCost = opt.fixedSupplies ? computeSuppliesCost(opt.fixedSupplies) : (opt.suppliesTotalCost || 0);
+                                const suggestedPvp = Number(((Number(selectedSourceProduct.price || 0) * opt.factor) + supCost).toFixed(2));
+                                const currentPvp = opt.customSalePrice !== undefined ? opt.customSalePrice : suggestedPvp;
+                                return (
+                                  <TableRow key={`bind-${opt.fractionText}`} className="border-b border-border/50">
+                                    <TableCell className="py-2 px-3 font-mono font-black text-xs text-indigo-600 dark:text-indigo-400">
+                                      {opt.fractionText} {MEASURE_UNITS_CATALOG[selectedBaseMeasure]?.shortLabel}
+                                    </TableCell>
+                                    <TableCell className="py-2 px-2">
+                                      <Select
+                                        value={opt.fixedSupplies?.packageSku || 'none'}
+                                        onValueChange={val => handleUpdateFractionRowSupply(opt.fractionText, 'packageSku', val)}
+                                      >
+                                        <SelectTrigger className="h-8 text-[11px] rounded-lg min-w-[160px]">
+                                          <SelectValue placeholder="Sin envase..." />
+                                        </SelectTrigger>
+                                        <SelectContent className="max-h-56">
+                                          <SelectItem value="none" className="text-xs">Sin envase</SelectItem>
+                                          {products
+                                            .filter(p => p.sku !== sourceSku)
+                                            .map(p => (
+                                              <SelectItem key={p.sku} value={p.sku} className="text-xs">
+                                                [{p.sku}] {p.name} (+${Number(p.cost || 0).toFixed(2)})
+                                              </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                      </Select>
+                                    </TableCell>
+                                    <TableCell className="py-2 px-2">
+                                      <Select
+                                        value={opt.fixedSupplies?.capSku || 'none'}
+                                        onValueChange={val => handleUpdateFractionRowSupply(opt.fractionText, 'capSku', val)}
+                                      >
+                                        <SelectTrigger className="h-8 text-[11px] rounded-lg min-w-[140px]">
+                                          <SelectValue placeholder="Sin tapa..." />
+                                        </SelectTrigger>
+                                        <SelectContent className="max-h-56">
+                                          <SelectItem value="none" className="text-xs">Sin tapa / incluida</SelectItem>
+                                          {products
+                                            .filter(p => p.sku !== sourceSku)
+                                            .map(p => (
+                                              <SelectItem key={p.sku} value={p.sku} className="text-xs">
+                                                [{p.sku}] {p.name} (+${Number(p.cost || 0).toFixed(2)})
+                                              </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                      </Select>
+                                    </TableCell>
+                                    <TableCell className="py-2 px-2 text-right font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
+                                      +${supCost.toFixed(2)}
+                                    </TableCell>
+                                    <TableCell className="py-2 px-3 text-right">
+                                      <Input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        value={currentPvp}
+                                        onFocus={e => e.target.select()}
+                                        onChange={e => handleUpdateFractionRowPrice(opt.fractionText, e.target.value)}
+                                        className="h-8 w-24 text-right font-mono font-black text-xs text-emerald-600 dark:text-emerald-400 rounded-lg ml-auto"
+                                      />
+                                    </TableCell>
+                                  </TableRow>
+                                );
+                              })}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Agregar fracción personalizada SOLO a este producto (ej. 3/32, 3/8, 1/3) */}
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1">
