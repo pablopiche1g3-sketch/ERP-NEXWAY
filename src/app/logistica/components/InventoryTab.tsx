@@ -199,29 +199,64 @@ export default function InventoryTab() {
     setSavingPrice(true);
     try {
       // 1. Actualizar campos en public.inventory
-      const { error: invErr } = await supabase
+      const fullPayload: Record<string, any> = {
+        name: productNameValue,
+        price: parseFloat(priceValue) || 0,
+        category: selectedPriceCategory,
+        brand: productBrand,
+        product_type: productType,
+        unit: productUnit,
+        location: productLocation,
+        min_stock: parseFloat(minStock) || 0,
+        max_stock: parseFloat(maxStock) || 0,
+        reorder_point: parseFloat(reorderPoint) || 0,
+        cost: parseFloat(productCost) || 0,
+        default_supplier_id: defaultSupplierId || null,
+        default_supplier_name: defaultSupplierName || null,
+        is_active: isActive,
+        is_service: isService,
+        is_exempt: isExempt
+      };
+
+      let { error: invErr } = await supabase
         .from('inventory')
-        .update({ 
-          name: productNameValue,
-          price: parseFloat(priceValue) || 0,
-          category: selectedPriceCategory,
-          brand: productBrand,
-          product_type: productType,
-          unit: productUnit,
-          location: productLocation,
-          min_stock: parseFloat(minStock) || 0,
-          max_stock: parseFloat(maxStock) || 0,
-          reorder_point: parseFloat(reorderPoint) || 0,
-          cost: parseFloat(productCost) || 0,
-          default_supplier_id: defaultSupplierId || null,
-          default_supplier_name: defaultSupplierName || null,
-          is_active: isActive,
-          is_service: isService,
-          is_exempt: isExempt
-        })
+        .update(fullPayload)
         .eq('sku', selectedPriceProduct.sku);
 
+      if (invErr && invErr.code === 'PGRST204') {
+        const retry = await supabase
+          .from('inventory')
+          .update({
+            name: productNameValue,
+            price: parseFloat(priceValue) || 0,
+            category: selectedPriceCategory,
+          })
+          .eq('sku', selectedPriceProduct.sku);
+        invErr = retry.error;
+      }
+
       if (invErr) throw invErr;
+
+      // 1.1 Sincronizar costo en product_costs_registry (para BMS y Kardex Valorizado)
+      const parsedCostNum = parseFloat(productCost) || 0;
+      if (parsedCostNum > 0) {
+        try {
+          const { data: cfg } = await supabase
+            .from('system_config')
+            .select('value')
+            .eq('key', 'product_costs_registry')
+            .maybeSingle();
+          const reg = cfg?.value && typeof cfg.value === 'object' ? { ...(cfg.value as any) } : {};
+          reg[String(selectedPriceProduct.sku).trim().toUpperCase()] = {
+            cost: parsedCostNum,
+            updated_at: new Date().toISOString(),
+            supplier: defaultSupplierName || undefined,
+          };
+          await supabase
+            .from('system_config')
+            .upsert({ key: 'product_costs_registry', value: reg }, { onConflict: 'key' });
+        } catch {}
+      }
 
       // 2. Registrar/actualizar SKU del proveedor en public.supplier_mappings si no está en blanco
       if (selectedPriceSupplierSku.trim()) {
@@ -481,8 +516,35 @@ export default function InventoryTab() {
         }
       }
 
-      // 3. Obtener existencias por bodega
-      const stockList = await fetchAllRows('inventory_stock');
+      // 3. Obtener existencias por bodega + último costo de compras (para sincronizar Precios y BMS)
+      const [stockList, purchCostRes, costCfgRes] = await Promise.all([
+        fetchAllRows('inventory_stock'),
+        supabase
+          .from('purchase_items')
+          .select('sku, cost, quantity, subtotal, id')
+          .order('id', { ascending: false })
+          .limit(3000),
+        supabase
+          .from('system_config')
+          .select('value')
+          .eq('key', 'product_costs_registry')
+          .maybeSingle(),
+      ]);
+
+      const lastPurchaseCostBySku: Record<string, number> = {};
+      if (costCfgRes?.data?.value && typeof costCfgRes.data.value === 'object') {
+        Object.entries(costCfgRes.data.value as Record<string, any>).forEach(([k, v]) => {
+          const c = Number(v?.cost ?? v ?? 0);
+          if (c > 0) lastPurchaseCostBySku[k.trim().toUpperCase()] = c;
+        });
+      }
+      (purchCostRes?.data || []).forEach((pi: any) => {
+        const key = String(pi.sku || '').trim().toUpperCase();
+        if (!key || lastPurchaseCostBySku[key] !== undefined) return;
+        const qty = Number(pi.quantity || 0);
+        const unitCost = Number(pi.cost || 0) || (qty > 0 ? Number(pi.subtotal || 0) / qty : 0);
+        if (unitCost > 0) lastPurchaseCostBySku[key] = Number(unitCost.toFixed(4));
+      });
 
       // Mapear existencias al formato que espera el componente
       const whMap: Record<string, string> = {};
@@ -503,13 +565,20 @@ export default function InventoryTab() {
 
         // Sumar total consolidado
         const totalQty = Object.values(bodegasMap).reduce((sum, val) => sum + val, 0);
+        const skuUpper = String(item.sku || '').trim().toUpperCase();
+        const dbCost = parseFloat(item.cost) || 0;
+        const latestPurchaseCost = lastPurchaseCostBySku[skuUpper] || 0;
+        const resolvedCost = dbCost > 0 ? dbCost : latestPurchaseCost;
 
         return {
+          ...item,
           id: item.sku, // Mantenemos compatibilidad con el resto del código
           sku: item.sku,
           name: item.name,
           category: item.category,
           price: parseFloat(item.price) || 0,
+          cost: resolvedCost,
+          lastPurchaseCost: latestPurchaseCost,
           quantity: totalQty,
           bodegas: bodegasMap,
           createdAt: item.created_at,

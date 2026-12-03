@@ -47,67 +47,124 @@ export default function KardexValuedTab() {
   const loadValuedKardex = async () => {
     setLoading(true);
     try {
-      const [invRes, stockRes, purchItemsRes] = await Promise.all([
+      const [invRes, stockRes, purchItemsRes, purchasesRes, kardexRes, costCfgRes] = await Promise.all([
         supabase.from('inventory').select('*').order('sku', { ascending: true }),
         supabase.from('inventory_stock').select('sku, quantity, warehouses(name)'),
         supabase
           .from('purchase_items')
-          .select('sku, quantity, cost, subtotal, purchases(created_at)')
+          .select('id, purchase_id, sku, quantity, cost, subtotal')
           .order('id', { ascending: false })
+          .limit(4000),
+        supabase
+          .from('purchases')
+          .select('id, created_at, status')
+          .order('created_at', { ascending: false })
+          .limit(1000),
+        supabase
+          .from('kardex')
+          .select('sku, movement_type, qty_in, unit_cost, created_at')
+          .gt('qty_in', 0)
+          .order('created_at', { ascending: false })
           .limit(3000),
+        supabase
+          .from('system_config')
+          .select('value')
+          .eq('key', 'product_costs_registry')
+          .maybeSingle(),
       ]);
 
       const invData = invRes.data || [];
       const stockRows = stockRes.data || [];
       const purchRows = purchItemsRes.data || [];
+      const purchasesList = purchasesRes.data || [];
+      const kardexRows = kardexRes.data || [];
+      const costsRegistry: Record<string, any> =
+        costCfgRes?.data?.value && typeof costCfgRes.data.value === 'object' ? (costCfgRes.data.value as any) : {};
 
-      // 1. Agrupar existencias reales por SKU y bodegas
-      const stockBySku: Record<string, { totalQty: number; warehouses: Set<string> }> = {};
-      stockRows.forEach((sr: any) => {
-        const sku = String(sr.sku || '');
-        if (!sku) return;
-        const qty = Number(sr.quantity || 0);
-        if (!stockBySku[sku]) stockBySku[sku] = { totalQty: 0, warehouses: new Set() };
-        stockBySku[sku].totalQty += qty;
-        const whName = sr.warehouses?.name;
-        if (whName && qty > 0) stockBySku[sku].warehouses.add(whName);
+      const purchaseMetaById: Record<string, { createdAt: number; status: string }> = {};
+      purchasesList.forEach((p: any) => {
+        purchaseMetaById[String(p.id)] = {
+          createdAt: p.created_at ? new Date(p.created_at).getTime() : 0,
+          status: String(p.status || '').toUpperCase(),
+        };
       });
 
-      // 2. Calcular costo promedio ponderado real + último costo de compra desde purchase_items
+      // 1. Agrupar existencias reales por SKU (normalizado) y bodegas
+      const stockBySku: Record<string, { totalQty: number; warehouses: Set<string> }> = {};
+      stockRows.forEach((sr: any) => {
+        const skuKey = String(sr.sku || '').trim().toUpperCase();
+        if (!skuKey) return;
+        const qty = Number(sr.quantity || 0);
+        if (!stockBySku[skuKey]) stockBySku[skuKey] = { totalQty: 0, warehouses: new Set() };
+        stockBySku[skuKey].totalQty += qty;
+        const whName = sr.warehouses?.name;
+        if (whName && qty > 0) stockBySku[skuKey].warehouses.add(whName);
+      });
+
+      // 2. Calcular costo promedio ponderado real + último costo de compra desde purchase_items (sin join frágil)
       const costBySku: Record<
         string,
         { weightedSum: number; qtySum: number; lastCost: number | null; lastTime: number; count: number }
       > = {};
 
       purchRows.forEach((pi: any) => {
-        const sku = String(pi.sku || '');
+        const pMeta = purchaseMetaById[String(pi.purchase_id || '')];
+        if (pMeta && pMeta.status === 'ANULADA') return;
+
+        const skuKey = String(pi.sku || '').trim().toUpperCase();
         const qty = Number(pi.quantity || 0);
         const unitCost = Number(pi.cost || 0) || (qty > 0 ? Number(pi.subtotal || 0) / qty : 0);
-        if (!sku || unitCost <= 0) return;
+        if (!skuKey || unitCost <= 0) return;
 
-        if (!costBySku[sku]) {
-          costBySku[sku] = { weightedSum: 0, qtySum: 0, lastCost: null, lastTime: 0, count: 0 };
+        if (!costBySku[skuKey]) {
+          costBySku[skuKey] = { weightedSum: 0, qtySum: 0, lastCost: null, lastTime: 0, count: 0 };
         }
-        costBySku[sku].weightedSum += unitCost * (qty > 0 ? qty : 1);
-        costBySku[sku].qtySum += qty > 0 ? qty : 1;
-        costBySku[sku].count += 1;
+        costBySku[skuKey].weightedSum += unitCost * (qty > 0 ? qty : 1);
+        costBySku[skuKey].qtySum += qty > 0 ? qty : 1;
+        costBySku[skuKey].count += 1;
 
-        const ts = pi.purchases?.created_at ? new Date(pi.purchases.created_at).getTime() : Date.now();
-        if (costBySku[sku].lastCost === null || ts >= costBySku[sku].lastTime) {
-          costBySku[sku].lastCost = unitCost;
-          costBySku[sku].lastTime = ts;
+        const ts = pMeta?.createdAt || 0;
+        if (costBySku[skuKey].lastCost === null || ts >= costBySku[skuKey].lastTime) {
+          costBySku[skuKey].lastCost = unitCost;
+          costBySku[skuKey].lastTime = ts;
         }
       });
 
+      // 2.1 Fallback a kardex (entradas con costo unitario) si un SKU no tenía purchase_items
+      kardexRows.forEach((kr: any) => {
+        const skuKey = String(kr.sku || '').trim().toUpperCase();
+        const unitCost = Number(kr.unit_cost || 0);
+        const qtyIn = Number(kr.qty_in || 0);
+        if (!skuKey || unitCost <= 0 || costBySku[skuKey]) return;
+        const ts = kr.created_at ? new Date(kr.created_at).getTime() : 0;
+        costBySku[skuKey] = {
+          weightedSum: unitCost * (qtyIn > 0 ? qtyIn : 1),
+          qtySum: qtyIn > 0 ? qtyIn : 1,
+          lastCost: unitCost,
+          lastTime: ts,
+          count: 1,
+        };
+      });
+
       const formatted: ValuedRow[] = invData.map((item: any) => {
-        const stInfo = stockBySku[item.sku];
+        const skuKey = String(item.sku || '').trim().toUpperCase();
+        const stInfo = stockBySku[skuKey];
         const qty = stInfo ? Number(stInfo.totalQty.toFixed(2)) : Number(item.quantity ?? item.stock ?? 0);
         const price = Number(item.price ?? 0);
-        const cInfo = costBySku[item.sku];
+        const cInfo = costBySku[skuKey];
+        const regEntry = costsRegistry[skuKey];
+        const regCost = Number(regEntry?.cost ?? regEntry ?? 0);
+        const dbCost = Number(item.cost ?? 0);
+
         const avgCost =
           cInfo && cInfo.qtySum > 0
             ? Number((cInfo.weightedSum / cInfo.qtySum).toFixed(4))
-            : Number(item.cost ?? 0);
+            : regCost > 0
+            ? regCost
+            : dbCost;
+
+        const lastPurchaseCost =
+          cInfo?.lastCost ?? (regCost > 0 ? regCost : dbCost > 0 ? dbCost : null);
 
         const whLabel =
           stInfo && stInfo.warehouses.size > 0
@@ -120,7 +177,7 @@ export default function KardexValuedTab() {
           category: item.category || 'General',
           quantity: qty,
           avg_cost: avgCost,
-          last_purchase_cost: cInfo?.lastCost ?? null,
+          last_purchase_cost: lastPurchaseCost,
           purchase_count: cInfo?.count ?? 0,
           sale_price: price,
           warehouse: whLabel,

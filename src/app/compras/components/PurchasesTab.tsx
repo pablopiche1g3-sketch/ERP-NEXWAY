@@ -685,16 +685,32 @@ export default function PurchasesTab({
         });
       } else {
         // If it doesn't exist, proceed with inserting the new product in inventory
-        const { data, error } = await supabase
+        let { data, error } = await supabase
           .from('inventory')
           .insert({
             sku: cleanedSku,
             name: p.name,
             category: category,
+            cost: Number(p.cost || 0),
             price: priceVal
           })
           .select()
           .single();
+
+        if (error && (error.message?.includes('cost') || error.code === 'PGRST204')) {
+          const retry = await supabase
+            .from('inventory')
+            .insert({
+              sku: cleanedSku,
+              name: p.name,
+              category: category,
+              price: priceVal
+            })
+            .select()
+            .single();
+          data = retry.data;
+          error = retry.error;
+        }
 
         if (error) throw error;
 
@@ -804,14 +820,26 @@ export default function PurchasesTab({
             cost: p.cost
           });
         } else {
-          const { error: insErr } = await supabase
+          let { error: insErr } = await supabase
             .from('inventory')
             .insert({
               sku: cleanedSku,
               name: p.name,
               category: category,
+              cost: Number(p.cost || 0),
               price: priceVal
             });
+          if (insErr && (insErr.message?.includes('cost') || insErr.code === 'PGRST204')) {
+            const retry = await supabase
+              .from('inventory')
+              .insert({
+                sku: cleanedSku,
+                name: p.name,
+                category: category,
+                price: priceVal
+              });
+            insErr = retry.error;
+          }
           if (insErr) throw insErr;
 
           if (p.originalProviderCode) {
@@ -1389,6 +1417,73 @@ export default function PurchasesTab({
           .upsert(stockUpserts, { onConflict: 'sku,warehouse_id' });
 
         if (stockErr) throw stockErr;
+
+        // 3.1 Actualizar costo de compra en public.inventory + espejo product_costs_registry (para Precios y BMS)
+        try {
+          const { data: costCfg } = await supabase
+            .from('system_config')
+            .select('value')
+            .eq('key', 'product_costs_registry')
+            .maybeSingle();
+          const costsRegistry: Record<string, { cost: number; updated_at: string; doc?: string; supplier?: string }> =
+            costCfg?.value && typeof costCfg.value === 'object' ? { ...(costCfg.value as any) } : {};
+
+          const selectedSupObj = selectedSup || null;
+          const nowIso = new Date().toISOString();
+
+          for (const item of purchaseItems) {
+            const unitCost = Number(item.cost || 0);
+            if (unitCost <= 0) continue;
+            const normSku = String(item.sku || '').trim();
+            if (!normSku) continue;
+
+            costsRegistry[normSku.toUpperCase()] = {
+              cost: unitCost,
+              updated_at: nowIso,
+              doc: docNumber.trim() || undefined,
+              supplier: selectedSupObj?.name || undefined,
+            };
+
+            const invUpdatePayload: Record<string, any> = { cost: unitCost };
+            if (selectedSupObj) {
+              invUpdatePayload.default_supplier_id = selectedSupObj.id;
+              invUpdatePayload.default_supplier_name = selectedSupObj.name;
+            }
+            const { error: costUpdErr } = await supabase
+              .from('inventory')
+              .update(invUpdatePayload)
+              .eq('sku', normSku);
+
+            if (costUpdErr && (costUpdErr.message?.includes('default_supplier') || costUpdErr.code === 'PGRST204')) {
+              await supabase.from('inventory').update({ cost: unitCost }).eq('sku', normSku);
+            }
+          }
+
+          await supabase
+            .from('system_config')
+            .upsert({ key: 'product_costs_registry', value: costsRegistry }, { onConflict: 'key' });
+        } catch (costSyncErr) {
+          console.warn('No se pudo sincronizar costos en inventory/BMS:', costSyncErr);
+        }
+
+        // 3.2 Registrar entrada en tabla kardex (para trazabilidad y Kardex Valorizado FIFO)
+        try {
+          const kardexRows = purchaseItems.map(item => ({
+            sku: item.sku,
+            movement_type: 'COMPRA',
+            location: selectedWh.name,
+            document_ref: docNumber.trim() || `COMPRA-${String(purchaseIdToUse).slice(0, 8).toUpperCase()}`,
+            qty_in: Number(item.quantity || 0),
+            qty_out: 0,
+            balance: (stockBySkuMap.get(item.sku) || 0) + Number(item.quantity || 0),
+            unit_cost: Number(item.cost || 0),
+          }));
+          if (kardexRows.length > 0) {
+            await supabase.from('kardex').insert(kardexRows);
+          }
+        } catch (kardexErr) {
+          console.warn('No se pudo registrar entrada de compra en kardex:', kardexErr);
+        }
 
         // Marcar cualquier DTE pendiente coincidente (por ID, N° Control o UUID) como PROCESADO y quitarlo de la bandeja activa
         try {
