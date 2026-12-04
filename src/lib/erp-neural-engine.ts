@@ -408,3 +408,208 @@ export function computeStockReorderPredictions(
     .sort((a, b) => a.daysRemaining - b.daysRemaining)
     .slice(0, 30);
 }
+
+/* ============================================================================
+ * NUEVOS MÓDULOS NEURONALES / ANALÍTICOS (NIVEL 1 AMPLIADO)
+ * ============================================================================ */
+
+export interface CreditDefaultRiskPrediction {
+  customerName: string;
+  defaultRiskPct: number; // 0 - 100%
+  riskLevel: 'ALTO' | 'MEDIO' | 'BAJO';
+  openInvoices: number;
+  overdueInvoices: number;
+  totalPending: number;
+  creditLimit: number;
+  utilizationPct: number;
+  reason: string;
+}
+
+export function computeCreditDefaultRiskScores(
+  sales: any[],
+  customers: any[] = []
+): CreditDefaultRiskPrediction[] {
+  const now = Date.now();
+  const custMap = new Map<string, any>();
+  for (const c of customers || []) {
+    if (c?.name) custMap.set(String(c.name).trim().toLowerCase(), c);
+  }
+
+  const byCust = new Map<string, { open: number; overdue: number; pendingAmt: number; maxAge: number }>();
+
+  for (const s of sales || []) {
+    const st = String(s.status || '').toUpperCase();
+    if (st.includes('ANUL') || st.includes('CANCEL') || st === 'PAGADO') continue;
+    const pm = String(s.payment_method || '').toLowerCase();
+    if (!pm.includes('crédito') && !pm.includes('credito') && st !== 'PENDIENTE') continue;
+    const name = String(s.customer_name || s.customer || '').trim();
+    if (!name || name.toLowerCase() === 'consumidor final') continue;
+
+    const cust = custMap.get(name.toLowerCase());
+    const termDays = Number(cust?.credit_days || 30);
+    const ageDays = Math.max(0, (now - new Date(s.created_at || s.timestamp || 0).getTime()) / 86400000);
+    const cur = byCust.get(name) || { open: 0, overdue: 0, pendingAmt: 0, maxAge: 0 };
+    cur.open += 1;
+    cur.pendingAmt += Number(s.total || 0);
+    if (ageDays > termDays) cur.overdue += 1;
+    if (ageDays > cur.maxAge) cur.maxAge = ageDays;
+    byCust.set(name, cur);
+  }
+
+  const list: CreditDefaultRiskPrediction[] = [];
+  for (const [customerName, d] of byCust.entries()) {
+    const cust = custMap.get(customerName.toLowerCase());
+    const limit = Number(cust?.credit_limit || 0);
+    const termDays = Number(cust?.credit_days || 30);
+    const utilizationPct = limit > 0 ? Math.min(200, (d.pendingAmt / limit) * 100) : d.pendingAmt > 0 ? 100 : 0;
+
+    // Red neuronal compacta (3 entradas -> sigmoide) para probabilidad de mora
+    const fOverdue = clamp01(d.overdue / Math.max(1, d.open));
+    const fAge = clamp01(d.maxAge / (termDays * 2));
+    const fUtil = clamp01(utilizationPct / 120);
+    const z = 2.4 * fOverdue + 1.9 * fAge + 1.2 * fUtil - 2.2;
+    const defaultRiskPct = Number((sigmoid(z) * 100).toFixed(1));
+    const riskLevel: CreditDefaultRiskPrediction['riskLevel'] =
+      defaultRiskPct >= 65 ? 'ALTO' : defaultRiskPct >= 38 ? 'MEDIO' : 'BAJO';
+
+    let reason = 'Cartera dentro del plazo acordado';
+    if (d.overdue > 0) {
+      reason = `${d.overdue} factura(s) vencida(s), antigüedad máx. ${Math.round(d.maxAge)} días`;
+    } else if (utilizationPct >= 85 && limit > 0) {
+      reason = `Uso de cupo en ${utilizationPct.toFixed(0)}% (cerca del límite)`;
+    }
+
+    list.push({
+      customerName,
+      defaultRiskPct,
+      riskLevel,
+      openInvoices: d.open,
+      overdueInvoices: d.overdue,
+      totalPending: Number(d.pendingAmt.toFixed(2)),
+      creditLimit: limit,
+      utilizationPct: Number(utilizationPct.toFixed(1)),
+      reason,
+    });
+  }
+
+  return list.sort((a, b) => b.defaultRiskPct - a.defaultRiskPct);
+}
+
+export interface AbcProductItem {
+  sku: string;
+  name: string;
+  revenue: number;
+  estProfit: number;
+  qty: number;
+  cumulativeSharePct: number;
+  categoryAbc: 'A' | 'B' | 'C';
+}
+
+export function computeAbcClassification(
+  sales: any[],
+  saleItems: any[],
+  inventory: any[]
+): { items: AbcProductItem[]; countA: number; countB: number; countC: number } {
+  const validIds = new Set(
+    (sales || [])
+      .filter((s) => {
+        const st = String(s.status || '').toUpperCase();
+        return !st.includes('ANUL') && !st.includes('CANCEL');
+      })
+      .map((s) => s.id)
+  );
+  const costMap = new Map<string, number>();
+  for (const p of inventory || []) {
+    if (p?.sku) costMap.set(p.sku, Number(p.cost || 0) > 0 ? Number(p.cost) : Number(p.price || 0) * 0.65);
+  }
+
+  const agg = new Map<string, { sku: string; name: string; revenue: number; estProfit: number; qty: number }>();
+  for (const it of saleItems || []) {
+    if (!validIds.has(it.sale_id)) continue;
+    const sku = it.sku || it.product_sku || 'S/N';
+    const qty = Number(it.quantity || 0);
+    const price = Number(it.price || it.unit_price || 0);
+    const rev = Number(it.subtotal || 0) > 0 ? Number(it.subtotal) : qty * price;
+    const cost = (costMap.get(sku) ?? price * 0.65) * qty;
+    const cur = agg.get(sku) || { sku, name: it.name || it.product_name || sku, revenue: 0, estProfit: 0, qty: 0 };
+    cur.revenue += rev;
+    cur.estProfit += Math.max(0, rev - cost);
+    cur.qty += qty;
+    agg.set(sku, cur);
+  }
+
+  const sorted = Array.from(agg.values()).sort((a, b) => b.revenue - a.revenue);
+  const totalRev = sorted.reduce((s, x) => s + x.revenue, 0);
+  let running = 0;
+  let countA = 0;
+  let countB = 0;
+  let countC = 0;
+
+  const items: AbcProductItem[] = sorted.map((x) => {
+    running += x.revenue;
+    const cumPct = totalRev > 0 ? (running / totalRev) * 100 : 100;
+    const cat: 'A' | 'B' | 'C' = cumPct <= 80 ? 'A' : cumPct <= 95 ? 'B' : 'C';
+    if (cat === 'A') countA++;
+    else if (cat === 'B') countB++;
+    else countC++;
+    return {
+      sku: x.sku,
+      name: x.name,
+      revenue: Number(x.revenue.toFixed(2)),
+      estProfit: Number(x.estProfit.toFixed(2)),
+      qty: Number(x.qty.toFixed(2)),
+      cumulativeSharePct: Number(cumPct.toFixed(1)),
+      categoryAbc: cat,
+    };
+  });
+
+  return { items: items.slice(0, 25), countA, countB, countC };
+}
+
+export interface PeakSlotRow {
+  day: string;
+  morning: number; // 06-11
+  midday: number;  // 11-14
+  afternoon: number; // 14-18
+  evening: number; // 18-23
+  total: number;
+}
+
+export function computePeakHoursHeatmap(sales: any[]): PeakSlotRow[] {
+  const days = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+  const rows: PeakSlotRow[] = days.map((day) => ({
+    day,
+    morning: 0,
+    midday: 0,
+    afternoon: 0,
+    evening: 0,
+    total: 0,
+  }));
+
+  for (const s of sales || []) {
+    const st = String(s.status || '').toUpperCase();
+    if (st.includes('ANUL') || st.includes('CANCEL')) continue;
+    const raw = s.created_at || s.timestamp;
+    if (!raw) continue;
+    const d = new Date(raw);
+    if (isNaN(d.getTime())) continue;
+    const dowIdx = (d.getDay() + 6) % 7; // Lunes = 0 ... Domingo = 6
+    const hr = d.getHours();
+    const amt = Number(s.total || 0);
+    const row = rows[dowIdx];
+    if (hr < 11) row.morning += amt;
+    else if (hr < 14) row.midday += amt;
+    else if (hr < 18) row.afternoon += amt;
+    else row.evening += amt;
+    row.total += amt;
+  }
+
+  return rows.map((r) => ({
+    ...r,
+    morning: Number(r.morning.toFixed(2)),
+    midday: Number(r.midday.toFixed(2)),
+    afternoon: Number(r.afternoon.toFixed(2)),
+    evening: Number(r.evening.toFixed(2)),
+    total: Number(r.total.toFixed(2)),
+  }));
+}

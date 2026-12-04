@@ -219,26 +219,52 @@ export default function VisualProductionMixer({
     [ingredients, activeIngredientId]
   );
 
+  const batchTargetNum = Math.max(0.0001, parseFloat(targetBatchSize) || 1);
+  const pkgUnitsNum = Math.max(1, parseInt(packagingUnits) || 1);
+
+  const insufficientIngredients = useMemo(
+    () =>
+      ingredients.filter((ing) => {
+        const liveStock = Number(stockMap[ing.sku] ?? ing.availableStock ?? 0);
+        return liveStock <= 0 || Number(ing.quantity || 0) > liveStock + 0.0001;
+      }),
+    [ingredients, stockMap]
+  );
+
   const handleAddIngredient = (prod: any) => {
+    const liveStock = Number(stockMap[prod.sku] || 0);
+    if (liveStock <= 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Producto sin existencias',
+        description: `"${prod.name}" tiene 0.00 uds en esta bodega y no se puede usar en producción.`,
+      });
+      return;
+    }
     const existing = ingredients.find((i) => i.sku === prod.sku);
     if (existing) {
       setActiveIngredientId(existing.id);
       return;
     }
     const nextColor = LAYER_COLORS[ingredients.length % LAYER_COLORS.length].hex;
-    const defaultQty = ingredients.length === 0 ? 0.5 : 0.25;
-    const defaultLabel = ingredients.length === 0 ? '1/2' : '1/4';
+    const defaultQty = Number(
+      Math.min(liveStock, ingredients.length === 0 ? batchTargetNum : batchTargetNum / 2).toFixed(5)
+    );
+    const matchedMeasure = mergedTargetMeasures.find(
+      (m) => Math.abs(Number(m.value) - defaultQty) < 0.00005
+    );
+    const defaultLabel = matchedMeasure ? matchedMeasure.label : `${defaultQty}`;
     const unitCost = Number(prod.cost) > 0 ? Number(prod.cost) : Number(((Number(prod.price) || 10) * 0.65).toFixed(2));
     const item: BatchIngredient = {
       id: `ing-${prod.sku}-${Date.now()}`,
       sku: prod.sku,
       name: prod.name || prod.sku,
       unitCost,
-      availableStock: Number(stockMap[prod.sku] || 0),
+      availableStock: liveStock,
       mode: 'FRACTION',
       fractionLabel: defaultLabel,
       quantity: defaultQty,
-      percentValue: defaultQty * 100,
+      percentValue: Number(((defaultQty / batchTargetNum) * 100).toFixed(2)),
       color: nextColor,
     };
     setIngredients((prev) => [...prev, item]);
@@ -278,9 +304,6 @@ export default function VisualProductionMixer({
     }
   };
 
-  const batchTargetNum = Math.max(0.0001, parseFloat(targetBatchSize) || 1);
-  const pkgUnitsNum = Math.max(1, parseInt(packagingUnits) || 1);
-
   const totalVolume = useMemo(
     () => ingredients.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0),
     [ingredients]
@@ -312,6 +335,15 @@ export default function VisualProductionMixer({
     }
     if (ingredients.length === 0) {
       toast({ variant: 'destructive', title: 'Sin ingredientes', description: 'Agrega al menos 1 insumo en el Paso 1.' });
+      return;
+    }
+    if (insufficientIngredients.length > 0) {
+      const names = insufficientIngredients.map((i) => i.name).join(', ');
+      toast({
+        variant: 'destructive',
+        title: 'Stock insuficiente en bodega',
+        description: `No hay suficiente existencia para: ${names}. Ajusta la cantidad o cambia de bodega.`,
+      });
       return;
     }
     if (outputAction === 'NEW_SKU' && (!newSkuCode.trim() || !newSkuName.trim())) {
@@ -589,28 +621,38 @@ export default function VisualProductionMixer({
                 {filteredInventory.map((prod) => {
                   const st = Number(stockMap[prod.sku] || 0);
                   const added = ingredients.find((i) => i.sku === prod.sku);
+                  const isOutOfStock = st <= 0;
                   return (
                     <button
                       key={prod.sku}
                       type="button"
                       onClick={() => handleAddIngredient(prod)}
                       className={`w-full text-left p-2.5 rounded-xl border transition-all flex items-center gap-2.5 ${
-                        added
+                        isOutOfStock
+                          ? 'border-rose-500/30 bg-rose-500/5 opacity-65 cursor-not-allowed'
+                          : added
                           ? 'border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/30'
                           : 'border-border/60 bg-background/60 hover:border-indigo-500/40 hover:bg-muted/40'
                       }`}
                     >
                       <div
                         className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border border-white/15"
-                        style={{ backgroundColor: added ? added.color : '#334155' }}
+                        style={{ backgroundColor: isOutOfStock ? '#991b1b' : added ? added.color : '#334155' }}
                       >
                         <Droplets size={13} className="text-white drop-shadow" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold text-foreground truncate">{prod.name}</div>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-bold text-foreground truncate">{prod.name}</span>
+                          {isOutOfStock && (
+                            <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-rose-600 text-white shrink-0">
+                              Sin Stock
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[10px] text-muted-foreground font-mono flex items-center justify-between">
                           <span>{prod.sku}</span>
-                          <span className={st <= 0 ? 'text-rose-500 font-bold' : 'text-emerald-600 dark:text-emerald-400 font-bold'}>
+                          <span className={isOutOfStock ? 'text-rose-500 font-bold' : 'text-emerald-600 dark:text-emerald-400 font-bold'}>
                             {st.toFixed(2)} uds
                           </span>
                         </div>
@@ -678,21 +720,43 @@ export default function VisualProductionMixer({
                       </div>
                     </div>
 
-                    {/* Menú visual de fracciones */}
+                    {activeIngredient.quantity > Number(stockMap[activeIngredient.sku] ?? activeIngredient.availableStock ?? 0) + 0.0001 && (
+                      <div className="p-2 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-600 dark:text-rose-300 text-[10.5px] font-bold">
+                        ⚠️ La cantidad ({activeIngredient.quantity}) supera el stock disponible ({Number(stockMap[activeIngredient.sku] ?? activeIngredient.availableStock ?? 0).toFixed(2)} uds).
+                      </div>
+                    )}
+
+                    {/* Menú visual de fracciones (medida directa del insumo) */}
                     <div className="space-y-1.5">
-                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Fracción Rápida</Label>
+                      <div className="flex items-center justify-between">
+                        <Label className="text-[10px] font-bold uppercase text-muted-foreground">Fracción Rápida (Medida Directa)</Label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateActiveIngredient({
+                              mode: 'PERCENT',
+                              fractionLabel: '100% Lote',
+                              quantity: Number(batchTargetNum.toFixed(5)),
+                              percentValue: 100,
+                            })
+                          }
+                          className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 hover:underline"
+                        >
+                          ⚡ 100% del Lote ({batchTargetNum})
+                        </button>
+                      </div>
                       <div className="grid grid-cols-3 gap-1.5">
                         {mergedFractionOptions.map((opt) => (
                           <button
                             key={opt.label}
                             type="button"
-                            title={opt.desc}
+                            title={`${opt.label} = ${opt.value} ud/gal (${Number(((opt.value / batchTargetNum) * 100).toFixed(1))}% del lote)`}
                             onClick={() =>
                               updateActiveIngredient({
                                 mode: 'FRACTION',
                                 fractionLabel: opt.label,
-                                quantity: Number((opt.value * batchTargetNum).toFixed(5)),
-                                percentValue: Number((opt.value * 100).toFixed(2)),
+                                quantity: Number(opt.value.toFixed(5)),
+                                percentValue: Number(((opt.value / batchTargetNum) * 100).toFixed(2)),
                               })
                             }
                             className={`py-2 px-2 rounded-xl border text-xs font-black transition-all ${
@@ -1071,10 +1135,16 @@ export default function VisualProductionMixer({
               />
             </div>
 
+            {insufficientIngredients.length > 0 && (
+              <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-600 dark:text-rose-300 text-[10.5px] font-bold">
+                ⚠️ Stock insuficiente en: {insufficientIngredients.map((i) => i.name).join(', ')}. Corrige en Paso 2 para continuar.
+              </div>
+            )}
+
             <Button
               type="button"
               onClick={handleProcessBatch}
-              disabled={processing || ingredients.length === 0}
+              disabled={processing || ingredients.length === 0 || insufficientIngredients.length > 0}
               className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs gap-1.5 shadow-md shadow-emerald-600/20"
             >
               {processing ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}

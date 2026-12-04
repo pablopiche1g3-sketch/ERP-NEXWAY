@@ -75,6 +75,7 @@ import { useRouter } from 'next/navigation';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { supabase } from '@/supabase/client';
+import PricingWizard4Steps from './PricingWizard4Steps';
 
 interface SupplierItem {
   code: string;
@@ -139,6 +140,7 @@ export default function InventoryTab() {
   }, [config, activeTab, tabsList]);
 
   // Pricing edit states
+  const [pricingUiMode, setPricingUiMode] = useState<'wizard' | 'classic'>('wizard');
   const [selectedPriceProduct, setSelectedPriceProduct] = useState<any | null>(null);
   const [productNameValue, setProductNameValue] = useState<string>('');
   const [priceValue, setPriceValue] = useState<string>('');
@@ -2027,6 +2029,48 @@ export default function InventoryTab() {
             )}
           </TabsContent>
               <TabsContent value="precios" className="space-y-4 outline-none">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-card border border-border rounded-2xl p-3 px-4 shadow-sm">
+                  <div>
+                    <h3 className="text-sm font-black tracking-tight text-foreground flex items-center gap-2">
+                      <Zap size={16} className="text-emerald-500" />
+                      Gestión de Precios al Público (PVP)
+                    </h3>
+                    <p className="text-[11px] text-muted-foreground">
+                      Usa el asistente guiado de 4 pasos para fijar precios masivos en segundos o cambia al editor completo para fichas técnicas avanzadas.
+                    </p>
+                  </div>
+                  <div className="inline-flex items-center p-1 rounded-full bg-muted border border-border self-start sm:self-auto shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPricingUiMode('wizard')}
+                      className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold transition-all ${
+                        pricingUiMode === 'wizard'
+                          ? 'bg-emerald-600 text-white shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      ⚡ Asistente 4 Pasos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPricingUiMode('classic')}
+                      className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold transition-all ${
+                        pricingUiMode === 'classic'
+                          ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      📋 Editor Completo
+                    </button>
+                  </div>
+                </div>
+
+                {pricingUiMode === 'wizard' ? (
+                  <PricingWizard4Steps
+                    products={inventory}
+                    onPricesUpdated={loadSupabaseData}
+                  />
+                ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               
               {/* Formulario Izquierdo: Editor de Producto */}
@@ -2275,6 +2319,7 @@ export default function InventoryTab() {
               </div>
 
             </div>
+                )}
           </TabsContent>
               <TabsContent value="carga-masiva" className="space-y-6 outline-none animate-in fade-in duration-300">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

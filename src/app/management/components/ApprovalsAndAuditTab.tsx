@@ -91,7 +91,7 @@ export default function ApprovalsAndAuditTab() {
           .limit(50),
         supabase
           .from('purchases')
-          .select('id, supplier_name, invoice_number, total, status, created_at')
+          .select('*')
           .order('created_at', { ascending: false })
           .limit(120),
         supabase
@@ -100,12 +100,12 @@ export default function ApprovalsAndAuditTab() {
           .in('key', ['cxp_payment_authorizations', CREDIT_OVERRIDE_AUDIT_KEY]),
         supabase
           .from('daily_closings')
-          .select('id, date, closed_by, cash_float, physical_cash_found, difference, created_at')
+          .select('*')
           .order('created_at', { ascending: false })
           .limit(40),
         supabase
           .from('sales')
-          .select('id, correlative, customer_name, total, status, created_at, user_email')
+          .select('*')
           .ilike('status', '%ANUL%')
           .order('created_at', { ascending: false })
           .limit(40),

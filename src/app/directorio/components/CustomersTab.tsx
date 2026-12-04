@@ -715,10 +715,10 @@ export default function CustomersTab() {
 
         {/* TAB 1: CARTERA DE CLIENTES */}
         <TabsContent value="cartera" className="outline-none">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
             
             {/* Formulario Lateral: Alta de Cliente */}
-            <div className="lg:col-span-4 space-y-4">
+            <div className="xl:col-span-4 space-y-4">
               <Card className="border-border/60 shadow-sm rounded-2xl overflow-hidden">
                 <CardHeader className="border-b border-border/50 p-4 bg-muted/20">
                   <CardTitle className="text-sm font-bold flex items-center gap-2 text-foreground">
@@ -985,7 +985,7 @@ export default function CustomersTab() {
             </div>
 
             {/* Panel Central/Derecho: Tabla Densa y Filtros */}
-            <div className="lg:col-span-8 space-y-4">
+            <div className="xl:col-span-8 space-y-4">
               
               {/* Barra de Filtros */}
               <div className="bg-card p-3 rounded-2xl border border-border/60 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shadow-sm">
@@ -1027,17 +1027,17 @@ export default function CustomersTab() {
                 </div>
               </div>
 
-              {/* Tabla de Clientes de Alta Densidad */}
+              {/* Tabla de Clientes de Alta Densidad (optimizada para scroll táctil en iPad) */}
               <Card className="border-border/60 shadow-sm rounded-2xl overflow-hidden">
-                <ScrollArea className="h-[600px]">
-                  <Table>
+                <div className="max-h-[620px] overflow-x-auto overflow-y-auto touch-pan-x touch-pan-y" style={{ WebkitOverflowScrolling: 'touch' }}>
+                  <Table className="min-w-[760px]">
                     <TableHeader className="bg-muted/40 sticky top-0 z-10 border-b border-border/50 text-[11px]">
                       <TableRow>
                         <TableHead className="px-4">Cliente & Categoría</TableHead>
                         <TableHead>Datos Fiscales DTE</TableHead>
                         <TableHead>Contacto Rápido</TableHead>
                         <TableHead>Condiciones / Crédito</TableHead>
-                        <TableHead className="text-right px-4">Acciones</TableHead>
+                        <TableHead className="text-right px-4 sticky right-0 bg-muted/95 backdrop-blur-sm border-l border-border/50 z-20">Acciones</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -1205,8 +1205,8 @@ export default function CustomersTab() {
                               </div>
                             </TableCell>
 
-                            {/* 5. Acciones */}
-                            <TableCell className="px-4 py-3 text-right">
+                            {/* 5. Acciones (siempre visible en iPad/tablet) */}
+                            <TableCell className="px-3 py-3 text-right sticky right-0 bg-card/95 backdrop-blur-sm border-l border-border/40 z-10">
                               <div className="flex items-center justify-end gap-1">
                                 <Button 
                                   variant="ghost" 
@@ -1274,7 +1274,7 @@ export default function CustomersTab() {
                       })}
                     </TableBody>
                   </Table>
-                </ScrollArea>
+                </div>
               </Card>
             </div>
           </div>

@@ -68,6 +68,7 @@ interface PurchaseItem {
   name: string;
   quantity: number;
   cost: number;
+  salePrice?: number;
 }
 
 type PaymentMethod = 'Efectivo' | 'Transferencia' | 'Credito';
@@ -1445,6 +1446,10 @@ export default function PurchasesTab({
             };
 
             const invUpdatePayload: Record<string, any> = { cost: unitCost };
+            const newPvp = Number(item.salePrice || 0);
+            if (newPvp > 0) {
+              invUpdatePayload.price = Number(newPvp.toFixed(2));
+            }
             if (selectedSupObj) {
               invUpdatePayload.default_supplier_id = selectedSupObj.id;
               invUpdatePayload.default_supplier_name = selectedSupObj.name;
@@ -1455,7 +1460,9 @@ export default function PurchasesTab({
               .eq('sku', normSku);
 
             if (costUpdErr && (costUpdErr.message?.includes('default_supplier') || costUpdErr.code === 'PGRST204')) {
-              await supabase.from('inventory').update({ cost: unitCost }).eq('sku', normSku);
+              const fallbackUpd: Record<string, any> = { cost: unitCost };
+              if (newPvp > 0) fallbackUpd.price = Number(newPvp.toFixed(2));
+              await supabase.from('inventory').update(fallbackUpd).eq('sku', normSku);
             }
           }
 
@@ -2520,23 +2527,55 @@ export default function PurchasesTab({
                   )}
                 </div>
 
+                {purchaseItems.length > 0 && (
+                  <div className="px-4 py-2 bg-emerald-500/5 border-b border-emerald-500/20 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                      ⚡ Fijar PVP al Público en 1 clic (sobre Costo + IVA):
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {[25, 30, 35, 40, 50].map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => {
+                            setPurchaseItems((prev) =>
+                              prev.map((it) => ({
+                                ...it,
+                                salePrice: Number((Number(it.cost || 0) * 1.13 * (1 + pct / 100)).toFixed(2)),
+                              }))
+                            );
+                            toast({
+                              title: `PVP calculado (+${pct}%)`,
+                              description: 'Al guardar la compra se actualizará el Precio al Público en POS automáticamente.',
+                            });
+                          }}
+                          className="px-2 py-0.5 rounded-full bg-background border border-emerald-500/35 hover:bg-emerald-600 hover:text-white text-[10.5px] font-bold transition-colors"
+                        >
+                          +{pct}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="overflow-auto min-h-[280px] max-h-[calc(100vh-340px)]">
                   <Table>
                     <TableHeader className="sticky top-0 bg-muted/95 dark:bg-[#161430] z-10">
                       <TableRow className="border-b border-border dark:border-white/10 hover:bg-transparent">
-                        <TableHead className="text-[10px] font-bold uppercase h-9 px-4 w-[130px]">SKU</TableHead>
+                        <TableHead className="text-[10px] font-bold uppercase h-9 px-4 w-[120px]">SKU</TableHead>
                         <TableHead className="text-[10px] font-bold uppercase h-9">Producto</TableHead>
-                        <TableHead className="text-[10px] font-bold uppercase h-9 text-center w-[95px]">Cant.</TableHead>
-                        <TableHead className="text-[10px] font-bold uppercase h-9 text-right w-[125px]">Costo s/IVA</TableHead>
-                        <TableHead className="text-[10px] font-bold uppercase h-9 text-right w-[110px]">c/IVA (13%)</TableHead>
-                        <TableHead className="text-[10px] font-bold uppercase h-9 text-right w-[130px]">Subtotal</TableHead>
+                        <TableHead className="text-[10px] font-bold uppercase h-9 text-center w-[85px]">Cant.</TableHead>
+                        <TableHead className="text-[10px] font-bold uppercase h-9 text-right w-[115px]">Costo s/IVA</TableHead>
+                        <TableHead className="text-[10px] font-bold uppercase h-9 text-right w-[100px]">c/IVA (13%)</TableHead>
+                        <TableHead className="text-[10px] font-bold uppercase h-9 text-right w-[125px] text-emerald-600 dark:text-emerald-400">PVP Público</TableHead>
+                        <TableHead className="text-[10px] font-bold uppercase h-9 text-right w-[115px]">Subtotal</TableHead>
                         <TableHead className="w-[44px] h-9"></TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {purchaseItems.length === 0 ? (
                         <TableRow className="hover:bg-transparent">
-                          <TableCell colSpan={7} className="text-center py-20 text-muted-foreground text-xs">
+                          <TableCell colSpan={8} className="text-center py-20 text-muted-foreground text-xs">
                             Importa un archivo <strong>DTE JSON</strong> arriba a la izquierda o busca un producto para comenzar.
                           </TableCell>
                         </TableRow>
@@ -2556,7 +2595,7 @@ export default function PurchasesTab({
                                   prev.map(it => it.sku === item.sku ? { ...it, quantity: val } : it)
                                 );
                               }}
-                              className="h-7 w-20 mx-auto text-center text-xs font-bold bg-background dark:bg-black/30"
+                              className="h-7 w-18 mx-auto text-center text-xs font-bold bg-background dark:bg-black/30"
                             />
                           </TableCell>
                           <TableCell className="text-right">
@@ -2577,6 +2616,25 @@ export default function PurchasesTab({
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs text-muted-foreground">
                             ${(item.cost * 1.13).toFixed(2)}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Input
+                              type="number"
+                              step="0.01"
+                              min={0}
+                              placeholder="Opcional"
+                              value={item.salePrice ?? ''}
+                              onFocus={e => e.target.select()}
+                              onChange={e => {
+                                const raw = e.target.value;
+                                const val = raw === '' ? undefined : Math.max(0, parseFloat(raw) || 0);
+                                setPurchaseItems(prev =>
+                                  prev.map(it => it.sku === item.sku ? { ...it, salePrice: val } : it)
+                                );
+                              }}
+                              className="h-7 w-24 ml-auto text-right font-mono text-xs font-black text-emerald-600 dark:text-emerald-400 border-emerald-500/35 bg-emerald-500/5"
+                              title="Si defines un PVP aquí, se actualizará automáticamente en Inventario/POS al guardar la compra"
+                            />
                           </TableCell>
                           <TableCell className="text-right font-mono font-black text-xs text-foreground">
                             ${(item.cost * item.quantity).toFixed(2)}

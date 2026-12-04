@@ -52,7 +52,10 @@ import { FocoVentaKPI } from '@/components/FocoVentaKPI';
 import { loadPendingCreditNoteAlerts, type PendingCreditNoteAlert } from '@/lib/credit-note-alerts';
 import { loadPrintBranding, printHtmlDocument } from '@/lib/print-engine';
 import {
+  computeAbcClassification,
+  computeCreditDefaultRiskScores,
   computeCustomerChurnScores,
+  computePeakHoursHeatmap,
   computeSalesForecast,
   computeStockReorderPredictions,
 } from '@/lib/erp-neural-engine';
@@ -86,6 +89,7 @@ export default function DeepAnalyticsCrmBmsTab() {
   const [sales, setSales] = useState<any[]>([]);
   const [saleItems, setSaleItems] = useState<any[]>([]);
   const [inventory, setInventory] = useState<any[]>([]);
+  const [customers, setCustomers] = useState<any[]>([]);
   const [stockMap, setStockMap] = useState<Record<string, number>>({});
   const [crmOpportunities, setCrmOpportunities] = useState<any[]>([]);
   const [purchases, setPurchases] = useState<any[]>([]);
@@ -94,20 +98,24 @@ export default function DeepAnalyticsCrmBmsTab() {
   const loadAllData = async () => {
     setLoading(true);
     try {
-      const [salesRes, itemsRes, invRes, stockRes, crmRes, purchRes, alerts] = await Promise.all([
+      const [salesRes, itemsRes, invRes, custRes, stockRes, crmRes, purchRes, alerts] = await Promise.all([
         supabase
           .from('sales')
-          .select('id, correlative, created_at, total, customer_name, payment_method, status, seller_email, user_email')
+          .select('*')
           .order('created_at', { ascending: false })
           .limit(800),
         supabase
           .from('sale_items')
-          .select('sale_id, sku, name, quantity, price, subtotal')
+          .select('*')
           .limit(2500),
         supabase
           .from('inventory')
-          .select('sku, name, price, cost, stock, is_service')
+          .select('*')
           .limit(1000),
+        supabase
+          .from('customers')
+          .select('*')
+          .limit(500),
         supabase.from('inventory_stock').select('sku, quantity'),
         supabase
           .from('crm_opportunities')
@@ -116,7 +124,7 @@ export default function DeepAnalyticsCrmBmsTab() {
           .limit(300),
         supabase
           .from('purchases')
-          .select('id, supplier_name, total, status, created_at')
+          .select('*')
           .order('created_at', { ascending: false })
           .limit(200),
         loadPendingCreditNoteAlerts().catch(() => [] as PendingCreditNoteAlert[]),
@@ -125,6 +133,7 @@ export default function DeepAnalyticsCrmBmsTab() {
       setSales(salesRes.data || []);
       setSaleItems(itemsRes.data || []);
       setInventory(invRes.data || []);
+      setCustomers(custRes.data || []);
       setCrmOpportunities(crmRes.data || []);
       setPurchases(purchRes.data || []);
       setNcAlerts(alerts || []);
@@ -342,6 +351,84 @@ export default function DeepAnalyticsCrmBmsTab() {
     () => computeStockReorderPredictions(inventory, stockMap, validSales, saleItems),
     [inventory, stockMap, validSales, saleItems]
   );
+  const creditRiskScores = useMemo(
+    () => computeCreditDefaultRiskScores(validSales, customers),
+    [validSales, customers]
+  );
+  const abcStats = useMemo(
+    () => computeAbcClassification(validSales, saleItems, inventory),
+    [validSales, saleItems, inventory]
+  );
+  const peakHeatmap = useMemo(() => computePeakHoursHeatmap(validSales), [validSales]);
+
+  // Feed unificado de Actividades Recientes en Vivo
+  const recentActivitiesFeed = useMemo(() => {
+    const events: Array<{
+      id: string;
+      time: string;
+      ts: number;
+      badge: string;
+      badgeCls: string;
+      title: string;
+      subtitle: string;
+      amount?: number;
+    }> = [];
+
+    for (const s of (sales || []).slice(0, 10)) {
+      const ts = new Date(s.created_at || 0).getTime();
+      events.push({
+        id: `sale-${s.id}`,
+        time: s.created_at ? new Date(s.created_at).toLocaleString('es-SV') : '',
+        ts,
+        badge: 'VENTA',
+        badgeCls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30',
+        title: `${s.customer_name || 'Consumidor Final'} · ${s.correlative || 'POS'}`,
+        subtitle: `${s.payment_method || 'Efectivo'} · Estado: ${s.status || 'COMPLETADA'}`,
+        amount: Number(s.total || 0),
+      });
+    }
+    for (const p of (purchases || []).slice(0, 6)) {
+      const ts = new Date(p.created_at || 0).getTime();
+      events.push({
+        id: `purch-${p.id}`,
+        time: p.created_at ? new Date(p.created_at).toLocaleString('es-SV') : '',
+        ts,
+        badge: 'COMPRA',
+        badgeCls: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/30',
+        title: `${p.supplier_name || p.supplier || 'Proveedor'} · ${p.invoice_number || 'Ingreso'}`,
+        subtitle: `Estado: ${p.status || 'REGISTRADA'}`,
+        amount: Number(p.total || 0),
+      });
+    }
+    for (const o of (crmOpportunities || []).slice(0, 6)) {
+      const ts = new Date(o.created_at || 0).getTime();
+      events.push({
+        id: `crm-${o.id}`,
+        time: o.created_at ? new Date(o.created_at).toLocaleString('es-SV') : '',
+        ts,
+        badge: 'CRM',
+        badgeCls: 'bg-violet-500/15 text-violet-600 dark:text-violet-300 border-violet-500/30',
+        title: o.title || 'Oportunidad CRM',
+        subtitle: `${o.contact_name || 'Lead'} · Etapa: ${o.stage || 'PROSPECTO'}`,
+        amount: Number(o.estimated_value || 0),
+      });
+    }
+    for (const a of (ncAlerts || []).slice(0, 4)) {
+      const ts = new Date(a.createdAt || 0).getTime();
+      events.push({
+        id: `bms-${a.id}`,
+        time: a.createdAt ? new Date(a.createdAt).toLocaleString('es-SV') : '',
+        ts,
+        badge: 'BMS',
+        badgeCls: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30',
+        title: `NC Pendiente · ${a.entityName}`,
+        subtitle: a.itemsSummary || a.invoiceRef || 'Aviso activo',
+        amount: Number(a.estimatedAmount || 0),
+      });
+    }
+
+    return events.sort((a, b) => b.ts - a.ts).slice(0, 14);
+  }, [sales, purchases, crmOpportunities, ncAlerts]);
 
   // Analítica CRM real
   const crmStats = useMemo(() => {
@@ -1056,6 +1143,46 @@ export default function DeepAnalyticsCrmBmsTab() {
                   )}
                 </CardContent>
               </Card>
+
+              {/* Feed de Actividades Recientes en Vivo */}
+              <Card className="lg:col-span-12 rounded-2xl border-border/70 shadow-sm">
+                <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between">
+                  <div>
+                    <CardTitle className="text-sm font-black flex items-center gap-2">
+                      <Activity size={15} className="text-indigo-500" /> Actividades Recientes en Vivo (Ventas, Compras, CRM y BMS)
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Últimos {recentActivitiesFeed.length} movimientos detectados en tiempo real en toda la operación.
+                    </CardDescription>
+                  </div>
+                </CardHeader>
+                <CardContent className="p-4 pt-2">
+                  {recentActivitiesFeed.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-muted-foreground">Aún no hay movimientos registrados.</p>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
+                      {recentActivitiesFeed.map((ev) => (
+                        <div key={ev.id} className="p-2.5 rounded-xl bg-muted/30 border border-border/60 flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex items-start gap-2">
+                            <Badge variant="outline" className={`text-[9px] font-black shrink-0 mt-0.5 ${ev.badgeCls}`}>
+                              {ev.badge}
+                            </Badge>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-foreground truncate">{ev.title}</p>
+                              <p className="text-[10px] text-muted-foreground truncate">{ev.subtitle} · {ev.time}</p>
+                            </div>
+                          </div>
+                          {ev.amount !== undefined && ev.amount > 0 && (
+                            <span className="font-mono text-xs font-black text-foreground shrink-0">
+                              ${ev.amount.toFixed(2)}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
             </div>
           )}
 
@@ -1464,6 +1591,140 @@ export default function DeepAnalyticsCrmBmsTab() {
                     </CardContent>
                   </Card>
                 </div>
+              </div>
+
+              {/* NUEVOS MÓDULOS NEURONALES: RIESGO DE MORA, MATRIZ ABC PARETO Y MAPA DE CALOR HORAS PICO */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                {/* 1. Red Neuronal de Riesgo de Mora Crediticia */}
+                <Card className="lg:col-span-4 rounded-2xl border-border/70">
+                  <CardHeader className="p-4 pb-2">
+                    <CardTitle className="text-sm font-black">Riesgo de Mora Crediticia (IA)</CardTitle>
+                    <CardDescription className="text-xs">Probabilidad de atraso por cliente con crédito abierto.</CardDescription>
+                  </CardHeader>
+                  <CardContent className="p-4 pt-1 space-y-2 max-h-64 overflow-y-auto">
+                    {creditRiskScores.length === 0 ? (
+                      <p className="py-8 text-center text-xs text-emerald-600 dark:text-emerald-400 font-bold">
+                        ✓ Sin créditos abiertos en riesgo.
+                      </p>
+                    ) : (
+                      creditRiskScores.slice(0, 8).map((cr) => (
+                        <div key={cr.customerName} className="p-2.5 rounded-xl bg-muted/30 border border-border/60 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold truncate">{cr.customerName}</span>
+                            <Badge
+                              className={`text-[9px] font-black ${
+                                cr.riskLevel === 'ALTO'
+                                  ? 'bg-rose-600 text-white'
+                                  : cr.riskLevel === 'MEDIO'
+                                  ? 'bg-amber-500 text-slate-950'
+                                  : 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+                              }`}
+                            >
+                              {cr.defaultRiskPct}% · {cr.riskLevel}
+                            </Badge>
+                          </div>
+                          <div className="flex justify-between text-[10px] text-muted-foreground">
+                            <span className="truncate">{cr.reason}</span>
+                            <span className="font-mono font-bold shrink-0 ml-2">${cr.totalPending.toFixed(2)}</span>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </CardContent>
+                </Card>
+
+                {/* 2. Clasificación Automática ABC Pareto */}
+                <Card className="lg:col-span-4 rounded-2xl border-border/70">
+                  <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between">
+                    <div>
+                      <CardTitle className="text-sm font-black">Matriz ABC Pareto (80/15/5)</CardTitle>
+                      <CardDescription className="text-xs">
+                        Clase A: {abcStats.countA} · B: {abcStats.countB} · C: {abcStats.countC}
+                      </CardDescription>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="p-4 pt-1 space-y-1.5 max-h-64 overflow-y-auto">
+                    {abcStats.items.length === 0 ? (
+                      <p className="py-8 text-center text-xs text-muted-foreground">Sin ventas de ítems registradas.</p>
+                    ) : (
+                      abcStats.items.slice(0, 10).map((it) => (
+                        <div key={it.sku} className="p-2 rounded-xl bg-muted/30 border border-border/60 flex items-center justify-between text-xs gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-black shrink-0 ${
+                                it.categoryAbc === 'A'
+                                  ? 'bg-emerald-600 text-white'
+                                  : it.categoryAbc === 'B'
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'bg-slate-500 text-white'
+                              }`}
+                            >
+                              {it.categoryAbc}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="font-bold truncate">{it.name}</p>
+                              <p className="text-[9.5px] text-muted-foreground font-mono">
+                                Utilidad est. ${it.estProfit.toFixed(2)} · Acum {it.cumulativeSharePct}%
+                              </p>
+                            </div>
+                          </div>
+                          <span className="font-mono font-black shrink-0">${it.revenue.toFixed(2)}</span>
+                        </div>
+                      ))
+                    )}
+                  </CardContent>
+                </Card>
+
+                {/* 3. Mapa de Calor Días y Horas Pico */}
+                <Card className="lg:col-span-4 rounded-2xl border-border/70">
+                  <CardHeader className="p-4 pb-2">
+                    <CardTitle className="text-sm font-black">Mapa de Calor · Días y Horas Pico</CardTitle>
+                    <CardDescription className="text-xs">Cuándo entra más flujo de ventas en mostrador.</CardDescription>
+                  </CardHeader>
+                  <CardContent className="p-4 pt-1">
+                    {(() => {
+                      const maxSlot = Math.max(
+                        1,
+                        ...peakHeatmap.flatMap((r) => [r.morning, r.midday, r.afternoon, r.evening])
+                      );
+                      const cellStyle = (val: number) => {
+                        const ratio = val / maxSlot;
+                        if (val <= 0) return 'bg-muted/30 text-muted-foreground';
+                        if (ratio >= 0.7) return 'bg-indigo-600 text-white font-black';
+                        if (ratio >= 0.35) return 'bg-indigo-500/40 text-foreground font-bold';
+                        return 'bg-indigo-500/15 text-foreground';
+                      };
+                      return (
+                        <div className="space-y-1">
+                          <div className="grid grid-cols-5 gap-1 text-[9.5px] font-black uppercase text-muted-foreground text-center pb-1">
+                            <span className="text-left">Día</span>
+                            <span>6–11h</span>
+                            <span>11–14h</span>
+                            <span>14–18h</span>
+                            <span>18h+</span>
+                          </div>
+                          {peakHeatmap.map((r) => (
+                            <div key={r.day} className="grid grid-cols-5 gap-1 items-center text-[10px] font-mono">
+                              <span className="font-sans font-bold text-foreground truncate">{r.day.slice(0, 3)}</span>
+                              <span className={`py-1 rounded-md text-center ${cellStyle(r.morning)}`} title={`$${r.morning}`}>
+                                {r.morning > 0 ? `$${Math.round(r.morning)}` : '—'}
+                              </span>
+                              <span className={`py-1 rounded-md text-center ${cellStyle(r.midday)}`} title={`$${r.midday}`}>
+                                {r.midday > 0 ? `$${Math.round(r.midday)}` : '—'}
+                              </span>
+                              <span className={`py-1 rounded-md text-center ${cellStyle(r.afternoon)}`} title={`$${r.afternoon}`}>
+                                {r.afternoon > 0 ? `$${Math.round(r.afternoon)}` : '—'}
+                              </span>
+                              <span className={`py-1 rounded-md text-center ${cellStyle(r.evening)}`} title={`$${r.evening}`}>
+                                {r.evening > 0 ? `$${Math.round(r.evening)}` : '—'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </CardContent>
+                </Card>
               </div>
             </div>
           )}

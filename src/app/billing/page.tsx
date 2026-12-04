@@ -5678,12 +5678,48 @@ export default function BillingPage() {
                           <Input placeholder="Buscar cliente..." value={customerSearch} onChange={e => setCustomerSearch(e.target.value)} className="h-8 text-xs bg-slate-50 dark:bg-white/5 border-none rounded-lg text-slate-800 dark:text-white" />
                         </div>
                         <ScrollArea className="h-48">
-                          {filteredCustomers.map(c => (
-                            <div key={c.id} onClick={() => { setSelectedCustomer(c); setCustomerName(c.name); setCustomerEmail(c.email || ''); setDocType(c.category === 'Crédito Fiscal' ? 'CCF' : 'CF'); }} className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer border-b border-slate-100 dark:border-white/5 transition-colors">
-                              <p className="text-[11px] font-bold text-slate-800 dark:text-white/80">{c.name}</p>
-                              <p className="text-[9px] text-slate-400 dark:text-white/40 mt-0.5">{c.email || 'Sin correo registrado'}</p>
-                            </div>
-                          ))}
+                          {filteredCustomers.map(c => {
+                            const catNorm = String(c.category || c.doc_type || c.tipo_contribuyente || '')
+                              .toLowerCase()
+                              .normalize('NFD')
+                              .replace(/[\u0300-\u036f]/g, '');
+                            const hasNrc = Boolean(c.nrc && String(c.nrc).trim().length > 0);
+                            const isCcfClient =
+                              hasNrc ||
+                              catNorm.includes('credito') ||
+                              catNorm.includes('ccf') ||
+                              catNorm.includes('contribuyente') ||
+                              catNorm.includes('empresa') ||
+                              catNorm.includes('juridic');
+                            return (
+                              <div
+                                key={c.id}
+                                onClick={() => {
+                                  setSelectedCustomer(c);
+                                  setCustomerName(c.name);
+                                  setCustomerEmail(c.email || '');
+                                  setDocType(isCcfClient ? 'CCF' : 'CF');
+                                }}
+                                className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer border-b border-slate-100 dark:border-white/5 transition-colors flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-[11px] font-bold text-slate-800 dark:text-white/80 truncate">{c.name}</p>
+                                  <p className="text-[9px] text-slate-400 dark:text-white/40 mt-0.5 truncate">
+                                    {hasNrc ? `NRC: ${c.nrc}` : c.email || 'Sin correo registrado'}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`text-[9px] font-black px-1.5 py-0.5 rounded-full shrink-0 ${
+                                    isCcfClient
+                                      ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30'
+                                      : 'bg-slate-500/10 text-slate-500'
+                                  }`}
+                                >
+                                  {isCcfClient ? 'CCF' : 'CF'}
+                                </span>
+                              </div>
+                            );
+                          })}
                         </ScrollArea>
                       </PopoverContent>
                     </Popover>
@@ -5987,68 +6023,204 @@ export default function BillingPage() {
             </div>
           </TabsContent>
 
-          {/* TAB AJUSTES Y DEVOLUCIONES */}
-          <TabsContent value="ajustes_devoluciones" className="grid grid-cols-1 lg:grid-cols-12 gap-6 outline-none">
-             <div className="lg:col-span-5 space-y-4">
-                <div className="flex gap-2">
-                  <Button 
-                    variant={adjustmentType === 'CREDITO' ? 'default' : 'outline'}
-                    className={`flex-1 rounded-xl ${adjustmentType === 'CREDITO' ? 'bg-rose-500 hover:bg-rose-600 text-white' : ''}`}
-                    onClick={() => setAdjustmentType('CREDITO')}
-                  >
-                    Nota de Crédito (Devolución)
-                  </Button>
-                  <Button 
-                    variant={adjustmentType === 'DEBITO' ? 'default' : 'outline'}
-                    className={`flex-1 rounded-xl ${adjustmentType === 'DEBITO' ? 'bg-amber-500 hover:bg-amber-600 text-white' : ''}`}
-                    onClick={() => setAdjustmentType('DEBITO')}
-                  >
-                    Nota de Débito (Cargo Extra)
-                  </Button>
-                </div>
-                <div className="bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 rounded-[13px] overflow-hidden shadow-sm dark:shadow-none flex flex-col">
-                   <div className={`p-5 border-b ${adjustmentType === 'CREDITO' ? 'bg-rose-500/10 dark:bg-rose-500/20 text-rose-700 dark:text-rose-400 border-rose-500/20' : 'bg-amber-500/10 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 border-amber-500/20'}`}>
-                      <h3 className="text-sm font-bold">Documento a Emitir: Nota de {adjustmentType === 'CREDITO' ? 'Crédito' : 'Débito'}</h3>
-                      <p className="text-4xl font-black mt-2">${adjustmentForm.items.reduce((acc, i) => acc + (i.price * i.quantity), 0).toFixed(2)}</p>
+          {/* TAB AJUSTES Y DEVOLUCIONES (Rediseñado estilo POS con control por unidad y descuento unitario) */}
+          <TabsContent value="ajustes_devoluciones" className="grid grid-cols-1 xl:grid-cols-12 gap-6 outline-none animate-in fade-in duration-300">
+             <div className="xl:col-span-5 space-y-3.5">
+                <div className="bg-white/40 dark:bg-white/5 backdrop-blur-xl border border-white/50 dark:border-white/10 rounded-[13px] p-5 flex flex-col gap-3 shadow-sm dark:shadow-none">
+                   <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-white/40">
+                        Resumen de Nota Fiscal
+                      </span>
+                      {/* Selector compacto estilo píldora (NC / ND) */}
+                      <div className="bg-muted/60 dark:bg-white/5 border border-border dark:border-white/10 p-0.5 rounded-full inline-flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setAdjustmentType('CREDITO')}
+                          className={`rounded-full px-3 py-1 text-[11px] font-bold transition-all ${
+                            adjustmentType === 'CREDITO'
+                              ? 'bg-rose-600 text-white shadow-sm'
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          Nota Crédito (NC)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAdjustmentType('DEBITO')}
+                          className={`rounded-full px-3 py-1 text-[11px] font-bold transition-all ${
+                            adjustmentType === 'DEBITO'
+                              ? 'bg-amber-500 text-slate-950 shadow-sm'
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          Nota Débito (ND)
+                        </button>
+                      </div>
                    </div>
-                   <div className="p-0">
-                      <ScrollArea className="h-[300px]">
-                         <Table>
-                            <TableBody>
-                               {adjustmentForm.items.length === 0 ? (
-                                  <TableRow className="hover:bg-transparent border-none">
-                                    <TableCell colSpan={3} className="text-center py-20 text-slate-500 dark:text-white/30 text-xs italic border-none">
-                                      Agregue conceptos
-                                    </TableCell>
-                                  </TableRow>
-                               ) : adjustmentForm.items.map((item, idx) => (
-                                <TableRow key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-white/5 border-b border-slate-100 dark:border-white/5 transition-colors">
-                                      <TableCell className="font-medium text-xs text-slate-800 dark:text-white/80">{item.quantity}x {item.name}</TableCell>
-                                      <TableCell className={`text-right font-bold ${adjustmentType === 'CREDITO' ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'}`}>
-                                        {adjustmentType === 'CREDITO' ? '-' : '+'}${(item.price * item.quantity).toFixed(2)}
-                                      </TableCell>
-                                      <TableCell className="text-right">
-                                        <Button variant="ghost" size="icon" className={`hover:bg-slate-100 h-8 w-8 ${adjustmentType === 'CREDITO' ? 'text-rose-600 dark:hover:bg-rose-500/20' : 'text-amber-600 dark:hover:bg-amber-500/20'}`} onClick={() => setAdjustmentForm({...adjustmentForm, items: adjustmentForm.items.filter(i => i.id !== item.id)})}>
-                                          <Trash2 size={14}/>
-                                        </Button>
-                                      </TableCell>
-                                   </TableRow>
-                                ))}
-                            </TableBody>
-                         </Table>
-                      </ScrollArea>
-                   </div>
+
+                   {(() => {
+                     const adjTotal = adjustmentForm.items.reduce((acc, i) => acc + (Number(i.price || 0) * Number(i.quantity || 0)), 0);
+                     const adjNet = adjTotal / 1.13;
+                     const adjIva = adjTotal - adjNet;
+                     return (
+                       <div className="flex items-end justify-between gap-2">
+                         <div>
+                           <div className={`text-3xl font-black tracking-tight font-mono ${adjustmentType === 'CREDITO' ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                             {adjustmentType === 'CREDITO' ? '-' : '+'}${adjTotal.toFixed(2)}
+                           </div>
+                           <p className="text-[10px] text-muted-foreground mt-0.5">
+                             {adjustmentForm.items.length} concepto(s) · {adjustmentForm.refDoc ? `Ref: ${adjustmentForm.refDoc}` : 'Sin factura seleccionada'}
+                           </p>
+                         </div>
+                         <div className="text-right font-mono text-[10px] text-muted-foreground space-y-0.5">
+                           <div>Neto: <strong className="text-foreground">${adjNet.toFixed(2)}</strong></div>
+                           <div>IVA 13%: <strong className="text-foreground">${adjIva.toFixed(2)}</strong></div>
+                         </div>
+                       </div>
+                     );
+                   })()}
+
+                   <div className="h-[1px] bg-slate-200 dark:bg-white/10" />
+
+                   {/* Carrito editable por unidad (cantidad y precio/descuento unitario) */}
+                   <ScrollArea className="h-[290px]">
+                      <div className="space-y-2 pr-2">
+                        {adjustmentForm.items.length === 0 ? (
+                          <div className="flex flex-col items-center justify-center py-14 gap-2 text-center">
+                            <RotateCcw className="text-slate-300 dark:text-white/15" size={28} />
+                            <p className="text-[11px] text-muted-foreground leading-relaxed">
+                              Busca la factura original a la derecha y agrega productos por unidad,<br/>o carga un concepto global.
+                            </p>
+                          </div>
+                        ) : adjustmentForm.items.map((item) => {
+                          const origMatch = selectedSaleInfo?.items?.find((p: any) => p.sku === item.sku || p.id === item.id);
+                          const maxQty = origMatch ? Number(origMatch.quantity || 9999) : 9999;
+                          const origUnitPrice = origMatch ? Number(origMatch.price || item.price) : Number(item.price || 0);
+                          const updateLine = (patch: { quantity?: number; price?: number }) => {
+                            setAdjustmentForm((prev) => ({
+                              ...prev,
+                              items: prev.items.map((i) =>
+                                i.id === item.id ? { ...i, ...patch } : i
+                              ),
+                            }));
+                          };
+                          return (
+                            <div key={item.id} className="p-3 rounded-xl bg-slate-50 dark:bg-black/25 border border-slate-200/70 dark:border-white/10 space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <h4 className="text-xs font-bold text-foreground truncate">{item.name}</h4>
+                                  <p className="text-[9.5px] text-muted-foreground font-mono">
+                                    {item.sku || 'CONCEPTO'}{origMatch ? ` · Facturado: ${maxQty}x a $${origUnitPrice.toFixed(2)}` : ''}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className={`text-xs font-mono font-black ${adjustmentType === 'CREDITO' ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                                    {adjustmentType === 'CREDITO' ? '-' : '+'}${(Number(item.price || 0) * Number(item.quantity || 0)).toFixed(2)}
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-6 w-6 rounded-lg text-muted-foreground hover:text-rose-500"
+                                    onClick={() => setAdjustmentForm({ ...adjustmentForm, items: adjustmentForm.items.filter(i => i.id !== item.id) })}
+                                  >
+                                    <Trash2 size={12} />
+                                  </Button>
+                                </div>
+                              </div>
+
+                              {/* Controles por unidad: Cantidad + Monto/Descuento por Unidad */}
+                              <div className="grid grid-cols-12 gap-2 items-center">
+                                <div className="col-span-6 flex items-center gap-1">
+                                  <span className="text-[9.5px] font-bold text-muted-foreground uppercase mr-0.5">Cant:</span>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="icon"
+                                    className="h-7 w-7 rounded-lg text-xs font-black"
+                                    onClick={() => updateLine({ quantity: Math.max(0.25, Number((Number(item.quantity) - 1).toFixed(2))) })}
+                                  >
+                                    -
+                                  </Button>
+                                  <Input
+                                    type="number"
+                                    step="0.25"
+                                    min="0.01"
+                                    max={maxQty}
+                                    value={item.quantity}
+                                    onChange={(e) => {
+                                      const v = Math.max(0.01, Math.min(maxQty, parseFloat(e.target.value) || 0));
+                                      updateLine({ quantity: v });
+                                    }}
+                                    className="h-7 w-14 text-center font-mono font-bold text-xs px-1 rounded-lg"
+                                  />
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="icon"
+                                    className="h-7 w-7 rounded-lg text-xs font-black"
+                                    onClick={() => updateLine({ quantity: Math.min(maxQty, Number((Number(item.quantity) + 1).toFixed(2))) })}
+                                  >
+                                    +
+                                  </Button>
+                                </div>
+
+                                <div className="col-span-6 flex items-center gap-1 justify-end">
+                                  <span className="text-[9.5px] font-bold text-muted-foreground uppercase">$/u:</span>
+                                  <Input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={item.price}
+                                    onChange={(e) => updateLine({ price: Math.max(0, parseFloat(e.target.value) || 0) })}
+                                    className="h-7 w-20 text-right font-mono font-bold text-xs px-2 rounded-lg"
+                                    title="Monto o descuento a aplicar por cada unidad"
+                                  />
+                                </div>
+                              </div>
+
+                              {origMatch && origUnitPrice > 0 && adjustmentType === 'CREDITO' && (
+                                <div className="flex items-center gap-1 pt-0.5">
+                                  <span className="text-[9px] text-muted-foreground mr-1">Desc. unitario rápido:</span>
+                                  {[
+                                    { label: '10%', mult: 0.1 },
+                                    { label: '25%', mult: 0.25 },
+                                    { label: '50%', mult: 0.5 },
+                                    { label: '100% (Dev.)', mult: 1 },
+                                  ].map((btn) => (
+                                    <button
+                                      key={btn.label}
+                                      type="button"
+                                      onClick={() => updateLine({ price: Number((origUnitPrice * btn.mult).toFixed(2)) })}
+                                      className="px-1.5 py-0.5 rounded-md bg-muted hover:bg-indigo-600 hover:text-white text-[9.5px] font-bold transition-colors"
+                                    >
+                                      {btn.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                   </ScrollArea>
+
+                   <Button
+                     type="button"
+                     className={`w-full h-11 rounded-xl font-black text-xs tracking-wide transition-all flex items-center justify-center gap-2 ${
+                       adjustmentType === 'CREDITO'
+                         ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-md shadow-rose-600/20'
+                         : 'bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-md shadow-amber-500/20'
+                     }`}
+                     onClick={() => handleProcessAdjustment(adjustmentType)}
+                     disabled={isProcessing || adjustmentForm.items.length === 0}
+                   >
+                     {isProcessing ? <Loader2 className="animate-spin" size={16} /> : (adjustmentType === 'CREDITO' ? <RotateCcw size={15} /> : <TrendingUp size={15} />)}
+                     EMITIR NOTA DE {adjustmentType === 'CREDITO' ? 'CRÉDITO (NC)' : 'DÉBITO (ND)'}
+                   </Button>
                 </div>
-                <button 
-                  className={`w-full h-[56px] rounded-[13px] border font-bold text-[14px] transition-colors shadow-none flex items-center justify-center disabled:opacity-50 ${adjustmentType === 'CREDITO' ? 'bg-rose-500/10 dark:bg-rose-500/20 hover:bg-rose-500/20 dark:hover:bg-rose-500/30 text-rose-700 dark:text-rose-400 border-rose-500/30' : 'bg-amber-500/10 dark:bg-amber-500/20 hover:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-700 dark:text-amber-400 border-amber-500/30'}`}
-                  onClick={() => handleProcessAdjustment(adjustmentType)}
-                  disabled={isProcessing || adjustmentForm.items.length === 0}
-                >
-                  {isProcessing ? <Loader2 className="animate-spin mr-2" /> : (adjustmentType === 'CREDITO' ? <RotateCcw className="mr-2" size={18} /> : <TrendingUp className="mr-2" size={18} />)}
-                  EMITIR NOTA DE {adjustmentType === 'CREDITO' ? 'CRÉDITO' : 'DÉBITO'}
-                </button>
              </div>
-             <div className="lg:col-span-7 space-y-4">
+             <div className="xl:col-span-7 space-y-4">
                 <div className="p-5 bg-white dark:bg-[#0a0a14] border border-slate-200 dark:border-white/10 rounded-[13px] shadow-md space-y-4 relative z-40">
                    <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-1.5 relative z-50">
