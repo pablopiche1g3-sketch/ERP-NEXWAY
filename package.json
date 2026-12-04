@@ -10,6 +10,7 @@
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
+    "review-notes": "node scripts/read-review-notes.mjs",
     "audit:clean": "knip"
   },
   "dependencies": {

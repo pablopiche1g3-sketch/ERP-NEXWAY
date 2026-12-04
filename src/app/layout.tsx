@@ -5,6 +5,7 @@ import { Toaster } from '@/components/ui/toaster';
 import { ThemeProvider } from '@/components/theme-provider';
 import { ClientAuthGate } from '@/components/ClientAuthGate';
 import { FeedbackCaptureWidget } from '@/components/FeedbackCaptureWidget';
+import { AdminReviewNotepad } from '@/components/AdminReviewNotepad';
 import { GlobalCommandPalette } from '@/components/GlobalCommandPalette';
 
 export const metadata: Metadata = {
@@ -43,6 +44,7 @@ export default function RootLayout({
             </ClientAuthGate>
             <GlobalCommandPalette />
             <FeedbackCaptureWidget />
+            <AdminReviewNotepad />
             <Toaster />
           </ThemeProvider>
         </SupabaseAuthProvider>
