@@ -57,6 +57,13 @@ interface QuoteItem {
   price: number;
   quantity: number;
   availableStock?: number | null;
+  baseName?: string;
+  originalPrice?: number;
+  baseUnitPrice?: number;
+  fractionText?: string;
+  fractionFactor?: number;
+  fixedSupplies?: any;
+  suppliesCost?: number;
 }
 
 interface QuotationsTabProps {
@@ -309,10 +316,17 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
         {
           id: fracId,
           name: fracName,
-          sku: `${product.sku}-${frac.fractionText}`,
+          baseName: product.name,
+          sku: product.sku,
           price: computedPrice,
+          originalPrice: basePrice,
+          baseUnitPrice: basePrice,
           quantity: 1,
           availableStock: typeof product.stock === 'number' ? product.stock : null,
+          fractionText: frac.fractionText,
+          fractionFactor: frac.factor,
+          fixedSupplies: frac.fixedSupplies,
+          suppliesCost: suppliesExtra,
         },
       ];
     });

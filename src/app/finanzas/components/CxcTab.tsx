@@ -44,8 +44,10 @@ export default function CxcTab() {
   const [customersList, setCustomersList] = useState<any[]>([]);
   const [paymentsMap, setPaymentsMap] = useState<Record<string, any[]>>({});
 
-  // Filtros
+  // Filtros y proceso guiado por cliente
   const [searchTerm, setSearchTerm] = useState('');
+  const [selectedClientKey, setSelectedClientKey] = useState<string | null>(null);
+  const [showPaidForClient, setShowPaidForClient] = useState(false);
   const [showAllPortfolio, setShowAllPortfolio] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'TODOS' | 'PENDIENTE' | 'VENCIDO' | 'PAGADO'>('TODOS');
 
@@ -206,13 +208,90 @@ export default function CxcTab() {
   });
 
   const filteredSales = processedSales.filter(s => {
+    const cName = (s.customer_name || s.customers?.name || 'Cliente Comercial').trim();
+    if (selectedClientKey) {
+      if (cName.toLowerCase() !== selectedClientKey.toLowerCase()) return false;
+      if (!showPaidForClient && s.computedStatus === 'PAGADO') return false;
+      return true;
+    }
+
     const matchesSearch =
       (s.correlative || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (s.customer_name || s.customers?.name || '').toLowerCase().includes(searchTerm.toLowerCase());
+      cName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (s.customers?.phone || '').toLowerCase().includes(searchTerm.toLowerCase());
 
     if (statusFilter === 'TODOS') return matchesSearch;
     return matchesSearch && s.computedStatus === statusFilter;
   });
+
+  // Agrupación de Clientes para el Paso 1 (Buscador + Tarjetas de Clientes)
+  const clientDirectory = React.useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        name: string;
+        phone: string;
+        pendingCount: number;
+        paidCount: number;
+        overdueCount: number;
+        pendingBalance: number;
+        totalAbonado: number;
+      }
+    >();
+
+    processedSales.forEach((s) => {
+      const rawName = (s.customer_name || s.customers?.name || 'Cliente Comercial').trim();
+      const key = rawName.toLowerCase();
+      const existing = map.get(key) || {
+        name: rawName,
+        phone: s.customers?.phone || '',
+        pendingCount: 0,
+        paidCount: 0,
+        overdueCount: 0,
+        pendingBalance: 0,
+        totalAbonado: 0,
+      };
+      if (s.saldoPendiente > 0.01) {
+        existing.pendingCount += 1;
+        existing.pendingBalance += s.saldoPendiente;
+        if (s.computedStatus === 'VENCIDO') existing.overdueCount += 1;
+      } else {
+        existing.paidCount += 1;
+      }
+      existing.totalAbonado += s.totalAbonado;
+      if (!existing.phone && s.customers?.phone) existing.phone = s.customers.phone;
+      map.set(key, existing);
+    });
+
+    const q = searchTerm.trim().toLowerCase();
+    return Array.from(map.values())
+      .filter((c) => {
+        if (!q) return c.pendingCount > 0; // Sin búsqueda: solo clientes con saldo activo (sin ensuciar con ya pagados)
+        return (
+          c.name.toLowerCase().includes(q) ||
+          c.phone.toLowerCase().includes(q) ||
+          processedSales.some(
+            (s) =>
+              (s.customer_name || s.customers?.name || '').trim().toLowerCase() === c.name.toLowerCase() &&
+              (s.correlative || '').toLowerCase().includes(q)
+          )
+        );
+      })
+      .sort((a, b) => b.pendingBalance - a.pendingBalance);
+  }, [processedSales, searchTerm]);
+
+  const activeClientSummary = React.useMemo(() => {
+    if (!selectedClientKey) return null;
+    const salesOfClient = processedSales.filter(
+      (s) => (s.customer_name || s.customers?.name || 'Cliente Comercial').trim().toLowerCase() === selectedClientKey.toLowerCase()
+    );
+    const displayName =
+      salesOfClient[0]?.customer_name || salesOfClient[0]?.customers?.name || selectedClientKey;
+    const pendingBalance = salesOfClient.reduce((sum, s) => sum + s.saldoPendiente, 0);
+    const paidCount = salesOfClient.filter((s) => s.computedStatus === 'PAGADO').length;
+    const pendingCount = salesOfClient.filter((s) => s.saldoPendiente > 0.01).length;
+    return { displayName, pendingBalance, paidCount, pendingCount };
+  }, [processedSales, selectedClientKey]);
 
   // Métricas
   const totalCartera = processedSales.reduce((acc, s) => acc + s.saldoPendiente, 0);
@@ -695,28 +774,158 @@ export default function CxcTab() {
         <CardContent className="p-0">
           {loading ? (
             <div className="flex justify-center p-12"><Loader2 className="animate-spin text-indigo-500" size={32} /></div>
-          ) : !searchTerm.trim() && !showAllPortfolio ? (
-            <div className="p-10 text-center space-y-3">
-              <Search className="mx-auto text-indigo-500/50" size={30} />
-              <div className="space-y-1">
-                <p className="text-sm font-bold text-foreground">
-                  Busca un cliente para ver sus créditos y abonos realizados
-                </p>
-                <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                  Para mantener el área limpia y privada, el detalle de abonos y saldos se despliega al escribir el nombre del cliente o número de comprobante arriba.
-                </p>
+          ) : !selectedClientKey && !showAllPortfolio ? (
+            /* PASO 1: BUSCADOR PROMINENTE DE CLIENTE + TARJETAS DE SALDOS ACTIVOS */
+            <div className="p-5 sm:p-6 space-y-5">
+              <div className="max-w-2xl mx-auto space-y-2 text-center">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-[10px] font-black uppercase tracking-wider">
+                  Paso 1 · Selecciona o Busca al Cliente
+                </span>
+                <h4 className="text-sm sm:text-base font-black text-foreground">
+                  ¿A qué cliente deseas registrar un abono o consultar su estado de cuenta?
+                </h4>
+                <div className="relative pt-1">
+                  <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-indigo-500" />
+                  <Input
+                    placeholder="Escribe nombre del cliente, teléfono o número DTE (incluye clientes ya liquidados)..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className="pl-10 h-11 text-xs sm:text-sm font-semibold bg-background border-indigo-500/30 rounded-xl shadow-sm"
+                  />
+                </div>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setShowAllPortfolio(true)}
-                className="h-8 text-xs font-bold rounded-xl"
-              >
-                Ver toda la cartera ({filteredSales.length} registros)
-              </Button>
+
+              {clientDirectory.length === 0 ? (
+                <div className="py-8 text-center space-y-2 border border-dashed border-border rounded-2xl">
+                  <p className="text-xs font-bold text-muted-foreground">
+                    {searchTerm.trim()
+                      ? `No se encontraron clientes con "${searchTerm}".`
+                      : 'No hay clientes con saldo pendiente activo en este momento.'}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Si deseas consultar abonos históricos de un cliente ya liquidado, escribe su nombre arriba.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground px-1">
+                    <span className="font-bold uppercase tracking-wider">
+                      {searchTerm.trim()
+                        ? `Resultados encontrados (${clientDirectory.length})`
+                        : `Clientes con Saldo Activo (${clientDirectory.length})`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllPortfolio(true)}
+                      className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline"
+                    >
+                      Ver tabla global completa →
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {clientDirectory.map((client) => (
+                      <div
+                        key={client.name}
+                        onClick={() => {
+                          setSelectedClientKey(client.name);
+                          setShowPaidForClient(client.pendingCount === 0);
+                        }}
+                        className="p-4 rounded-2xl border border-border bg-background hover:border-indigo-500/50 hover:bg-indigo-500/[0.03] cursor-pointer transition-all flex items-center justify-between gap-3 shadow-sm"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="font-black text-xs sm:text-sm text-foreground truncate">
+                            {client.name}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                            <span>{client.pendingCount} pend.</span>
+                            {client.overdueCount > 0 && (
+                              <Badge className="bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30 text-[9px] h-4 px-1.5">
+                                {client.overdueCount} en mora
+                              </Badge>
+                            )}
+                            {client.pendingCount === 0 && client.paidCount > 0 && (
+                              <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 text-[9px] h-4 px-1.5">
+                                Liquidado ({client.paidCount})
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className={`font-mono font-black text-sm ${client.pendingBalance > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600'}`}>
+                            ${client.pendingBalance.toFixed(2)}
+                          </div>
+                          <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
+                            Ver cuenta →
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
+            <div className="space-y-0">
+              {/* Barra superior del Expediente del Cliente (Paso 2) o Vista Global */}
+              <div className="px-4 py-3 bg-indigo-500/[0.06] border-b border-border flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setSelectedClientKey(null);
+                      setShowAllPortfolio(false);
+                      setShowPaidForClient(false);
+                    }}
+                    className="h-8 text-xs font-bold rounded-xl"
+                  >
+                    ← Buscar otro cliente
+                  </Button>
+                  {activeClientSummary ? (
+                    <div className="text-xs">
+                      <span className="font-black text-foreground">{activeClientSummary.displayName}</span>
+                      <span className="text-muted-foreground ml-2">
+                        Saldo pendiente:{' '}
+                        <strong className="font-mono text-rose-600 dark:text-rose-400">
+                          ${activeClientSummary.pendingBalance.toFixed(2)}
+                        </strong>
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="text-xs font-bold text-muted-foreground">Vista global de cartera</span>
+                  )}
+                </div>
+
+                {activeClientSummary && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeClientSummary.paidCount > 0 && (
+                      <Button
+                        type="button"
+                        variant={showPaidForClient ? 'default' : 'outline'}
+                        size="sm"
+                        onClick={() => setShowPaidForClient((v) => !v)}
+                        className="h-8 text-[11px] font-bold rounded-xl"
+                      >
+                        {showPaidForClient
+                          ? `Ocultar ya pagadas (${activeClientSummary.paidCount})`
+                          : `Ver abonos / facturas pagadas (${activeClientSummary.paidCount})`}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handlePrintCxcStatement('DESGLOSADO', activeClientSummary.displayName)}
+                      className="h-8 text-[11px] font-bold rounded-xl gap-1"
+                    >
+                      <Printer size={12} /> Estado de Cuenta
+                    </Button>
+                  </div>
+                )}
+              </div>
+
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="bg-muted/50 border-b border-border">
@@ -867,6 +1076,7 @@ export default function CxcTab() {
                   )}
                 </tbody>
               </table>
+            </div>
             </div>
           )}
         </CardContent>

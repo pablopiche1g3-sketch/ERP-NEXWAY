@@ -1283,14 +1283,20 @@ export default function TransfersTab() {
         .eq('key', 'bms_restock_requests')
         .maybeSingle();
 
-      const prevList: any[] = Array.isArray(existingCfg?.value) ? [...existingCfg.value] : [];
-      const existingKeys = new Set(prevList.map((r: any) => `${r.sku}::${r.sucursal_id}`));
+      const prevList: any[] = Array.isArray(existingCfg?.value)
+        ? existingCfg.value.filter((r: any) => r && r.status !== 'completed')
+        : [];
+      const existingIdxMap = new Map<string, number>();
+      prevList.forEach((r: any, idx: number) => {
+        existingIdxMap.set(`${r.sku}::${r.sucursal_id}`, idx);
+      });
       const nowIso = new Date().toISOString();
 
       let added = 0;
       itemsToSend.slice(0, 50).forEach((s) => {
         const k = `${s.sku}::${s.sucursal_id}`;
-        if (!existingKeys.has(k)) {
+        const foundIdx = existingIdxMap.get(k);
+        if (foundIdx === undefined) {
           prevList.unshift({
             id: `BMS-RES-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             sku: s.sku,
@@ -1305,7 +1311,16 @@ export default function TransfersTab() {
             created_at: nowIso,
             requested_by: operatorName || user?.email || 'Logística',
           });
-          existingKeys.add(k);
+          existingIdxMap.set(k, 0);
+          added++;
+        } else {
+          prevList[foundIdx] = {
+            ...prevList[foundIdx],
+            stock_actual: s.stock_actual,
+            cantidad_sugerida: s.cantidad_sugerida,
+            total_estimado: s.total_estimado,
+            created_at: nowIso,
+          };
           added++;
         }
       });

@@ -464,14 +464,71 @@ export default function BillingPage() {
     setLoadingQuotes(false);
   };
 
+  const normalizeIncomingCartItems = (rawItems: any[]) => {
+    return (rawItems || []).map((it: any) => {
+      let resolvedSku = String(it.sku || it.id || 'ITEM').trim();
+      let resolvedFracText: string | undefined = it.fractionText;
+      let resolvedFracFactor: number | undefined =
+        typeof it.fractionFactor === 'number' && it.fractionFactor > 0 ? it.fractionFactor : undefined;
+      let resolvedSupplies = it.fixedSupplies;
+      let resolvedSuppliesCost = Number(it.suppliesCost || 0);
+
+      // Retrocompatibilidad: si una Pre-Factura previa guardó sku="PADRE-1/4" o id="...__frac__1/4" sin fractionFactor
+      if (!resolvedFracFactor) {
+        const idStr = String(it.id || '');
+        let candidateFrac = '';
+        if (idStr.includes('__frac__')) {
+          candidateFrac = idStr.split('__frac__')[1] || '';
+        } else {
+          const suffixMatch = resolvedSku.match(/-(\d+\/\d+)$/);
+          if (suffixMatch) candidateFrac = suffixMatch[1];
+        }
+
+        if (candidateFrac) {
+          const parts = candidateFrac.split('/');
+          if (parts.length === 2 && Number(parts[1]) > 0) {
+            const calcFactor = Number(parts[0]) / Number(parts[1]);
+            if (calcFactor > 0) {
+              resolvedFracText = candidateFrac;
+              resolvedFracFactor = calcFactor;
+              if (resolvedSku.endsWith(`-${candidateFrac}`)) {
+                resolvedSku = resolvedSku.slice(0, -(candidateFrac.length + 1));
+              }
+              const ruleForParent = productFractionRules?.[resolvedSku];
+              const optMatch = ruleForParent?.enabledFractions?.find(
+                (f: any) => f.fractionText === candidateFrac
+              );
+              if (optMatch && !resolvedSupplies) {
+                resolvedSupplies = optMatch.fixedSupplies;
+                resolvedSuppliesCost = Number(optMatch.suppliesTotalCost || 0);
+              }
+            }
+          }
+        }
+      }
+
+      const parentProd = inventory.find((p: any) => p.sku === resolvedSku);
+      const fallbackBasePrice = Number(it.originalPrice ?? parentProd?.price ?? it.price ?? 0);
+
+      return {
+        id: it.id || resolvedSku || `item-${Date.now()}`,
+        sku: resolvedSku,
+        name: it.name || parentProd?.name || resolvedSku || 'Producto',
+        baseName: it.baseName || parentProd?.name || it.name,
+        price: Number(it.price) || 0,
+        originalPrice: fallbackBasePrice,
+        baseUnitPrice: Number(it.baseUnitPrice ?? fallbackBasePrice),
+        quantity: Number(it.quantity) || 1,
+        ...(resolvedFracText ? { fractionText: resolvedFracText } : {}),
+        ...(resolvedFracFactor ? { fractionFactor: resolvedFracFactor } : {}),
+        ...(resolvedSupplies ? { fixedSupplies: resolvedSupplies } : {}),
+        ...(resolvedSuppliesCost > 0 ? { suppliesCost: resolvedSuppliesCost } : {}),
+      } as any;
+    });
+  };
+
   const loadQuotationToCart = (quote: any) => {
-    const normalizedItems = (quote.items || []).map((it: any) => ({
-      id: it.id || it.sku || `item-${Date.now()}`,
-      sku: it.sku || it.id || 'ITEM',
-      name: it.name || it.sku || 'Producto',
-      price: Number(it.price) || 0,
-      quantity: Number(it.quantity) || 1
-    }));
+    const normalizedItems = normalizeIncomingCartItems(quote.items || []);
     setCart(normalizedItems);
     const qCustName = (quote.customer_name || '').trim();
     setCustomerName(qCustName);
@@ -523,7 +580,7 @@ export default function BillingPage() {
   };
 
   const loadDraftToCart = (draft: any) => {
-    setCart(draft.items || []);
+    setCart(normalizeIncomingCartItems(draft.items || []));
     if (draft.customer_name && draft.customer_name !== 'Borrador Guardado' && draft.customer_name !== 'Cliente Consumidor Final') {
       setCustomerName(draft.customer_name);
     }

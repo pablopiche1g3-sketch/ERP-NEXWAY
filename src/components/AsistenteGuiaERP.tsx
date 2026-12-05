@@ -31,7 +31,8 @@ import {
   Layers,
   Filter,
   Loader2,
-  Send
+  Send,
+  ArrowLeftRight
 } from 'lucide-react';
 import { executeRestockOrderAndReceiveDte } from '@/lib/hacienda-sandbox';
 import {
@@ -720,9 +721,58 @@ export function AsistenteGuiaERP() {
 
   if (loading) return null;
 
-  const criticalCount = stats.zeroStockProductsCount || 0;
+  const bmsRestockList = stats.bmsRestockRequestsList || [];
+  const activeTransfersList = stats.activeTransfersList || [];
+  const totalTransfersActiveCount = (stats.pendingTransfersCount || 0) + (stats.inTransitTransfersCount || 0);
+  const criticalCount = (stats.zeroStockProductsCount || 0) + bmsRestockList.length;
   const stagnantCount = stats.stagnantProductsCount || 0;
   const totalCreditDueCount = creditDueAlerts.clientAlerts.length + creditDueAlerts.supplierAlerts.length;
+
+  const handleResolveBmsRestockItem = async (reqId: string, alsoCreatePo?: any) => {
+    try {
+      if (alsoCreatePo) {
+        await handleDirectRestock(
+          [
+            {
+              sku: String(alsoCreatePo.sku || ''),
+              name: String(alsoCreatePo.producto_nombre || alsoCreatePo.sku || ''),
+              suggestedOrderQty: Math.max(1, Number(alsoCreatePo.cantidad_sugerida || 1)),
+              unitCost:
+                Number(alsoCreatePo.cantidad_sugerida) > 0 && Number(alsoCreatePo.total_estimado) > 0
+                  ? Number(alsoCreatePo.total_estimado) / Number(alsoCreatePo.cantidad_sugerida)
+                  : 10,
+              price: 0,
+              supplierName: alsoCreatePo.proveedor_nombre || undefined,
+            },
+          ],
+          `bms-req-${reqId}`
+        );
+      }
+      const { data: cfg } = await supabase
+        .from('system_config')
+        .select('value')
+        .eq('key', 'bms_restock_requests')
+        .maybeSingle();
+      const prev: any[] = Array.isArray(cfg?.value) ? cfg.value : [];
+      const next = prev.map((r: any) => (r?.id === reqId ? { ...r, status: 'completed' } : r));
+      await supabase
+        .from('system_config')
+        .upsert({ key: 'bms_restock_requests', value: next }, { onConflict: 'key' });
+      await auditSystem();
+      if (!alsoCreatePo) {
+        toast({
+          title: 'Solicitud atendida',
+          description: 'Se retiró de la bandeja pendiente del Asistente Operativo.',
+        });
+      }
+    } catch (err: any) {
+      toast({
+        title: 'No se pudo actualizar la solicitud',
+        description: err?.message || 'Intente nuevamente.',
+        variant: 'destructive',
+      });
+    }
+  };
 
   return (
     <>
@@ -781,6 +831,27 @@ export function AsistenteGuiaERP() {
               <Layers size={12} />
               <span>Pedidos:</span>
               <span className="font-mono font-black">{stats.pendingOrdersCount}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (totalTransfersActiveCount > 0) {
+                  setIsOpen(true);
+                } else {
+                  router.push('/logistica?tab=traslados');
+                }
+              }}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+                totalTransfersActiveCount > 0
+                  ? 'bg-sky-500/10 border-sky-500/35 hover:bg-sky-500/20 text-sky-600 dark:text-sky-400'
+                  : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
+              }`}
+              title="Solicitudes de traslado y envíos en tránsito entre tiendas"
+            >
+              <ArrowLeftRight size={12} />
+              <span>Traslados:</span>
+              <span className="font-mono font-black">{totalTransfersActiveCount}</span>
             </button>
 
             <button
@@ -855,6 +926,61 @@ export function AsistenteGuiaERP() {
 
         {isOpen && (
           <CardContent className="p-4 border-t border-border bg-background/50 space-y-4">
+            {activeTransfersList.length > 0 && (
+              <div className="rounded-xl border border-sky-300/60 dark:border-sky-800/60 bg-sky-50/50 dark:bg-sky-950/20 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-black text-sky-800 dark:text-sky-300 flex items-center gap-1.5">
+                    <ArrowLeftRight size={14} /> Solicitudes y Traslados entre Tiendas ({activeTransfersList.length})
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => router.push('/logistica?tab=traslados')}
+                    className="h-7 text-[11px] font-bold rounded-lg gap-1 border-sky-500/30 text-sky-700 dark:text-sky-300"
+                  >
+                    Atender en Traslados <ArrowUpRight size={12} />
+                  </Button>
+                </div>
+                <div className="space-y-1.5">
+                  {activeTransfersList.slice(0, 6).map((tr) => (
+                    <div
+                      key={tr.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-card border border-border/70 text-[11px]"
+                    >
+                      <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                        <Badge
+                          className={`border-0 text-[9px] h-4 px-1.5 ${
+                            tr.estado === 'DESPACHADO'
+                              ? 'bg-emerald-600 text-white'
+                              : tr.estado === 'EN_PICKING'
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-sky-600 text-white'
+                          }`}
+                        >
+                          {tr.estado === 'DESPACHADO' ? 'EN RUTA' : tr.estado === 'EN_PICKING' ? 'EN PICKING' : 'SOLICITADO'}
+                        </Badge>
+                        <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{tr.correlativo}</span>
+                        <strong className="text-foreground">{tr.origen}</strong>
+                        <span className="text-muted-foreground">➔</span>
+                        <strong className="text-foreground">{tr.destino}</strong>
+                        <span className="text-muted-foreground">— {tr.itemsSummary}</span>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => router.push('/logistica?tab=traslados')}
+                        className="h-6 px-2 text-[10px] font-bold text-sky-600 dark:text-sky-400"
+                      >
+                        Abrir <ArrowUpRight size={11} className="ml-0.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {(pendingNcAlerts.length > 0 || recentResolvedNcAlerts.length > 0) && (
               <div className="rounded-xl border border-amber-300/60 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/20 p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1353,6 +1479,71 @@ export function AsistenteGuiaERP() {
                     </Button>
                   </div>
                 </div>
+
+                {bmsRestockList.length > 0 && (
+                  <div className="border border-indigo-500/30 bg-indigo-500/5 rounded-xl overflow-hidden">
+                    <div className="px-3.5 py-2.5 bg-indigo-500/10 border-b border-indigo-500/20 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-black text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                        <Send size={13} /> Solicitudes Enviadas desde Reabastecer / Tiendas ({bmsRestockList.length})
+                      </div>
+                      <span className="text-[10px] font-bold text-muted-foreground">
+                        Consolidado global de todas las sucursales
+                      </span>
+                    </div>
+                    <table className="w-full text-xs">
+                      <thead className="bg-muted/40 border-b border-border text-[10px] uppercase font-black text-muted-foreground">
+                        <tr>
+                          <th className="py-2 px-3 text-left">Sucursal / Tienda</th>
+                          <th className="py-2 px-3 text-left">SKU</th>
+                          <th className="py-2 px-3 text-left">Producto</th>
+                          <th className="py-2 px-3 text-center">Cant. Sugerida</th>
+                          <th className="py-2 px-3 text-right">Est. Compra</th>
+                          <th className="py-2 px-3 text-right">Acción</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {bmsRestockList.map((req: any) => (
+                          <tr key={req.id || `${req.sku}-${req.sucursal_id}`} className="hover:bg-muted/30">
+                            <td className="py-2 px-3">
+                              <Badge variant="outline" className="border-indigo-500/30 text-indigo-600 dark:text-indigo-300 font-bold text-[10px]">
+                                {req.sucursal_nombre || 'Sucursal'}
+                              </Badge>
+                            </td>
+                            <td className="py-2 px-3 font-mono font-bold">{req.sku}</td>
+                            <td className="py-2 px-3 font-bold text-foreground">{req.producto_nombre || req.sku}</td>
+                            <td className="py-2 px-3 text-center font-mono font-black text-emerald-600 dark:text-emerald-400">
+                              +{req.cantidad_sugerida} uds
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono font-bold">
+                              ${Number(req.total_estimado || 0).toFixed(2)}
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              <div className="inline-flex items-center gap-1">
+                                <Button
+                                  size="sm"
+                                  disabled={restockingKey !== null}
+                                  onClick={() => handleResolveBmsRestockItem(req.id, req)}
+                                  className="h-7 px-2.5 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg gap-1"
+                                >
+                                  <Send size={10} /> Pedir OC
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => handleResolveBmsRestockItem(req.id)}
+                                  className="h-7 px-2 text-[10px] font-bold text-muted-foreground hover:text-foreground"
+                                  title="Marcar solicitud como atendida"
+                                >
+                                  Atendida
+                                </Button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
 
                 <div className="border border-border rounded-xl overflow-hidden">
                   <table className="w-full text-xs">

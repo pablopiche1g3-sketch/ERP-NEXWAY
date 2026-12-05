@@ -246,7 +246,6 @@ export default function FractionAndDischargesTab() {
   const [newFractionToAdd, setNewFractionToAdd] = useState<string>('');
   const [editableSalePrice, setEditableSalePrice] = useState<string>('');
   const [isSavingRule, setIsSavingRule] = useState<boolean>(false);
-  const [showManualVentaSteps, setShowManualVentaSteps] = useState<boolean>(false);
 
   // BOM de Envasado & Insumos Complementarios (Fijables por Producto)
   const [selectedPackageSku, setSelectedPackageSku] = useState<string>('none');
@@ -1307,12 +1306,11 @@ export default function FractionAndDischargesTab() {
 
   const canCalculate = useMemo(() => {
     if (!selectedSourceProduct) return false;
-    if (fractionFlow === 'VENTA' && !selectedDestinationProduct) return false;
     if (fractionFlow === 'PRODUCCION' && !selectedRecipeId && !destinationSku) return false;
     if (parsedSourceQty <= 0) return false;
     if (parsedUnitsToProduce <= 0) return false;
     return true;
-  }, [selectedSourceProduct, fractionFlow, selectedDestinationProduct, selectedRecipeId, destinationSku, parsedSourceQty, parsedUnitsToProduce]);
+  }, [selectedSourceProduct, fractionFlow, selectedRecipeId, destinationSku, parsedSourceQty, parsedUnitsToProduce]);
 
   const isFormValid = useMemo(() => {
     if (!canCalculate) return false;
@@ -1414,15 +1412,48 @@ export default function FractionAndDischargesTab() {
         } catch (ePkgKardex) {}
       }
 
-      // 3. Manejar Destino según el Flujo (Producto Fraccionado)
-      if (fractionFlow === 'VENTA' && selectedDestinationProduct) {
-        const currentWhDestStock = getProductStockInWarehouse(selectedDestinationProduct.sku, selectedWarehouseId);
+      // 3. Manejar Destino según el Flujo (Producto Fraccionado: auto-resuelve o auto-crea SKU hijo si no existía)
+      let effectiveDestProduct = selectedDestinationProduct;
+      if (fractionFlow === 'VENTA' && !effectiveDestProduct) {
+        const cleanFracSlug = selectedFractionText.replace(/\//g, '-').replace(/\s+/g, '');
+        const autoSku = `${selectedSourceProduct.sku}-${cleanFracSlug}`.toUpperCase();
+        effectiveDestProduct = products.find(p => p.sku.toUpperCase() === autoSku);
+        if (!effectiveDestProduct) {
+          const shortMeas = MEASURE_UNITS_CATALOG[selectedBaseMeasure]?.shortLabel || 'Gal';
+          const parsedPvp = parseFloat(editableSalePrice) || suggestedSalePriceWithSupplies || Number((Number(selectedSourceProduct.price || 0) * parsedFractionInfo.factor).toFixed(2));
+          const createdChild: ProductItem = {
+            sku: autoSku,
+            name: `${selectedSourceProduct.name} (${selectedFractionText} ${shortMeas})`,
+            quantity: 0,
+            stock: 0,
+            cost: unitCostResulting > 0 ? unitCostResulting : Number((sourceUnitCost * parsedFractionInfo.factor).toFixed(2)),
+            price: parsedPvp,
+            unit: `${selectedFractionText} ${shortMeas}`,
+          };
+          try {
+            await supabase.from('inventory').upsert({
+              sku: createdChild.sku,
+              name: createdChild.name,
+              category: 'Fraccionados',
+              cost: createdChild.cost,
+              price: createdChild.price,
+              unit: createdChild.unit,
+              quantity: 0,
+            }, { onConflict: 'sku' });
+          } catch {}
+          effectiveDestProduct = createdChild;
+          setDestinationSku(autoSku);
+        }
+      }
+
+      if (fractionFlow === 'VENTA' && effectiveDestProduct) {
+        const currentWhDestStock = getProductStockInWarehouse(effectiveDestProduct.sku, selectedWarehouseId);
         const newWhDestStock = currentWhDestStock + netResultingUnits;
-        const newGlobalDestStock = (selectedDestinationProduct.quantity || 0) + netResultingUnits;
+        const newGlobalDestStock = (effectiveDestProduct.quantity || 0) + netResultingUnits;
 
         try {
           await supabase.from('inventory_stock').upsert({
-            sku: selectedDestinationProduct.sku,
+            sku: effectiveDestProduct.sku,
             warehouse_id: selectedWarehouseId,
             quantity: newWhDestStock
           }, { onConflict: 'sku,warehouse_id' });
@@ -1435,9 +1466,9 @@ export default function FractionAndDischargesTab() {
             .from('inventory')
             .update({ 
               quantity: newGlobalDestStock,
-              cost: unitCostResulting > 0 ? unitCostResulting : selectedDestinationProduct.cost
+              cost: unitCostResulting > 0 ? unitCostResulting : effectiveDestProduct.cost
             })
-            .eq('sku', selectedDestinationProduct.sku);
+            .eq('sku', effectiveDestProduct.sku);
         } catch (errDstUpd) {
           console.warn('Update inventory destination warning:', errDstUpd);
         }
@@ -1445,7 +1476,7 @@ export default function FractionAndDischargesTab() {
         // Registrar entrada Kardex
         try {
           await supabase.from('kardex').insert({
-            sku: selectedDestinationProduct.sku,
+            sku: effectiveDestProduct.sku,
             movement_type: 'FRACCIONAMIENTO_ENTRADA',
             location: warehouseName,
             document_ref: docRef,
@@ -2030,16 +2061,130 @@ export default function FractionAndDischargesTab() {
                   )}
                 </div>
 
-                {/* PASO 2: Selección Inteligente de Fracción (0.50, 0.25, 3/8, 1/32...) */}
+                {/* PASO 2: Selección Inteligente de Fracción, Envases y Extras */}
                 <div className="p-4 rounded-xl border border-indigo-500/30 bg-indigo-500/5 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full bg-indigo-500"></span> 2. Fracción Comercial a Obtener
+                      <span className="w-2.5 h-2.5 rounded-full bg-indigo-500"></span> 2. Fracción, Envases y Extras
                     </span>
                     <Badge className="bg-indigo-600 text-white text-[10px] font-mono">
                       {parsedFractionInfo.label}
                     </Badge>
                   </div>
+
+                  {/* Si está en Consumo en Producción: Receta / Orden + Preset de Envase integrado aquí mismo */}
+                  {fractionFlow === 'PRODUCCION' && (
+                    <div className="p-3 rounded-xl bg-card border border-amber-500/30 space-y-3">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-amber-500"></span> Receta / Orden de Producción *
+                        </Label>
+                        {recipes.length > 0 ? (
+                          <Select value={selectedRecipeId} onValueChange={setSelectedRecipeId}>
+                            <SelectTrigger className="h-9 text-xs rounded-xl">
+                              <SelectValue placeholder="Seleccionar receta industrial..." />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {recipes.map(r => (
+                                <SelectItem key={r.id} value={r.id} className="text-xs">
+                                  {r.name} (Produce: {r.targetName})
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : (
+                          <Input 
+                            value={selectedRecipeId} 
+                            onChange={e => setSelectedRecipeId(e.target.value)}
+                            placeholder="Escribe el nombre o código de la orden/fórmula..."
+                            className="h-9 text-xs rounded-xl"
+                          />
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-border/60 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Label className="text-[11px] font-bold text-foreground flex items-center gap-1.5">
+                            <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
+                            Preset Rápido de Envase / Tapa / Extra (Opcional)
+                          </Label>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+                          <div className="md:col-span-5">
+                            <Select
+                              value={selectedPresetId}
+                              onValueChange={(val) => {
+                                handleApplyPackagingPreset(val);
+                                const found = packagingPresets.find((p) => p.id === val);
+                                if (found && selectedFractionText) {
+                                  handleUpdateFractionRowSupply(selectedFractionText, 'packageSku', found.packageSku || 'none');
+                                  handleUpdateFractionRowSupply(selectedFractionText, 'capSku', found.capSku || 'none');
+                                  handleUpdateFractionRowSupply(selectedFractionText, 'extraSku', found.extraSku || 'none');
+                                }
+                              }}
+                            >
+                              <SelectTrigger className="h-8 text-xs rounded-lg">
+                                <SelectValue placeholder="Seleccionar preset guardado..." />
+                              </SelectTrigger>
+                              <SelectContent className="max-h-52">
+                                <SelectItem value="none" className="text-xs">Personalizado / Ninguno</SelectItem>
+                                {packagingPresets.map((preset) => (
+                                  <SelectItem key={preset.id} value={preset.id} className="text-xs">
+                                    {preset.name} (+${getPresetEstimatedCost(preset).toFixed(2)})
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="md:col-span-4">
+                            <Input
+                              placeholder="Nombre del preset (ej. Kit 1/4)"
+                              value={presetNameInput}
+                              onChange={(e) => setPresetNameInput(e.target.value)}
+                              className="h-8 text-xs rounded-lg"
+                            />
+                          </div>
+                          <div className="md:col-span-3 flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={isSavingPreset || !presetNameInput.trim()}
+                              onClick={handleSaveNewPackagingPreset}
+                              className="h-8 text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg flex-1 px-2"
+                            >
+                              <Plus className="h-3.5 w-3.5 mr-1" /> Guardar
+                            </Button>
+                            {selectedPresetId !== 'none' && (
+                              <>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={isSavingPreset || !presetNameInput.trim()}
+                                  onClick={handleUpdateCurrentPackagingPreset}
+                                  className="h-8 text-[11px] font-bold rounded-lg px-2"
+                                  title="Actualizar preset seleccionado"
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={isSavingPreset}
+                                  onClick={handleDeleteCurrentPackagingPreset}
+                                  className="h-8 w-8 p-0 text-rose-500 hover:bg-rose-500/10 rounded-lg"
+                                  title="Eliminar preset"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Solo Fracciones Habilitadas para este Producto Padre */}
                   <div className="space-y-2.5">
@@ -2048,7 +2193,7 @@ export default function FractionAndDischargesTab() {
                         Fracciones Habilitadas para este Producto ({MEASURE_UNITS_CATALOG[selectedBaseMeasure]?.label})
                       </Label>
                       <span className="text-[10px] text-muted-foreground">
-                        Solo estas medidas aparecerán al facturar
+                        Solo estas medidas aparecerán al facturar o producir
                       </span>
                     </div>
 
@@ -2101,16 +2246,16 @@ export default function FractionAndDischargesTab() {
                       })}
                     </div>
 
-                    {/* MATRIZ DE VINCULACIÓN DE ENVASES SEGÚN CADA MEDIDA DE FRACCIÓN (ÁREA VENTA) */}
-                    {fractionFlow === 'VENTA' && selectedSourceProduct && enabledProductFractions.length > 0 && (
+                    {/* MATRIZ UNIFICADA DE ENVASES, TAPAS, EXTRAS Y PVP POR MEDIDA DE FRACCIÓN */}
+                    {selectedSourceProduct && enabledProductFractions.length > 0 && (
                       <div className="mt-3 rounded-xl border border-indigo-500/30 bg-card overflow-hidden shadow-sm">
                         <div className="px-3.5 py-2.5 bg-indigo-500/10 border-b border-indigo-500/20 flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <h4 className="text-xs font-black text-indigo-700 dark:text-indigo-300 uppercase tracking-wide flex items-center gap-1.5">
-                              <PackageOpen size={14} /> Envases y PVP Vinculados por Medida de Fracción
+                              <PackageOpen size={14} /> Envases, Tapas, Extras y PVP por Medida
                             </h4>
                             <p className="text-[10.5px] text-muted-foreground">
-                              Asigna el envase y tapa exactos para cada medida (ej. 1/2 → bote 1/2, 1/4 → bote 1/4). Al vender en POS se descuentan automáticamente.
+                              Asigna envase, tapa y complemento extra para cada medida en un solo lugar. Al vender o fraccionar se descuentan automáticamente.
                             </p>
                           </div>
                           <Button
@@ -2121,7 +2266,7 @@ export default function FractionAndDischargesTab() {
                             className="h-8 px-3.5 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black rounded-xl gap-1.5 shrink-0"
                           >
                             {isSavingRule ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                            Guardar Fracciones y Envases
+                            Guardar Fracciones e Insumos
                           </Button>
                         </div>
 
@@ -2130,8 +2275,9 @@ export default function FractionAndDischargesTab() {
                             <TableHeader className="bg-muted/40">
                               <TableRow>
                                 <TableHead className="text-[10px] font-black uppercase py-2 px-3 w-24">Medida</TableHead>
-                                <TableHead className="text-[10px] font-black uppercase py-2 px-2">Envase / Bote para esta medida</TableHead>
+                                <TableHead className="text-[10px] font-black uppercase py-2 px-2">Envase / Bote</TableHead>
                                 <TableHead className="text-[10px] font-black uppercase py-2 px-2">Tapa / Cierre</TableHead>
+                                <TableHead className="text-[10px] font-black uppercase py-2 px-2">Extra / Aditivo</TableHead>
                                 <TableHead className="text-right text-[10px] font-black uppercase py-2 px-2 w-20">Insumos</TableHead>
                                 <TableHead className="text-right text-[10px] font-black uppercase py-2 px-3 w-28">PVP Final ($)</TableHead>
                               </TableRow>
@@ -2143,7 +2289,7 @@ export default function FractionAndDischargesTab() {
                                 const currentPvp = opt.customSalePrice !== undefined ? opt.customSalePrice : suggestedPvp;
                                 return (
                                   <TableRow key={`bind-${opt.fractionText}`} className="border-b border-border/50">
-                                    <TableCell className="py-2 px-3 font-mono font-black text-xs text-indigo-600 dark:text-indigo-400">
+                                    <TableCell className="py-2 px-3 font-mono font-black text-xs text-indigo-600 dark:text-indigo-400 whitespace-nowrap">
                                       {opt.fractionText} {MEASURE_UNITS_CATALOG[selectedBaseMeasure]?.shortLabel}
                                     </TableCell>
                                     <TableCell className="py-2 px-2">
@@ -2151,7 +2297,7 @@ export default function FractionAndDischargesTab() {
                                         value={opt.fixedSupplies?.packageSku || 'none'}
                                         onValueChange={val => handleUpdateFractionRowSupply(opt.fractionText, 'packageSku', val)}
                                       >
-                                        <SelectTrigger className="h-8 text-[11px] rounded-lg min-w-[160px]">
+                                        <SelectTrigger className="h-8 text-[11px] rounded-lg min-w-[145px]">
                                           <SelectValue placeholder="Sin envase..." />
                                         </SelectTrigger>
                                         <SelectContent className="max-h-56">
@@ -2171,11 +2317,31 @@ export default function FractionAndDischargesTab() {
                                         value={opt.fixedSupplies?.capSku || 'none'}
                                         onValueChange={val => handleUpdateFractionRowSupply(opt.fractionText, 'capSku', val)}
                                       >
-                                        <SelectTrigger className="h-8 text-[11px] rounded-lg min-w-[140px]">
+                                        <SelectTrigger className="h-8 text-[11px] rounded-lg min-w-[130px]">
                                           <SelectValue placeholder="Sin tapa..." />
                                         </SelectTrigger>
                                         <SelectContent className="max-h-56">
                                           <SelectItem value="none" className="text-xs">Sin tapa / incluida</SelectItem>
+                                          {products
+                                            .filter(p => p.sku !== sourceSku)
+                                            .map(p => (
+                                              <SelectItem key={p.sku} value={p.sku} className="text-xs">
+                                                [{p.sku}] {p.name} (+${Number(p.cost || 0).toFixed(2)})
+                                              </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                      </Select>
+                                    </TableCell>
+                                    <TableCell className="py-2 px-2">
+                                      <Select
+                                        value={opt.fixedSupplies?.extraSku || 'none'}
+                                        onValueChange={val => handleUpdateFractionRowSupply(opt.fractionText, 'extraSku', val)}
+                                      >
+                                        <SelectTrigger className="h-8 text-[11px] rounded-lg min-w-[135px]">
+                                          <SelectValue placeholder="Sin extra..." />
+                                        </SelectTrigger>
+                                        <SelectContent className="max-h-56">
+                                          <SelectItem value="none" className="text-xs">Sin extra</SelectItem>
                                           {products
                                             .filter(p => p.sku !== sourceSku)
                                             .map(p => (
@@ -2260,368 +2426,13 @@ export default function FractionAndDischargesTab() {
                   </div>
                 </div>
 
-                {/* En modo VENTA: atajo limpio que colapsa Paso 3 y Paso 4 manuales si ya se configuró en Paso 1 y 2 */}
-                {fractionFlow === 'VENTA' && (
-                  <div className="p-3.5 rounded-xl border border-indigo-500/30 bg-indigo-500/[0.04] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-bold text-foreground">
-                        ¿Ya configuraste el producto y sus fracciones en el Paso 1 y 2?
-                      </div>
-                      <p className="text-[11px] text-muted-foreground">
-                        Los pasos 3 y 4 son solo para envasado manual o insumos extra. Puedes fijar tu regla aquí o desplegarlos si los necesitas.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setShowManualVentaSteps((v) => !v)}
-                        className="h-8 text-[11px] font-bold rounded-xl"
-                      >
-                        {showManualVentaSteps ? 'Ocultar Pasos 3 y 4' : 'Mostrar Pasos 3 y 4 (Manual)'}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={!selectedSourceProduct || isSavingRule}
-                        onClick={handleSaveCurrentProductRule}
-                        className="h-8 px-3.5 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold rounded-xl gap-1.5"
-                      >
-                        {isSavingRule ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                        Guardar Regla de Venta
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                {/* PASO 3: Producto Destino y Envasado */}
-                {(fractionFlow !== 'VENTA' || showManualVentaSteps) && (fractionFlow === 'VENTA' ? (
-                  <div className="p-4 rounded-xl border border-border/70 bg-muted/15 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-2">
-                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> 3. Producto Resultante (Presentación en Tienda)
-                      </span>
-                      {selectedDestinationProduct && (
-                        <Badge variant="outline" className="text-[10px] font-mono text-emerald-500 border-emerald-500/30">
-                          Stock Actual: {getProductStockInWarehouse(selectedDestinationProduct.sku, selectedWarehouseId)} uds
-                        </Badge>
-                      )}
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-muted-foreground">Producto Hijo a Cargar en Inventario *</Label>
-                      <Select value={destinationSku} onValueChange={handleDestinationProductChange}>
-                        <SelectTrigger className="h-9 text-xs rounded-xl">
-                          <SelectValue placeholder="Seleccionar producto hijo fraccionado..." />
-                        </SelectTrigger>
-                        <SelectContent className="max-h-56">
-                          {products.filter(p => p.sku !== sourceSku).map(p => {
-                            const stockInWh = getProductStockInWarehouse(p.sku, selectedWarehouseId);
-                            return (
-                              <SelectItem key={p.sku} value={p.sku} className="text-xs">
-                                [{p.sku}] {p.name} (Stock: {stockInWh} {p.unit || 'uds'}) - PVP: ${Number(p.price || 0).toFixed(2)}
-                              </SelectItem>
-                            );
-                          })}
-                        </SelectContent>
-                      </Select>
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
-                        <p className="text-[10px] text-muted-foreground">
-                          {selectedDestinationProduct ? `✅ Vinculado a: ${selectedDestinationProduct.name} (PVP: ${Number(selectedDestinationProduct.price || 0).toFixed(2)})` : '¿No existe aún esta fracción en el inventario? Créala con 1 clic:'}
-                        </p>
-                        {selectedSourceProduct && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={isCreatingChild}
-                            onClick={handleCreateChildProduct}
-                            className="h-7 text-[11px] font-bold border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 rounded-lg shrink-0 gap-1"
-                          >
-                            {isCreatingChild ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
-                            Crear "{selectedFractionText} Gal" en 1 Clic
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="p-4 rounded-xl border border-border/70 bg-muted/15 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-2">
-                        <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span> 3. Vincular a Fórmula o Receta Industrial
-                      </span>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-muted-foreground">Receta / Orden de Producción *</Label>
-                      {recipes.length > 0 ? (
-                        <Select value={selectedRecipeId} onValueChange={setSelectedRecipeId}>
-                          <SelectTrigger className="h-9 text-xs rounded-xl">
-                            <SelectValue placeholder="Seleccionar receta industrial..." />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {recipes.map(r => (
-                              <SelectItem key={r.id} value={r.id} className="text-xs">
-                                {r.name} (Produce: {r.targetName})
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      ) : (
-                        <Input 
-                          value={selectedRecipeId} 
-                          onChange={e => setSelectedRecipeId(e.target.value)}
-                          placeholder="Escribe el nombre o código de la orden/fórmula..."
-                          className="h-9 text-xs rounded-xl"
-                        />
-                      )}
-                    </div>
-                  </div>
-                ))}
-
-                {/* PASO 4: BOM de Envasado & Insumos Complementarios (Botes, Tapas, Extras) */}
-                {(fractionFlow !== 'VENTA' || showManualVentaSteps) && (
-                <div className="p-4 rounded-xl border border-border/70 bg-muted/15 space-y-3">
+                {/* PASO 3: Merma y Trazabilidad (Opcional) */}
+                <div className="p-4 rounded-xl border border-border/70 bg-muted/10 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-2">
-                      <PackageOpen className="h-4 w-4 text-primary" /> 4. Insumos & Envases Utilizados (Opcional)
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> 3. Merma y Trazabilidad (Opcional)
                     </span>
-                    <Badge variant="secondary" className="text-[10px]">
-                      BOM de Envasado
-                    </Badge>
                   </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    Selecciona los botes vacíos, tapas o aditivos que se consumirán. El sistema descontará <strong>{netResultingUnits} unidades</strong> de cada insumo y sumará su costo al producto final.
-                  </p>
-
-                  {/* Selector rápido de Presets guardables (solo en modo Consumo en Producción, sin alterar Fraccionar para Venta) */}
-                  {fractionFlow === 'PRODUCCION' && (
-                    <div className="p-3 rounded-xl bg-card border border-border/80 space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Label className="text-[11px] font-bold text-foreground flex items-center gap-1.5">
-                          <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
-                          Preset de Envase / Insumos Extras (Producción)
-                        </Label>
-                        <span className="text-[10px] text-muted-foreground">
-                          Guarda solo Bote, Tapa e Insumo Extra (fracciones y tintes quedan libres)
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
-                        <div className="md:col-span-5">
-                          <Select value={selectedPresetId} onValueChange={handleApplyPackagingPreset}>
-                            <SelectTrigger className="h-8 text-xs rounded-lg">
-                              <SelectValue placeholder="Seleccionar preset guardado..." />
-                            </SelectTrigger>
-                            <SelectContent className="max-h-52">
-                              <SelectItem value="none" className="text-xs">Personalizado / Ninguno</SelectItem>
-                              {packagingPresets.map((preset) => (
-                                <SelectItem key={preset.id} value={preset.id} className="text-xs">
-                                  {preset.name} (+${getPresetEstimatedCost(preset).toFixed(2)})
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-
-                        <div className="md:col-span-4">
-                          <Input
-                            placeholder="Nombre del preset (ej. Kit 1/4 Galón)"
-                            value={presetNameInput}
-                            onChange={(e) => setPresetNameInput(e.target.value)}
-                            className="h-8 text-xs rounded-lg"
-                          />
-                        </div>
-
-                        <div className="md:col-span-3 flex items-center gap-1.5">
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={isSavingPreset || !presetNameInput.trim()}
-                            onClick={handleSaveNewPackagingPreset}
-                            className="h-8 text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg flex-1 px-2"
-                            title="Guardar como nuevo preset"
-                          >
-                            <Plus className="h-3.5 w-3.5 mr-1" /> Guardar
-                          </Button>
-                          {selectedPresetId !== 'none' && (
-                            <>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={isSavingPreset || !presetNameInput.trim()}
-                                onClick={handleUpdateCurrentPackagingPreset}
-                                className="h-8 text-[11px] font-bold rounded-lg px-2"
-                                title="Actualizar preset seleccionado"
-                              >
-                                <RefreshCw className="h-3 w-3" />
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                disabled={isSavingPreset}
-                                onClick={handleDeleteCurrentPackagingPreset}
-                                className="h-8 w-8 p-0 text-rose-500 hover:bg-rose-500/10 rounded-lg"
-                                title="Eliminar preset"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {/* Envase / Bote */}
-                    <div className="space-y-1">
-                      <Label className="text-[11px] text-muted-foreground flex justify-between">
-                        <span>Bote / Envase Vacío</span>
-                        {selectedPackageProduct && (
-                          <span className={`text-[10px] font-mono ${isPackageStockInsufficient ? 'text-rose-500 font-bold' : 'text-muted-foreground'}`}>
-                            Stock: {packageStockInWh}
-                          </span>
-                        )}
-                      </Label>
-                      <Select value={selectedPackageSku} onValueChange={setSelectedPackageSku}>
-                        <SelectTrigger className="h-8 text-xs rounded-lg">
-                          <SelectValue placeholder="Sin envase..." />
-                        </SelectTrigger>
-                        <SelectContent className="max-h-48">
-                          <SelectItem value="none" className="text-xs">Ninguno / Ya incluido</SelectItem>
-                          {products.filter(p => p.sku !== sourceSku && p.sku !== destinationSku).map(p => (
-                            <SelectItem key={p.sku} value={p.sku} className="text-xs">
-                              [{p.sku}] {p.name} (+${Number(p.cost || 0).toFixed(2)})
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      {isPackageStockInsufficient && (
-                        <span className="text-[10px] text-rose-500 block font-semibold">Stock insuficiente de botes</span>
-                      )}
-                    </div>
-
-                    {/* Tapa / Cierre */}
-                    <div className="space-y-1">
-                      <Label className="text-[11px] text-muted-foreground flex justify-between">
-                        <span>Tapa / Cierre</span>
-                        {selectedCapProduct && (
-                          <span className={`text-[10px] font-mono ${isCapStockInsufficient ? 'text-rose-500 font-bold' : 'text-muted-foreground'}`}>
-                            Stock: {capStockInWh}
-                          </span>
-                        )}
-                      </Label>
-                      <Select value={selectedCapSku} onValueChange={setSelectedCapSku}>
-                        <SelectTrigger className="h-8 text-xs rounded-lg">
-                          <SelectValue placeholder="Sin tapa..." />
-                        </SelectTrigger>
-                        <SelectContent className="max-h-48">
-                          <SelectItem value="none" className="text-xs">Ninguna / Ya incluida</SelectItem>
-                          {products.filter(p => p.sku !== sourceSku && p.sku !== destinationSku).map(p => (
-                            <SelectItem key={p.sku} value={p.sku} className="text-xs">
-                              [{p.sku}] {p.name} (+${Number(p.cost || 0).toFixed(2)})
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      {isCapStockInsufficient && (
-                        <span className="text-[10px] text-rose-500 block font-semibold">Stock insuficiente de tapas</span>
-                      )}
-                    </div>
-
-                    {/* Complemento / Aditivo / Extra */}
-                    <div className="space-y-1">
-                      <Label className="text-[11px] text-muted-foreground">
-                        Complemento / Aditivo (Extra)
-                      </Label>
-                      <Select value={selectedExtraSku} onValueChange={setSelectedExtraSku}>
-                        <SelectTrigger className="h-8 text-xs rounded-lg">
-                          <SelectValue placeholder="Sin complemento..." />
-                        </SelectTrigger>
-                        <SelectContent className="max-h-48">
-                          <SelectItem value="none" className="text-xs">Ninguno</SelectItem>
-                          {products.filter(p => p.sku !== sourceSku && p.sku !== destinationSku).map(p => (
-                            <SelectItem key={p.sku} value={p.sku} className="text-xs">
-                              [{p.sku}] {p.name} (+${Number(p.cost || 0).toFixed(2)})
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-
-                  {/* Cálculo de Precio de Venta con Insumos Fijos (Editable) y Guardado de Regla */}
-                  <div className="p-3 rounded-xl bg-card border border-indigo-500/30 space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
-                      <div className="p-2 rounded-lg bg-muted/40">
-                        <span className="text-muted-foreground block text-[10px]">Precio Base ({selectedFractionText}):</span>
-                        <span className="font-mono font-bold text-foreground">
-                          ${(Number(selectedSourceProduct?.price || 0) * parsedFractionInfo.factor).toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="p-2 rounded-lg bg-muted/40">
-                        <span className="text-muted-foreground block text-[10px]">+ Insumos Fijos:</span>
-                        <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
-                          +${unitPackagingCost.toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
-                        <span className="text-emerald-700 dark:text-emerald-400 block text-[10px] font-bold">PVP Sugerido Total:</span>
-                        <span className="font-mono font-black text-emerald-600 dark:text-emerald-400">
-                          ${suggestedSalePriceWithSupplies.toFixed(2)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-end justify-between gap-3">
-                      <div className="flex-1 space-y-1">
-                        <Label className="text-xs font-bold text-foreground">
-                          Precio de Venta Final para "{selectedFractionText} {MEASURE_UNITS_CATALOG[selectedBaseMeasure]?.shortLabel}" (Editable $)
-                        </Label>
-                        <div className="flex gap-2">
-                          <Input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={editableSalePrice}
-                            onChange={e => setEditableSalePrice(e.target.value)}
-                            placeholder={suggestedSalePriceWithSupplies.toFixed(2)}
-                            className="h-9 text-xs font-mono font-black text-emerald-600 dark:text-emerald-400"
-                          />
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setEditableSalePrice(suggestedSalePriceWithSupplies.toFixed(2))}
-                            className="h-9 text-[11px] font-bold shrink-0"
-                            title="Aplicar suma exacta de fracción + insumos"
-                          >
-                            Usar Sugerido
-                          </Button>
-                        </div>
-                      </div>
-
-                      <Button
-                        type="button"
-                        disabled={!selectedSourceProduct || isSavingRule}
-                        onClick={handleSaveCurrentProductRule}
-                        className="h-9 px-4 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm shrink-0 gap-1.5"
-                      >
-                        {isSavingRule ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                        Fijar Insumos, Fracciones y PVP
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-                )}
-
-                {/* PASO 5: Merma y Trazabilidad */}
-                <div className="p-4 rounded-xl border border-border/70 bg-muted/10 space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <input 

@@ -34,7 +34,7 @@ function FinanzasContent() {
   const queryTab = searchParams?.get('tab');
   const [activeTab, setActiveTab] = useState(queryTab || 'cxc');
   const [cxcSubView, setCxcSubView] = useState<'cartera' | 'scoring'>('cartera');
-  const [cxpSubView, setCxpSubView] = useState<'facturas' | 'autorizar' | 'cruce'>('facturas');
+  const [cxpSubView, setCxpSubView] = useState<'facturas' | 'cruce'>('facturas');
   const [bankingSubView, setBankingSubView] = useState<'cuentas' | 'conciliacion' | 'txt'>('cuentas');
 
   useEffect(() => {
@@ -140,15 +140,7 @@ function FinanzasContent() {
               onClick={() => setCxpSubView('facturas')}
               className="rounded-xl text-xs h-8 font-bold gap-1.5"
             >
-              <Receipt size={14} /> Facturas por Pagar
-            </Button>
-            <Button
-              size="sm"
-              variant={cxpSubView === 'autorizar' ? 'default' : 'ghost'}
-              onClick={() => setCxpSubView('autorizar')}
-              className="rounded-xl text-xs h-8 font-bold gap-1.5"
-            >
-              <ShieldCheck size={14} /> Autorizar Pagos y Disponibilidad
+              <ShieldCheck size={14} /> Facturas por Pagar y Autorización
             </Button>
             <Button
               size="sm"
@@ -160,9 +152,7 @@ function FinanzasContent() {
             </Button>
           </div>
           {cxpSubView === 'facturas' ? (
-            <CxpTab onGoToAutorizar={() => setCxpSubView('autorizar')} />
-          ) : cxpSubView === 'autorizar' ? (
-            <InvoiceCrossTab mode="autorizar" />
+            <CxpTab />
           ) : (
             <InvoiceCrossTab mode="cruce" />
           )}

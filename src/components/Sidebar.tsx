@@ -90,15 +90,15 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   };
 
   const menuItems: SidebarItem[] = [
-    { id: 'billing', title: 'Facturación', path: '/billing', icon: <ShoppingCart size={18} /> },
-    { id: 'directorio', title: 'Directorio Comercial', path: '/directorio', icon: <Building2 size={18} /> },
-    { id: 'logistica', title: 'Logística de Stock', path: '/logistica', icon: <Package size={18} /> },
-    { id: 'compras', title: 'Abastecimiento', path: '/compras', icon: <Truck size={18} /> },
-    { id: 'finanzas', title: 'Finanzas y Créditos', path: '/finanzas', icon: <CalendarClock size={18} /> },
-    { id: 'institutional', title: 'Institucional', path: '/institutional', icon: <Building size={18} /> },
+    { id: 'billing', title: 'Facturación', path: '/billing', icon: <ShoppingCart size={18} className="text-sky-500 dark:text-sky-400 drop-shadow-[0_0_6px_rgba(56,189,248,0.65)]" /> },
+    { id: 'directorio', title: 'Directorio Comercial', path: '/directorio', icon: <Building2 size={18} className="text-indigo-500 dark:text-indigo-400 drop-shadow-[0_0_6px_rgba(129,140,248,0.65)]" /> },
+    { id: 'logistica', title: 'Logística de Stock', path: '/logistica', icon: <Package size={18} className="text-rose-500 dark:text-rose-400 drop-shadow-[0_0_6px_rgba(251,113,133,0.65)]" /> },
+    { id: 'compras', title: 'Abastecimiento', path: '/compras', icon: <Truck size={18} className="text-emerald-500 dark:text-emerald-400 drop-shadow-[0_0_6px_rgba(52,211,153,0.65)]" /> },
+    { id: 'finanzas', title: 'Finanzas y Créditos', path: '/finanzas', icon: <CalendarClock size={18} className="text-amber-500 dark:text-amber-400 drop-shadow-[0_0_6px_rgba(251,191,36,0.65)]" /> },
+    { id: 'institutional', title: 'Institucional', path: '/institutional', icon: <Building size={18} className="text-cyan-500 dark:text-cyan-400 drop-shadow-[0_0_6px_rgba(34,211,238,0.6)]" /> },
     { id: 'crm', title: 'CRM Comercial', path: '/crm', icon: <Sparkles size={18} className="text-amber-400 drop-shadow-[0_0_6px_rgba(245,158,11,0.8)]" /> },
-    { id: 'accounting', title: 'Contabilidad', path: '/accounting', icon: <BarChart3 size={18} /> },
-    { id: 'management', title: 'Gerencia', path: '/management', icon: <ShieldCheck size={18} /> },
+    { id: 'accounting', title: 'Contabilidad', path: '/accounting', icon: <BarChart3 size={18} className="text-blue-500 dark:text-blue-400 drop-shadow-[0_0_6px_rgba(96,165,250,0.65)]" /> },
+    { id: 'management', title: 'Gerencia', path: '/management', icon: <ShieldCheck size={18} className="text-violet-500 dark:text-violet-400 drop-shadow-[0_0_6px_rgba(167,139,250,0.65)]" /> },
   ];
 
   // Permissions checking helper

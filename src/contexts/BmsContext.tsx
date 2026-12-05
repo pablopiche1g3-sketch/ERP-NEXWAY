@@ -62,6 +62,16 @@ export interface GuideTask {
   secondaryActionPath?: string;
 }
 
+export interface ActiveTransferSummary {
+  id: string;
+  correlativo: string;
+  origen: string;
+  destino: string;
+  estado: string;
+  itemsCount: number;
+  itemsSummary: string;
+}
+
 export interface BmsStats {
   branchesCount: number;
   productsCount: number;
@@ -78,6 +88,9 @@ export interface BmsStats {
   pendingOrdersCount: number;
   pendingTransfersCount: number;
   inTransitTransfersCount: number;
+  bmsRestockRequestsCount?: number;
+  bmsRestockRequestsList?: any[];
+  activeTransfersList?: ActiveTransferSummary[];
   criticalProductsList?: CriticalProductItem[];
   stagnantProductsList?: StagnantProductItem[];
   pendingOrdersDetails?: PendingOrderDetail[];
@@ -159,6 +172,9 @@ const defaultStats: BmsStats = {
   pendingOrdersCount: 0,
   pendingTransfersCount: 0,
   inTransitTransfersCount: 0,
+  bmsRestockRequestsCount: 0,
+  bmsRestockRequestsList: [],
+  activeTransfersList: [],
   criticalProductsList: [],
   stagnantProductsList: [],
   pendingOrdersDetails: []
@@ -295,7 +311,9 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         salesTodayRes,
         closingTodayRes,
         sales30dRes,
-        transfersRes,
+        circuitTransfersRes,
+        legacyTransfersRes,
+        restockCfgRes,
         customersRes
       ] = await Promise.all([
         supabase.auth.getUser(),
@@ -307,7 +325,9 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         supabase.from('sales').select('id, total').neq('status', 'CANCELADA').gte('created_at', todayStr),
         supabase.from('daily_closings').select('id').gte('date', todayStr).limit(1),
         supabase.from('sales_items').select('sku, sales!inner(created_at, status)').neq('sales.status', 'CANCELADA').gte('sales.created_at', limitDate.toISOString()).limit(500),
-        supabase.from('transfers').select('status').limit(100),
+        supabase.from('traslados_circuito').select('id, correlativo, origen_nombre, destino_nombre, estado, items, total_items, created_at').in('estado', ['SOLICITADO', 'EN_PICKING', 'DESPACHADO']).order('created_at', { ascending: false }).limit(50),
+        supabase.from('transfers').select('id, status').limit(100),
+        supabase.from('system_config').select('value').eq('key', 'bms_restock_requests').maybeSingle(),
         supabase.from('customers').select('id, name, credit_limit').order('created_at', { ascending: false }).limit(20)
       ]);
 
@@ -449,23 +469,66 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       const stagnantCount = stagnantProductsList.length;
       const stagnantCapitalTotal = stagnantProductsList.reduce((acc, it) => acc + it.tiedCapital, 0);
 
-      // 6.5 Auditar traslados (usando tabla transfers + respaldo local)
+      // 6.5 Auditar traslados entre tiendas (traslados_circuito + respaldo local + tabla legacy transfers)
       let pendingTransfers = 0;
       let inTransitTransfers = 0;
+      const activeTransfersList: ActiveTransferSummary[] = [];
       try {
-        const trData = transfersRes?.data;
-        if (trData && trData.length > 0) {
-          pendingTransfers = trData.filter((t: any) => t.status === 'PETICION' || t.status === 'SOLICITADO' || t.status === 'EN_PICKING').length;
-          inTransitTransfers = trData.filter((t: any) => t.status === 'ENVIADO' || t.status === 'DESPACHADO').length;
-        } else if (typeof window !== 'undefined') {
+        let circuitRows: any[] = Array.isArray(circuitTransfersRes?.data) ? circuitTransfersRes.data : [];
+        if (circuitRows.length === 0 && typeof window !== 'undefined') {
           const localTr = localStorage.getItem('nexway_circuit_transfers');
           if (localTr) {
             const parsed = JSON.parse(localTr);
-            pendingTransfers = (parsed || []).filter((t: any) => t.estado === 'SOLICITADO' || t.estado === 'EN_PICKING').length;
-            inTransitTransfers = (parsed || []).filter((t: any) => t.estado === 'DESPACHADO').length;
+            if (Array.isArray(parsed)) {
+              circuitRows = parsed.filter((t: any) =>
+                ['SOLICITADO', 'EN_PICKING', 'DESPACHADO'].includes(String(t?.estado || '').toUpperCase())
+              );
+            }
+          }
+        }
+
+        if (circuitRows.length > 0) {
+          circuitRows.forEach((t: any) => {
+            const st = String(t?.estado || '').toUpperCase();
+            if (st === 'SOLICITADO' || st === 'EN_PICKING') pendingTransfers++;
+            if (st === 'DESPACHADO') inTransitTransfers++;
+            const itemsArr = Array.isArray(t?.items) ? t.items : [];
+            const totalUnits =
+              Number(t?.total_items || 0) ||
+              itemsArr.reduce((sum: number, it: any) => sum + (Number(it?.cantidad_solicitada || it?.cantidad || 0) || 0), 0);
+            const firstItems = itemsArr
+              .slice(0, 2)
+              .map((it: any) => `${it?.nombre || it?.sku || 'Ítem'} (${it?.cantidad_solicitada || it?.cantidad || 1})`)
+              .join(', ');
+            activeTransfersList.push({
+              id: String(t?.id || t?.correlativo || Math.random()),
+              correlativo: String(t?.correlativo || 'TRA-PEND'),
+              origen: String(t?.origen_nombre || 'Bodega Origen'),
+              destino: String(t?.destino_nombre || 'Tienda Destino'),
+              estado: st,
+              itemsCount: totalUnits || itemsArr.length || 1,
+              itemsSummary: firstItems || `${itemsArr.length || 1} línea(s)`,
+            });
+          });
+        } else {
+          const trData = legacyTransfersRes?.data;
+          if (trData && trData.length > 0) {
+            pendingTransfers = trData.filter((t: any) => t.status === 'PETICION' || t.status === 'SOLICITADO' || t.status === 'EN_PICKING').length;
+            inTransitTransfers = trData.filter((t: any) => t.status === 'ENVIADO' || t.status === 'DESPACHADO').length;
           }
         }
       } catch {}
+
+      // 6.6 Cargar solicitudes de reabastecimiento enviadas al BMS desde Traslados (Global todas las tiendas)
+      let reqList: any[] = [];
+      try {
+        reqList = Array.isArray(restockCfgRes?.data?.value)
+          ? restockCfgRes.data.value.filter((r: any) => r && r.status !== 'completed')
+          : [];
+        setBmsRestockQueue(reqList);
+      } catch {}
+
+      const extraRestockEstimated = reqList.reduce((acc, r: any) => acc + (Number(r?.total_estimado || 0) || 0), 0);
 
       setStats({
         branchesCount: branchesCount || 0,
@@ -474,7 +537,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         zeroStockNames: zeroStockNamesStr,
         stagnantProductsCount: stagnantCount,
         stagnantCapitalTotal: parseFloat(stagnantCapitalTotal.toFixed(2)),
-        estimatedRestockCost: parseFloat(estimatedRestockCost.toFixed(2)),
+        estimatedRestockCost: parseFloat((estimatedRestockCost + extraRestockEstimated).toFixed(2)),
         todaySalesCount,
         todaySalesTotal: parseFloat(todaySalesTotal.toFixed(2)),
         hasSalesToday: todaySalesCount > 0,
@@ -483,23 +546,13 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         pendingOrdersCount: pendingOrdersCount,
         pendingTransfersCount: pendingTransfers,
         inTransitTransfersCount: inTransitTransfers,
+        bmsRestockRequestsCount: reqList.length,
+        bmsRestockRequestsList: reqList,
+        activeTransfersList,
         criticalProductsList,
         stagnantProductsList,
         pendingOrdersDetails
       });
-
-      // 6.5 Cargar solicitudes de reabastecimiento enviadas al BMS desde Traslados
-      try {
-        const { data: restockCfg } = await supabase
-          .from('system_config')
-          .select('value')
-          .eq('key', 'bms_restock_requests')
-          .maybeSingle();
-        const reqList = Array.isArray(restockCfg?.value)
-          ? restockCfg.value.filter((r: any) => r && r.status !== 'completed')
-          : [];
-        setBmsRestockQueue(reqList);
-      } catch {}
 
       // 7. Mapear clientes y sucursales reales (ya cargados en paralelo)
       const newLocations: MapLocation[] = [];
@@ -544,12 +597,25 @@ export function BmsProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     auditSystem();
+    const handleRefresh = () => {
+      auditSystem();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('bms-restock-updated', handleRefresh);
+      window.addEventListener('branchChanged', handleRefresh);
+    }
     const interval = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         auditSystem();
       }
     }, 15 * 60 * 1000);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('bms-restock-updated', handleRefresh);
+        window.removeEventListener('branchChanged', handleRefresh);
+      }
+    };
   }, []);
 
   // Generar tareas y pasos lógicos dinámicos basados en la auditoría (El motor del BMS)
@@ -645,26 +711,38 @@ export function BmsProvider({ children }: { children: ReactNode }) {
     }
 
     if (stats.pendingTransfersCount > 0) {
+      const pendingTrList = (stats.activeTransfersList || []).filter(
+        t => t.estado === 'SOLICITADO' || t.estado === 'EN_PICKING'
+      );
       list.push({
         id: 'ops_pending_transfers',
-        title: `📦 Requisiciones de Traslado Pendientes (${stats.pendingTransfersCount})`,
-        description: 'Solicitudes de reabastecimiento entre bodegas en espera de picking y despacho.',
+        title: `📦 Solicitudes de Traslado entre Tiendas (${stats.pendingTransfersCount})`,
+        description: 'Solicitudes enviadas entre sucursales en espera de preparación (picking) y despacho.',
         category: 'operations',
         status: 'pending',
         priority: 'ALTA',
-        actionLabel: 'Ir a Mesa de Despacho',
+        badgeText: `${stats.pendingTransfersCount} SOLICITUD(ES)`,
+        itemsPreview: pendingTrList.slice(0, 5).map(
+          t => `[${t.correlativo}] ${t.origen} ➔ ${t.destino} • ${t.itemsSummary} (${t.estado})`
+        ),
+        actionLabel: 'Atender Solicitudes',
         actionPath: '/logistica?tab=traslados'
       });
     }
 
     if (stats.inTransitTransfersCount > 0) {
+      const transitTrList = (stats.activeTransfersList || []).filter(t => t.estado === 'DESPACHADO');
       list.push({
         id: 'ops_intransit_transfers',
-        title: `🚚 Mercadería en Tránsito (${stats.inTransitTransfersCount})`,
-        description: 'Traslados despachados esperando confirmación de recepción física en bodega destino.',
+        title: `🚚 Mercadería en Tránsito entre Tiendas (${stats.inTransitTransfersCount})`,
+        description: 'Traslados ya despachados esperando confirmación de recepción en la tienda destino.',
         category: 'operations',
         status: 'pending',
         priority: 'URGENTE',
+        badgeText: `${stats.inTransitTransfersCount} EN RUTA`,
+        itemsPreview: transitTrList.slice(0, 5).map(
+          t => `[${t.correlativo}] ${t.origen} ➔ ${t.destino} • ${t.itemsSummary}`
+        ),
         actionLabel: 'Confirmar Recepción',
         actionPath: '/logistica?tab=traslados'
       });

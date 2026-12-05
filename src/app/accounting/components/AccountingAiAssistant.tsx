@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Sparkles,
   Send,
@@ -276,9 +277,9 @@ export function AccountingAiAssistant({
         </Badge>
       </Button>
 
-      {/* Panel flotante compacto en esquina inferior derecha para NO bloquear la pantalla de Contabilidad */}
-      {open && (
-        <div className="print:hidden fixed bottom-4 right-4 z-[92] w-[92vw] max-w-[395px] h-[520px] max-h-[78vh] rounded-2xl border border-border bg-card shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 duration-200">
+      {/* Panel flotante en Portal sobre document.body para NUNCA quedar debajo de tarjetas o tablas */}
+      {open && typeof document !== 'undefined' && createPortal(
+        <div className="print:hidden fixed bottom-3 right-3 left-3 sm:left-auto sm:bottom-5 sm:right-5 z-[140] sm:w-[395px] h-[510px] max-h-[78vh] rounded-2xl border border-border bg-card shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 duration-200">
           <div className="px-4 py-3 border-b border-border bg-muted/40 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <div className="p-1.5 rounded-lg bg-indigo-600 text-white shadow-sm shrink-0">
@@ -564,7 +565,8 @@ export function AccountingAiAssistant({
             <Send size={13} />
           </Button>
         </form>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

@@ -138,126 +138,126 @@ export default function Home() {
       title: 'Facturación', 
       description: 'Generar DTE y facturas', 
       path: '/billing', 
-      iconBg: 'bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400',
-      glowClass: 'hover:border-blue-500/50 hover:bg-blue-50/50 dark:hover:bg-blue-900/10',
-      icon: <ShoppingCart size={22} /> 
+      iconBg: 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 shadow-[0_0_16px_-3px_rgba(56,189,248,0.45)]',
+      glowClass: 'hover:border-sky-500/50 hover:bg-sky-50/50 dark:hover:bg-sky-900/10',
+      icon: <ShoppingCart size={22} className="drop-shadow-[0_0_6px_rgba(56,189,248,0.75)]" /> 
     },
     { 
       id: 'purchases', 
       title: 'Registro de Compra', 
       description: 'Entrada de mercadería', 
       path: '/compras', 
-      iconBg: 'bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400',
+      iconBg: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 shadow-[0_0_16px_-3px_rgba(52,211,153,0.45)]',
       glowClass: 'hover:border-emerald-500/50 hover:bg-emerald-50/50 dark:hover:bg-emerald-900/10',
-      icon: <Truck size={22} /> 
+      icon: <Truck size={22} className="drop-shadow-[0_0_6px_rgba(52,211,153,0.75)]" /> 
     },
     { 
       id: 'quotations', 
       title: 'Cotización', 
       description: 'Presupuestos para clientes', 
-path: '/billing?tab=cotizaciones', 
-      iconBg: 'bg-orange-100 text-orange-600 dark:bg-orange-900/30 dark:text-orange-400',
+      path: '/billing?tab=cotizaciones', 
+      iconBg: 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/30 shadow-[0_0_16px_-3px_rgba(251,146,60,0.45)]',
       glowClass: 'hover:border-orange-500/50 hover:bg-orange-50/50 dark:hover:bg-orange-900/10',
-      icon: <FileText size={22} /> 
+      icon: <FileText size={22} className="drop-shadow-[0_0_6px_rgba(251,146,60,0.75)]" /> 
     },
     { 
       id: 'orders', 
       title: 'Orden de Compra', 
       description: 'Gestión de pedidos', 
-path: '/compras?tab=ordenes', 
-      iconBg: 'bg-purple-100 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400',
+      path: '/compras?tab=ordenes', 
+      iconBg: 'bg-purple-500/15 text-purple-600 dark:text-purple-400 border border-purple-500/30 shadow-[0_0_16px_-3px_rgba(192,132,252,0.45)]',
       glowClass: 'hover:border-purple-500/50 hover:bg-purple-50/50 dark:hover:bg-purple-900/10',
-      icon: <ClipboardList size={22} />
+      icon: <ClipboardList size={22} className="drop-shadow-[0_0_6px_rgba(192,132,252,0.75)]" />
     },
     { 
       id: 'customers', 
       title: 'Registro de Cliente', 
       description: 'Contribuyentes y CF', 
-path: '/directorio?tab=clientes', 
-      iconBg: 'bg-indigo-100 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-400',
+      path: '/directorio?tab=clientes', 
+      iconBg: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/30 shadow-[0_0_16px_-3px_rgba(129,140,248,0.45)]',
       glowClass: 'hover:border-indigo-500/50 hover:bg-indigo-50/50 dark:hover:bg-indigo-900/10',
-      icon: <Users size={22} /> 
+      icon: <Users size={22} className="drop-shadow-[0_0_6px_rgba(129,140,248,0.75)]" /> 
     },
     { 
       id: 'documents', 
       title: 'Bóveda Documental', 
       description: 'Visor DTE JSON y archivos', 
       path: '/management?tab=documental', 
-      iconBg: 'bg-rose-100 text-rose-600 dark:bg-rose-900/30 dark:text-rose-400',
-      glowClass: 'hover:border-rose-500/50 hover:bg-rose-50/50 dark:hover:bg-rose-900/10',
-      icon: <FileText size={22} /> 
+      iconBg: 'bg-pink-500/15 text-pink-600 dark:text-pink-400 border border-pink-500/30 shadow-[0_0_16px_-3px_rgba(244,114,182,0.45)]',
+      glowClass: 'hover:border-pink-500/50 hover:bg-pink-50/50 dark:hover:bg-pink-900/10',
+      icon: <FileText size={22} className="drop-shadow-[0_0_6px_rgba(244,114,182,0.75)]" /> 
     },
     { 
       id: 'inventory', 
       title: 'Inventario', 
-description: 'Control de existencias', 
+      description: 'Control de existencias', 
       path: '/logistica?tab=inventario', 
-      iconBg: 'bg-rose-100 text-rose-600 dark:bg-rose-900/30 dark:text-rose-400',
+      iconBg: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 shadow-[0_0_16px_-3px_rgba(251,113,133,0.45)]',
       glowClass: 'hover:border-rose-500/50 hover:bg-rose-50/50 dark:hover:bg-rose-900/10',
-      icon: <Package size={22} /> 
+      icon: <Package size={22} className="drop-shadow-[0_0_6px_rgba(251,113,133,0.75)]" /> 
     },
     { 
       id: 'accounting', 
       title: 'Contabilidad', 
       description: 'Libros y finanzas', 
       path: '/accounting', 
-iconBg: 'bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400',
+      iconBg: 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/30 shadow-[0_0_16px_-3px_rgba(96,165,250,0.45)]',
       glowClass: 'hover:border-blue-500/50 hover:bg-blue-50/50 dark:hover:bg-blue-900/10',
-      icon: <BarChart3 size={22} /> 
+      icon: <BarChart3 size={22} className="drop-shadow-[0_0_6px_rgba(96,165,250,0.75)]" /> 
     },
     { 
       id: 'suppliers', 
       title: 'Proveedores', 
-description: 'Catálogo de compras', 
+      description: 'Catálogo de compras', 
       path: '/directorio?tab=proveedores', 
-      iconBg: 'bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400',
-      glowClass: 'hover:border-emerald-500/50 hover:bg-emerald-50/50 dark:hover:bg-emerald-900/10',
-      icon: <Building2 size={22} />
+      iconBg: 'bg-teal-500/15 text-teal-600 dark:text-teal-400 border border-teal-500/30 shadow-[0_0_16px_-3px_rgba(45,212,191,0.45)]',
+      glowClass: 'hover:border-teal-500/50 hover:bg-teal-50/50 dark:hover:bg-teal-900/10',
+      icon: <Building2 size={22} className="drop-shadow-[0_0_6px_rgba(45,212,191,0.75)]" />
     },
     { 
       id: 'quedan', 
       title: 'Gestión de Quedan', 
-description: 'Cuentas por pagar', 
+      description: 'Cuentas por pagar', 
       path: '/finanzas?tab=quedan', 
-      iconBg: 'bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400',
+      iconBg: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 shadow-[0_0_16px_-3px_rgba(251,191,36,0.45)]',
       glowClass: 'hover:border-amber-500/50 hover:bg-amber-50/50 dark:hover:bg-amber-900/10',
-      icon: <CalendarClock size={22} /> 
+      icon: <CalendarClock size={22} className="drop-shadow-[0_0_6px_rgba(251,191,36,0.75)]" /> 
     },
     { 
       id: 'transfers', 
       title: 'Traslados', 
-description: 'Movimiento entre bodegas', 
+      description: 'Movimiento entre bodegas', 
       path: '/logistica?tab=traslados', 
-      iconBg: 'bg-rose-100 text-rose-600 dark:bg-rose-900/30 dark:text-rose-400',
-      glowClass: 'hover:border-rose-500/50 hover:bg-rose-50/50 dark:hover:bg-rose-900/10',
-      icon: <ArrowLeftRight size={22} /> 
+      iconBg: 'bg-fuchsia-500/15 text-fuchsia-600 dark:text-fuchsia-400 border border-fuchsia-500/30 shadow-[0_0_16px_-3px_rgba(232,121,249,0.45)]',
+      glowClass: 'hover:border-fuchsia-500/50 hover:bg-fuchsia-50/50 dark:hover:bg-fuchsia-900/10',
+      icon: <ArrowLeftRight size={22} className="drop-shadow-[0_0_6px_rgba(232,121,249,0.75)]" /> 
     },
     { 
       id: 'crm', 
       title: 'CRM Comercial', 
       description: 'Gestión de clientes y embudo', 
       path: '/crm', 
-      iconBg: 'bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400',
+      iconBg: 'bg-amber-500/15 text-amber-500 dark:text-amber-400 border border-amber-500/35 shadow-[0_0_18px_-3px_rgba(245,158,11,0.55)]',
       glowClass: 'hover:border-amber-500/50 hover:bg-amber-50/50 dark:hover:bg-amber-900/10',
-      icon: <Sparkles size={22} /> 
+      icon: <Sparkles size={22} className="drop-shadow-[0_0_7px_rgba(245,158,11,0.85)]" /> 
     },
     { 
       id: 'institutional', 
       title: 'Institucional', 
       description: 'Información general', 
       path: '/institutional', 
-      iconBg: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400',
-      glowClass: 'hover:border-slate-500/50 hover:bg-slate-50/50 dark:hover:bg-slate-800/50',
-      icon: <Building size={22} /> 
+      iconBg: 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border border-cyan-500/30 shadow-[0_0_16px_-3px_rgba(34,211,238,0.45)]',
+      glowClass: 'hover:border-cyan-500/50 hover:bg-cyan-50/50 dark:hover:bg-cyan-900/10',
+      icon: <Building size={22} className="drop-shadow-[0_0_6px_rgba(34,211,238,0.75)]" /> 
     },
     { 
       id: 'management', 
       title: 'Gerencia', 
       description: 'Panel de control', 
       path: '/management', 
-      iconBg: 'bg-indigo-100 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-400',
-      glowClass: 'hover:border-indigo-500/50 hover:bg-indigo-50/50 dark:hover:bg-indigo-900/10',
-      icon: <ShieldCheck size={22} /> 
+      iconBg: 'bg-violet-500/15 text-violet-600 dark:text-violet-400 border border-violet-500/30 shadow-[0_0_16px_-3px_rgba(167,139,250,0.45)]',
+      glowClass: 'hover:border-violet-500/50 hover:bg-violet-50/50 dark:hover:bg-violet-900/10',
+      icon: <ShieldCheck size={22} className="drop-shadow-[0_0_6px_rgba(167,139,250,0.75)]" /> 
     }
   ];
 
@@ -526,11 +526,7 @@ description: 'Movimiento entre bodegas',
                   }`}
                 >
                   <div className="flex items-center gap-4 min-w-0">
-                    <div className={`w-12 h-12 shrink-0 rounded-xl flex items-center justify-center transition-transform duration-200 group-hover:scale-105 ${
-                      isEnterprise
-                        ? 'bg-secondary text-primary border border-border/80'
-                        : m.iconBg
-                    }`}>
+                    <div className={`w-12 h-12 shrink-0 rounded-xl flex items-center justify-center transition-all duration-200 group-hover:scale-105 ${m.iconBg}`}>
                       {m.icon}
                     </div>
                     <div className="min-w-0">

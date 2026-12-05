@@ -18,22 +18,33 @@ import {
   History,
   FileCheck,
   Calendar,
-  Plus
+  Plus,
+  ShieldCheck,
+  Wallet,
+  RotateCcw
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 
-export default function CxpTab({ onGoToAutorizar }: { onGoToAutorizar?: () => void }) {
+interface PaymentAuthEntry {
+  authorized: boolean;
+  authorizedAt: string;
+  authorizedBy: string;
+}
+
+export default function CxpTab() {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [purchasesCredit, setPurchasesCredit] = useState<any[]>([]);
   const [suppliersList, setSuppliersList] = useState<any[]>([]);
   const [paymentsMap, setPaymentsMap] = useState<Record<string, any[]>>({});
+  const [authMap, setAuthMap] = useState<Record<string, PaymentAuthEntry>>({});
+  const [bankBalance, setBankBalance] = useState<number>(0);
 
   // Filtros
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'TODOS' | 'PENDIENTE' | 'VENCIDO' | 'PAGADO'>('TODOS');
+  const [statusFilter, setStatusFilter] = useState<'TODOS' | 'POR_AUTORIZAR' | 'AUTORIZADAS' | 'VENCIDO' | 'PAGADO'>('TODOS');
 
   // Modal para abonar/pagar a proveedor
   const [selectedPurchase, setSelectedPurchase] = useState<any | null>(null);
@@ -60,19 +71,22 @@ export default function CxpTab({ onGoToAutorizar }: { onGoToAutorizar?: () => vo
   const loadData = async () => {
     setLoading(true);
     try {
-      const [purchasesRes, supRes, cfgRes] = await Promise.all([
+      const [purchasesRes, supRes, bankRes, cfgRes] = await Promise.all([
         supabase
           .from('purchases')
           .select('*, suppliers(name, phone, email)')
           .order('created_at', { ascending: false }),
         supabase.from('suppliers').select('id, name, phone, email').order('name'),
+        supabase.from('bank_accounts').select('balance').then(r => r, () => ({ data: [] as any[] })),
         supabase
           .from('system_config')
           .select('key, value')
-          .in('key', ['cxp_payments_registry', 'cxp_manual_records'])
+          .in('key', ['cxp_payments_registry', 'cxp_manual_records', 'cxp_payment_authorizations'])
       ]);
 
       if (supRes.data) setSuppliersList(supRes.data);
+      const totalBank = (bankRes?.data || []).reduce((sum: number, b: any) => sum + (Number(b.balance) || 0), 0);
+      setBankBalance(totalBank);
 
       const allPurchases = purchasesRes.data || [];
       const creditPurchasesFromDb = allPurchases.filter((p: any) => {
@@ -85,6 +99,9 @@ export default function CxpTab({ onGoToAutorizar }: { onGoToAutorizar?: () => vo
         cfgRows.find((r: any) => r.key === 'cxp_manual_records')?.value || [];
       const registryPayments: any[] =
         cfgRows.find((r: any) => r.key === 'cxp_payments_registry')?.value || [];
+      const savedAuthMap: Record<string, PaymentAuthEntry> =
+        cfgRows.find((r: any) => r.key === 'cxp_payment_authorizations')?.value || {};
+      setAuthMap(savedAuthMap && typeof savedAuthMap === 'object' ? savedAuthMap : {});
 
       const combinedPurchases = [...creditPurchasesFromDb];
       manualRecords.forEach((m: any) => {
@@ -149,16 +166,52 @@ export default function CxpTab({ onGoToAutorizar }: { onGoToAutorizar?: () => vo
     const matchesSearch =
       p.docLabel.toLowerCase().includes(searchTerm.toLowerCase()) ||
       p.supplierLabel.toLowerCase().includes(searchTerm.toLowerCase());
+    if (!matchesSearch) return false;
 
-    if (statusFilter === 'TODOS') return matchesSearch;
-    return matchesSearch && p.computedStatus === statusFilter;
+    const isAuth = Boolean(authMap[p.id]?.authorized);
+    if (statusFilter === 'TODOS') return true;
+    if (statusFilter === 'POR_AUTORIZAR') return p.saldoPendiente > 0.01 && !isAuth;
+    if (statusFilter === 'AUTORIZADAS') return p.saldoPendiente > 0.01 && isAuth;
+    return p.computedStatus === statusFilter;
   });
 
-  // Métricas
+  // Métricas unificadas (CXP + Disponibilidad Bancaria + Autorización)
   const totalCxp = processedPurchases.reduce((acc, p) => acc + p.saldoPendiente, 0);
   const totalVencido = processedPurchases.filter(p => p.computedStatus === 'VENCIDO').reduce((acc, p) => acc + p.saldoPendiente, 0);
-  const totalAlDia = processedPurchases.filter(p => p.computedStatus === 'PENDIENTE').reduce((acc, p) => acc + p.saldoPendiente, 0);
-  const totalPagadoAcumulado = processedPurchases.reduce((acc, p) => acc + p.totalPagado, 0);
+  const totalAuthorized = processedPurchases
+    .filter(p => p.saldoPendiente > 0.01 && Boolean(authMap[p.id]?.authorized))
+    .reduce((acc, p) => acc + p.saldoPendiente, 0);
+  const authorizedCount = processedPurchases.filter(p => p.saldoPendiente > 0.01 && Boolean(authMap[p.id]?.authorized)).length;
+  const remainingBankAfterAuth = bankBalance - totalAuthorized;
+
+  const handleToggleAuthorize = async (purchase: any) => {
+    const isCurrentlyAuth = Boolean(authMap[purchase.id]?.authorized);
+    const nextAuthMap: Record<string, PaymentAuthEntry> = { ...authMap };
+    if (isCurrentlyAuth) {
+      delete nextAuthMap[purchase.id];
+    } else {
+      nextAuthMap[purchase.id] = {
+        authorized: true,
+        authorizedAt: new Date().toISOString(),
+        authorizedBy: 'Gerencia / Finanzas',
+      };
+    }
+
+    setAuthMap(nextAuthMap);
+    try {
+      await supabase
+        .from('system_config')
+        .upsert({ key: 'cxp_payment_authorizations', value: nextAuthMap }, { onConflict: 'key' });
+      toast({
+        title: isCurrentlyAuth ? 'Autorización revocada' : '✓ Factura Autorizada para Pago',
+        description: isCurrentlyAuth
+          ? `${purchase.docLabel} volvió a estado Por Autorizar.`
+          : `Ahora puedes desembolsar ${purchase.docLabel} ($${purchase.saldoPendiente.toFixed(2)}) ahí mismo.`,
+      });
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'No se pudo guardar la autorización.' });
+    }
+  };
 
   const handleOpenPaymentModal = (purchase: any) => {
     setSelectedPurchase(purchase);
@@ -307,16 +360,34 @@ export default function CxpTab({ onGoToAutorizar }: { onGoToAutorizar?: () => vo
 
   return (
     <div className="space-y-6">
-      {/* Tarjetas de Métricas Resumen */}
+      {/* Tarjetas Ejecutivas Unificadas: Disponibilidad Bancos + CXP + Autorizado + Saldo Restante */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card className="bg-card border border-border rounded-2xl p-4 relative overflow-hidden shadow-sm">
           <div className="flex justify-between items-start">
             <div>
-              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Total CXP por Pagar</p>
-              <h3 className="text-2xl font-black mt-1 text-amber-600 dark:text-amber-400">
-                ${totalCxp.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Disponibilidad Bancos</p>
+              <h3 className="text-2xl font-black mt-1 text-emerald-600 dark:text-emerald-400 font-mono">
+                ${bankBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </h3>
-              <p className="text-[10px] text-muted-foreground mt-1">{processedPurchases.filter(p => p.saldoPendiente > 0).length} facturas pendientes</p>
+              <p className="text-[10px] text-muted-foreground mt-1">Saldo actual en cuentas bancarias</p>
+            </div>
+            <div className="p-2.5 bg-emerald-500/10 rounded-xl text-emerald-600 dark:text-emerald-400">
+              <Wallet size={20} />
+            </div>
+          </div>
+          <div className="h-1 bg-emerald-500 w-full absolute bottom-0 left-0" />
+        </Card>
+
+        <Card className="bg-card border border-border rounded-2xl p-4 relative overflow-hidden shadow-sm">
+          <div className="flex justify-between items-start">
+            <div>
+              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Total CXP por Pagar</p>
+              <h3 className="text-2xl font-black mt-1 text-amber-600 dark:text-amber-400 font-mono">
+                ${totalCxp.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </h3>
+              <p className="text-[10px] text-rose-600 dark:text-rose-400 font-semibold mt-1">
+                Vencido: ${totalVencido.toFixed(2)} ({processedPurchases.filter(p => p.saldoPendiente > 0).length} pendientes)
+              </p>
             </div>
             <div className="p-2.5 bg-amber-500/10 rounded-xl text-amber-600 dark:text-amber-400">
               <Building2 size={20} />
@@ -328,62 +399,48 @@ export default function CxpTab({ onGoToAutorizar }: { onGoToAutorizar?: () => vo
         <Card className="bg-card border border-border rounded-2xl p-4 relative overflow-hidden shadow-sm">
           <div className="flex justify-between items-start">
             <div>
-              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Facturas Vencidas</p>
-              <h3 className="text-2xl font-black mt-1 text-rose-600 dark:text-rose-400">
-                ${totalVencido.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Autorizado a Pagar</p>
+              <h3 className="text-2xl font-black mt-1 text-indigo-600 dark:text-indigo-400 font-mono">
+                ${totalAuthorized.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </h3>
-              <p className="text-[10px] text-muted-foreground mt-1">Prioridad de pago inmediata</p>
+              <p className="text-[10px] text-muted-foreground mt-1">{authorizedCount} factura(s) aprobadas listas para pago</p>
             </div>
-            <div className="p-2.5 bg-rose-500/10 rounded-xl text-rose-600 dark:text-rose-400">
-              <AlertCircle size={20} />
+            <div className="p-2.5 bg-indigo-500/10 rounded-xl text-indigo-600 dark:text-indigo-400">
+              <ShieldCheck size={20} />
             </div>
           </div>
-          <div className="h-1 bg-rose-500 w-full absolute bottom-0 left-0" />
+          <div className="h-1 bg-indigo-500 w-full absolute bottom-0 left-0" />
         </Card>
 
         <Card className="bg-card border border-border rounded-2xl p-4 relative overflow-hidden shadow-sm">
           <div className="flex justify-between items-start">
             <div>
-              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Compras Al Día</p>
-              <h3 className="text-2xl font-black mt-1 text-blue-600 dark:text-blue-400">
-                ${totalAlDia.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Banco tras Autorizados</p>
+              <h3 className={`text-2xl font-black mt-1 font-mono ${remainingBankAfterAuth >= 0 ? 'text-foreground' : 'text-rose-600 dark:text-rose-400'}`}>
+                ${remainingBankAfterAuth.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </h3>
-              <p className="text-[10px] text-muted-foreground mt-1">En plazo con proveedor</p>
+              <p className="text-[10px] text-muted-foreground mt-1">
+                {remainingBankAfterAuth >= 0 ? '✓ Liquidez suficiente' : '⚠️ Supera saldo bancario actual'}
+              </p>
             </div>
             <div className="p-2.5 bg-blue-500/10 rounded-xl text-blue-600 dark:text-blue-400">
-              <Clock size={20} />
-            </div>
-          </div>
-          <div className="h-1 bg-blue-500 w-full absolute bottom-0 left-0" />
-        </Card>
-
-        <Card className="bg-card border border-border rounded-2xl p-4 relative overflow-hidden shadow-sm">
-          <div className="flex justify-between items-start">
-            <div>
-              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Total Liquidado</p>
-              <h3 className="text-2xl font-black mt-1 text-emerald-600 dark:text-emerald-400">
-                ${totalPagadoAcumulado.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-              </h3>
-              <p className="text-[10px] text-muted-foreground mt-1">Pagos aplicados a proveedores</p>
-            </div>
-            <div className="p-2.5 bg-emerald-500/10 rounded-xl text-emerald-600 dark:text-emerald-400">
               <FileCheck size={20} />
             </div>
           </div>
-          <div className="h-1 bg-emerald-500 w-full absolute bottom-0 left-0" />
+          <div className={`h-1 w-full absolute bottom-0 left-0 ${remainingBankAfterAuth >= 0 ? 'bg-blue-500' : 'bg-rose-500'}`} />
         </Card>
       </div>
 
-      {/* Tabla CXP */}
+      {/* Tabla CXP Unificada */}
       <Card className="border border-border shadow-sm rounded-2xl bg-card overflow-hidden">
         <CardHeader className="bg-muted/30 border-b border-border p-5 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
           <div>
             <CardTitle className="text-base font-black uppercase tracking-tight flex items-center gap-2 text-foreground">
-              <Building2 className="text-amber-500" size={18} />
-              Cuentas por Pagar a Proveedores (CXP)
+              <ShieldCheck className="text-indigo-500" size={18} />
+              Flujo Único CXP: Autorización y Pago a Proveedores
             </CardTitle>
             <CardDescription className="text-muted-foreground text-xs">
-              Control de obligaciones comerciales con proveedores, vencimientos y aplicación de pagos.
+              Proceso directo en 2 pasos sobre la misma fila: <strong>1. Autorizar</strong> (control de liquidez) → <strong>2. Pagar / Abonar</strong>.
             </CardDescription>
           </div>
 
@@ -398,12 +455,13 @@ export default function CxpTab({ onGoToAutorizar }: { onGoToAutorizar?: () => vo
               />
             </div>
             <Select value={statusFilter} onValueChange={(v: any) => setStatusFilter(v)}>
-              <SelectTrigger className="w-40 h-9 text-xs bg-background border-border rounded-xl font-semibold">
+              <SelectTrigger className="w-44 h-9 text-xs bg-background border-border rounded-xl font-semibold">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="TODOS">Todos los Estados</SelectItem>
-                <SelectItem value="PENDIENTE">Por Vencer (Al Día)</SelectItem>
+                <SelectItem value="TODOS">Todas las Facturas</SelectItem>
+                <SelectItem value="POR_AUTORIZAR">1. Por Autorizar</SelectItem>
+                <SelectItem value="AUTORIZADAS">2. Autorizadas (Listas)</SelectItem>
                 <SelectItem value="VENCIDO">Vencidas</SelectItem>
                 <SelectItem value="PAGADO">Pagadas</SelectItem>
               </SelectContent>
@@ -462,38 +520,63 @@ export default function CxpTab({ onGoToAutorizar }: { onGoToAutorizar?: () => vo
                         ${p.saldoPendiente.toFixed(2)}
                       </td>
                       <td className="p-4 text-center">
-                        <Badge
-                          className={`text-[10px] font-bold ${
-                            p.computedStatus === 'PAGADO'
-                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
-                              : p.computedStatus === 'VENCIDO'
-                              ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30'
-                              : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30'
-                          }`}
-                        >
-                          {p.computedStatus}
-                        </Badge>
+                        <div className="flex flex-col items-center gap-1">
+                          <Badge
+                            className={`text-[10px] font-bold ${
+                              p.computedStatus === 'PAGADO'
+                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                                : p.computedStatus === 'VENCIDO'
+                                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                                : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                            }`}
+                          >
+                            {p.computedStatus}
+                          </Badge>
+                          {p.saldoPendiente > 0.01 && (
+                            authMap[p.id]?.authorized ? (
+                              <span className="text-[9.5px] font-black text-indigo-600 dark:text-indigo-400">
+                                ✓ Autorizada
+                              </span>
+                            ) : (
+                              <span className="text-[9.5px] font-semibold text-muted-foreground">
+                                Por autorizar
+                              </span>
+                            )
+                          )}
+                        </div>
                       </td>
                       <td className="p-4 text-right">
-                        <div className="flex justify-end gap-1.5">
+                        <div className="flex justify-end items-center gap-1.5">
                           {p.saldoPendiente > 0.01 && (
-                            <Button
-                              size="sm"
-                              onClick={() => {
-                                if (onGoToAutorizar) {
-                                  onGoToAutorizar();
-                                } else {
-                                  toast({
-                                    title: 'Control de Autorización',
-                                    description: 'Los pagos a proveedores se ejecutan desde la pestaña "Autorizar Pagos y Disponibilidad".',
-                                  });
-                                }
-                              }}
-                              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs h-8 rounded-xl"
-                              title="Los desembolsos se autorizan y ejecutan desde Autorizar Pagos"
-                            >
-                              Autorizar Pago →
-                            </Button>
+                            authMap[p.id]?.authorized ? (
+                              <>
+                                <Button
+                                  size="sm"
+                                  onClick={() => handleOpenPaymentModal(p)}
+                                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs h-8 rounded-xl gap-1 shadow-sm"
+                                >
+                                  <PlusCircle size={13} /> 2. Pagar
+                                </Button>
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  onClick={() => handleToggleAuthorize(p)}
+                                  className="h-8 w-8 rounded-xl text-muted-foreground hover:text-rose-500"
+                                  title="Revocar autorización"
+                                >
+                                  <RotateCcw size={13} />
+                                </Button>
+                              </>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleToggleAuthorize(p)}
+                                className="border-indigo-500/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10 font-bold text-xs h-8 rounded-xl gap-1"
+                              >
+                                <ShieldCheck size={13} /> 1. Autorizar
+                              </Button>
+                            )
                           )}
                           <Button
                             size="sm"
