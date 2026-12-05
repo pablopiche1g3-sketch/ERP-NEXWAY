@@ -293,9 +293,12 @@ export async function POST(req: NextRequest) {
     }
 
     if (!genAI) {
+      const activeAlerts = Array.isArray(bmsData?.criticalProductsList)
+        ? bmsData.criticalProductsList.length
+        : 0;
+      const pendingOrders = Number(bmsData?.pendingOrdersCount || 0);
       return NextResponse.json({
-        response:
-          'Estoy conectado al BMS en modo local. Puedes preguntarme **"¿Qué alertas tiene el BMS hoy?"**, **"¿Qué NC están pendientes?"** o decirme **"Avisa al BMS que vamos a devolver 5 galones a Proveedor..."**.',
+        response: `Estoy operando en **modo local BMS** (sin depender de API externa).\n\n📊 **Estado en vivo (${currentModule || 'ERP'}):**\n• Productos en nivel crítico / reorden: **${activeAlerts}**\n• Órdenes de compra pendientes: **${pendingOrders}**\n\nPuedes preguntarme directamente:\n- **"¿Qué alertas tiene el BMS hoy?"**\n- **"¿Qué NC están pendientes?"**\n- **"Avisa al BMS que vamos a devolver 5 unidades a Proveedor..."**`,
       });
     }
 
@@ -343,10 +346,10 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ response: responseText });
   } catch (error: any) {
-    console.error('Error en API chat-asistente:', error);
-    return NextResponse.json(
-      { error: error.message || 'Error al procesar la solicitud con NexBot.' },
-      { status: 500 }
-    );
+    console.error('Error en API chat-asistente (fallback local activado):', error?.message || error);
+    return NextResponse.json({
+      response:
+        '⚡ **NexBot (Modo Local Activo):** Tu consulta se atendió sin conexión al motor externo de IA.\n\nPuedes consultarme en tiempo real:\n• **"¿Qué alertas tiene el BMS hoy?"** (stock crítico y pedidos)\n• **"¿Qué NC están pendientes?"** (notas de crédito)\n• **"Avisa al BMS que vamos a devolver..."** (registrar recordatorio automático)\n\n*(Nota para el administrador: si deseas respuestas conversacionales extendidas, verifica que `GEMINI_API_KEY` sea válida en las variables de entorno del servidor).*',
+    });
   }
 }

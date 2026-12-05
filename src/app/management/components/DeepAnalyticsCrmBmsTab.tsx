@@ -90,15 +90,39 @@ export default function DeepAnalyticsCrmBmsTab() {
   const [saleItems, setSaleItems] = useState<any[]>([]);
   const [inventory, setInventory] = useState<any[]>([]);
   const [customers, setCustomers] = useState<any[]>([]);
-  const [stockMap, setStockMap] = useState<Record<string, number>>({});
+  const [warehouses, setWarehouses] = useState<Array<{ id: string; name: string }>>([]);
+  const [selectedWarehouseScope, setSelectedWarehouseScope] = useState<string>('ALL');
+  const [rawStockRows, setRawStockRows] = useState<Array<{ sku: string; warehouse_id?: string; quantity: number }>>([]);
   const [crmOpportunities, setCrmOpportunities] = useState<any[]>([]);
   const [purchases, setPurchases] = useState<any[]>([]);
   const [ncAlerts, setNcAlerts] = useState<PendingCreditNoteAlert[]>([]);
 
+  const stockMap = useMemo(() => {
+    const agg: Record<string, number> = {};
+    for (const row of rawStockRows) {
+      if (!row?.sku) continue;
+      if (selectedWarehouseScope !== 'ALL' && String(row.warehouse_id || '') !== selectedWarehouseScope) {
+        continue;
+      }
+      agg[row.sku] = (agg[row.sku] || 0) + (Number(row.quantity) || 0);
+    }
+    return agg;
+  }, [rawStockRows, selectedWarehouseScope]);
+
+  const activeScopeLabel = useMemo(() => {
+    if (selectedWarehouseScope === 'ALL') {
+      return warehouses.length > 0
+        ? `Global (${warehouses.length} bodegas)`
+        : 'Global (todas las bodegas)';
+    }
+    const found = warehouses.find((w) => w.id === selectedWarehouseScope);
+    return found ? `Bodega: ${found.name}` : 'Bodega seleccionada';
+  }, [selectedWarehouseScope, warehouses]);
+
   const loadAllData = async () => {
     setLoading(true);
     try {
-      const [salesRes, itemsRes, invRes, custRes, stockRes, crmRes, purchRes, alerts] = await Promise.all([
+      const [salesRes, itemsRes, invRes, custRes, stockRes, whRes, crmRes, purchRes, alerts] = await Promise.all([
         supabase
           .from('sales')
           .select('*')
@@ -116,7 +140,8 @@ export default function DeepAnalyticsCrmBmsTab() {
           .from('customers')
           .select('*')
           .limit(500),
-        supabase.from('inventory_stock').select('sku, quantity'),
+        supabase.from('inventory_stock').select('sku, warehouse_id, quantity').limit(4000),
+        supabase.from('warehouses').select('id, name').order('name'),
         supabase
           .from('crm_opportunities')
           .select('*')
@@ -134,16 +159,17 @@ export default function DeepAnalyticsCrmBmsTab() {
       setSaleItems(itemsRes.data || []);
       setInventory(invRes.data || []);
       setCustomers(custRes.data || []);
+      setWarehouses((whRes.data || []).map((w: any) => ({ id: String(w.id), name: String(w.name || 'Bodega') })));
       setCrmOpportunities(crmRes.data || []);
       setPurchases(purchRes.data || []);
       setNcAlerts(alerts || []);
-
-      const aggStock: Record<string, number> = {};
-      for (const row of stockRes.data || []) {
-        if (!row?.sku) continue;
-        aggStock[row.sku] = (aggStock[row.sku] || 0) + (Number(row.quantity) || 0);
-      }
-      setStockMap(aggStock);
+      setRawStockRows(
+        (stockRes.data || []).map((r: any) => ({
+          sku: String(r.sku || ''),
+          warehouse_id: r.warehouse_id ? String(r.warehouse_id) : undefined,
+          quantity: Number(r.quantity) || 0,
+        }))
+      );
     } catch (err: any) {
       console.error('Error cargando Análisis Profundo CRM/BMS:', err);
       toast({
@@ -759,6 +785,24 @@ export default function DeepAnalyticsCrmBmsTab() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Select value={selectedWarehouseScope} onValueChange={setSelectedWarehouseScope}>
+            <SelectTrigger className="h-9 w-48 bg-muted/60 rounded-xl border border-border text-xs font-bold" title="Alcance de inventario y rotación">
+              <SelectValue placeholder="Alcance inventario" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">🌐 Global ({warehouses.length || 'Todas'} bodegas)</SelectItem>
+              {warehouses.map((w) => (
+                <SelectItem key={w.id} value={w.id}>
+                  🏪 {w.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <Badge variant="outline" className="h-9 px-2.5 rounded-xl text-[10px] font-bold bg-primary/10 text-primary border-primary/30 hidden xl:inline-flex items-center">
+            Rotación: {activeScopeLabel}
+          </Badge>
+
           <Select value={period} onValueChange={(v: AnalyticsPeriod) => setPeriod(v)}>
             <SelectTrigger className="h-9 w-40 bg-muted/60 rounded-xl border border-border text-xs font-bold">
               <SelectValue />

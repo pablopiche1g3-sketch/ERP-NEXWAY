@@ -58,6 +58,7 @@ import {
   printHtmlDocument,
 } from '@/lib/print-engine';
 import { logAuditEvent } from '@/lib/audit-trail';
+import { useBms, logNexbotEvent } from '@/contexts/BmsContext';
 
 const RECENT_DRIVERS_STORAGE_KEY = 'nexway_recent_transfer_drivers';
 const PRESET_DRIVERS = [
@@ -122,6 +123,7 @@ export interface ReplenishmentSuggestion {
 export default function TransfersTab() {
   const { toast } = useToast();
   const { user } = useUser();
+  const { auditSystem } = useBms();
 
   const [activeTab, setActiveTab] = useState<'solicitud' | 'despacho' | 'recepcion' | 'reabastecimiento' | 'historial'>('solicitud');
   const [loading, setLoading] = useState(false);
@@ -1270,6 +1272,74 @@ export default function TransfersTab() {
     });
   };
 
+  // Enviar sugerencias de reabastecimiento directo al BMS para seguimiento de pedidos
+  const handleSendSuggestionsToBms = async (itemsToSend: ReplenishmentSuggestion[]) => {
+    if (!itemsToSend || itemsToSend.length === 0) return;
+    setIsProcessing(true);
+    try {
+      const { data: existingCfg } = await supabase
+        .from('system_config')
+        .select('value')
+        .eq('key', 'bms_restock_requests')
+        .maybeSingle();
+
+      const prevList: any[] = Array.isArray(existingCfg?.value) ? [...existingCfg.value] : [];
+      const existingKeys = new Set(prevList.map((r: any) => `${r.sku}::${r.sucursal_id}`));
+      const nowIso = new Date().toISOString();
+
+      let added = 0;
+      itemsToSend.slice(0, 50).forEach((s) => {
+        const k = `${s.sku}::${s.sucursal_id}`;
+        if (!existingKeys.has(k)) {
+          prevList.unshift({
+            id: `BMS-RES-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            sku: s.sku,
+            producto_nombre: s.producto_nombre,
+            sucursal_id: s.sucursal_id,
+            sucursal_nombre: s.sucursal_nombre,
+            stock_actual: s.stock_actual,
+            cantidad_sugerida: s.cantidad_sugerida,
+            total_estimado: s.total_estimado,
+            proveedor_nombre: s.proveedor_nombre,
+            status: 'pending',
+            created_at: nowIso,
+            requested_by: operatorName || user?.email || 'Logística',
+          });
+          existingKeys.add(k);
+          added++;
+        }
+      });
+
+      await supabase
+        .from('system_config')
+        .upsert({ key: 'bms_restock_requests', value: prevList.slice(0, 150) }, { onConflict: 'key' });
+
+      await logNexbotEvent(
+        'logistica',
+        'bms_restock_request',
+        { count: added, items: itemsToSend.slice(0, 10).map((s) => ({ sku: s.sku, qty: s.cantidad_sugerida, wh: s.sucursal_nombre })) },
+        `Se enviaron ${added || itemsToSend.length} producto(s) desde Traslados (Reabastecer) al BMS para gestión de pedidos.`
+      );
+
+      await auditSystem();
+      toast({
+        title: 'Enviado al BMS correctamente',
+        description:
+          added > 0
+            ? `Se agregaron ${added} producto(s) a la Agenda BMS para seguimiento de compra/pedido.`
+            : 'Esos productos ya estaban registrados en la agenda pendiente del BMS.',
+      });
+    } catch (err: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Error enviando al BMS',
+        description: err?.message || 'No se pudo sincronizar con el BMS.',
+      });
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
   // Filtrado de productos para la solicitud (con filtro de stock en origen y stock bajo en destino)
   const filteredProducts = useMemo(() => {
     const search = productSearch.trim().toLowerCase();
@@ -1998,6 +2068,17 @@ export default function TransfersTab() {
                 <Zap className="h-3.5 w-3.5" /> Cargar Disponibles a Solicitud
               </Button>
 
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isProcessing || filteredReplenishmentSuggestions.length === 0}
+                onClick={() => handleSendSuggestionsToBms(filteredReplenishmentSuggestions)}
+                className="h-8 text-xs font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 gap-1.5"
+              >
+                <Send className="h-3.5 w-3.5" /> Enviar al BMS ({filteredReplenishmentSuggestions.length})
+              </Button>
+
               <Badge variant="outline" className="text-xs bg-rose-500/10 text-rose-500 border-rose-500/30">
                 {filteredReplenishmentSuggestions.length} en Reorden
               </Badge>
@@ -2065,26 +2146,39 @@ export default function TransfersTab() {
                             )}
                           </TableCell>
                           <TableCell className="text-right">
-                            <Button 
-                              size="sm"
-                              variant={canTransferInternally ? 'default' : 'outline'}
-                              onClick={() => handleLoadSuggestionToTransfer(sug)}
-                              className={`h-7 text-xs px-2.5 gap-1 ${
-                                canTransferInternally
-                                  ? 'bg-primary hover:bg-primary/90 text-primary-foreground'
-                                  : 'text-muted-foreground'
-                              }`}
-                            >
-                              {canTransferInternally ? (
-                                <>
-                                  <ArrowLeftRight className="h-3 w-3" /> Cargar a Solicitud
-                                </>
-                              ) : (
-                                <>
-                                  <ShoppingCart className="h-3 w-3" /> Requiere Compra
-                                </>
-                              )}
-                            </Button>
+                            <div className="flex items-center justify-end gap-1.5">
+                              <Button 
+                                size="sm"
+                                variant={canTransferInternally ? 'default' : 'outline'}
+                                onClick={() => handleLoadSuggestionToTransfer(sug)}
+                                className={`h-7 text-xs px-2.5 gap-1 ${
+                                  canTransferInternally
+                                    ? 'bg-primary hover:bg-primary/90 text-primary-foreground'
+                                    : 'text-muted-foreground'
+                                }`}
+                              >
+                                {canTransferInternally ? (
+                                  <>
+                                    <ArrowLeftRight className="h-3 w-3" /> A Solicitud
+                                  </>
+                                ) : (
+                                  <>
+                                    <ShoppingCart className="h-3 w-3" /> Comprar
+                                  </>
+                                )}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isProcessing}
+                                onClick={() => handleSendSuggestionsToBms([sug])}
+                                title="Enviar sugerencia a la Agenda BMS para hacer el pedido"
+                                className="h-7 text-[11px] px-2 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+                              >
+                                + BMS
+                              </Button>
+                            </div>
                           </TableCell>
                         </TableRow>
                       );

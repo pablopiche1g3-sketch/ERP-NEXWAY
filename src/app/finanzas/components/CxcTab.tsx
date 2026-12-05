@@ -46,6 +46,7 @@ export default function CxcTab() {
 
   // Filtros
   const [searchTerm, setSearchTerm] = useState('');
+  const [showAllPortfolio, setShowAllPortfolio] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'TODOS' | 'PENDIENTE' | 'VENCIDO' | 'PAGADO'>('TODOS');
 
   // Modal para abonar
@@ -694,6 +695,27 @@ export default function CxcTab() {
         <CardContent className="p-0">
           {loading ? (
             <div className="flex justify-center p-12"><Loader2 className="animate-spin text-indigo-500" size={32} /></div>
+          ) : !searchTerm.trim() && !showAllPortfolio ? (
+            <div className="p-10 text-center space-y-3">
+              <Search className="mx-auto text-indigo-500/50" size={30} />
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-foreground">
+                  Busca un cliente para ver sus créditos y abonos realizados
+                </p>
+                <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                  Para mantener el área limpia y privada, el detalle de abonos y saldos se despliega al escribir el nombre del cliente o número de comprobante arriba.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setShowAllPortfolio(true)}
+                className="h-8 text-xs font-bold rounded-xl"
+              >
+                Ver toda la cartera ({filteredSales.length} registros)
+              </Button>
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">

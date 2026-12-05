@@ -206,6 +206,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
   
   // Custom tasks for alerts
   const [customTasks, setCustomTasks] = useState<GuideTask[]>([]);
+  const [bmsRestockQueue, setBmsRestockQueue] = useState<any[]>([]);
 
   // Smart Change Control State (In-Memory Simulator)
   // Smart Change Control State (In-Memory Simulator)
@@ -487,6 +488,19 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         pendingOrdersDetails
       });
 
+      // 6.5 Cargar solicitudes de reabastecimiento enviadas al BMS desde Traslados
+      try {
+        const { data: restockCfg } = await supabase
+          .from('system_config')
+          .select('value')
+          .eq('key', 'bms_restock_requests')
+          .maybeSingle();
+        const reqList = Array.isArray(restockCfg?.value)
+          ? restockCfg.value.filter((r: any) => r && r.status !== 'completed')
+          : [];
+        setBmsRestockQueue(reqList);
+      } catch {}
+
       // 7. Mapear clientes y sucursales reales (ya cargados en paralelo)
       const newLocations: MapLocation[] = [];
       (realBranches || []).forEach((b, idx) => {
@@ -543,6 +557,26 @@ export function BmsProvider({ children }: { children: ReactNode }) {
     const list: GuideTask[] = [];
 
     // --- CATEGORÍA 1: ABASTECIMIENTO & PRODUCTOS POR PEDIR (SETUP / STOCK) ---
+    if (bmsRestockQueue.length > 0) {
+      const totalEstimated = bmsRestockQueue.reduce((s, r) => s + Number(r.total_estimado || 0), 0);
+      list.push({
+        id: 'setup_bms_restock_queue',
+        title: `Solicitudes de Reabastecimiento en BMS (${bmsRestockQueue.length})`,
+        description: `Enviadas desde Logística → Traslados (Reabastecer) para seguimiento de compra o traslado. Total estimado: $${totalEstimated.toFixed(2)}.`,
+        category: 'setup',
+        status: 'pending',
+        priority: 'URGENTE',
+        badgeText: `${bmsRestockQueue.length} PEDIDOS BMS`,
+        itemsPreview: bmsRestockQueue.slice(0, 6).map(
+          (r: any) => `[${r.sku}] ${r.producto_nombre} (${r.sucursal_nombre}) ➔ Pedir: +${r.cantidad_sugerida} uds`
+        ),
+        actionLabel: 'Generar Orden de Compra',
+        actionPath: '/compras?tab=ordenes',
+        secondaryActionLabel: 'Ver en Traslados',
+        secondaryActionPath: '/logistica?tab=traslados',
+      });
+    }
+
     if ((stats.criticalProductsList || []).length > 0) {
       const critList = stats.criticalProductsList || [];
       const urgentCount = critList.filter(c => c.currentStock <= 0).length;
@@ -732,7 +766,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
 
     // Append any custom tasks (like Arqueo Ciego alert)
     return [...list, ...customTasks];
-  }, [stats, customTasks, inventoryQuarters, inventoryOnes, changeRequested]);
+  }, [stats, customTasks, bmsRestockQueue, inventoryQuarters, inventoryOnes, changeRequested]);
 
   return (
     <BmsContext.Provider value={{ 

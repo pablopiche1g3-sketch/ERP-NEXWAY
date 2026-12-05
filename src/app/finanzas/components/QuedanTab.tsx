@@ -499,6 +499,7 @@ export default function QuedanTab() {
 
   // Facturas dentro del Quedan
   const [invoices, setInvoices] = useState<InvoiceItem[]>([]);
+  const [supplierPurchases, setSupplierPurchases] = useState<any[]>([]);
   const [currentDocType, setCurrentDocType] = useState<'CCF' | 'FCF' | 'NC' | 'FSE'>('CCF');
   const [currentInvoiceNum, setCurrentInvoiceNum] = useState('');
   const [currentInvoiceDate, setCurrentInvoiceDate] = useState(todayIso);
@@ -543,15 +544,17 @@ export default function QuedanTab() {
   const loadData = async () => {
     try {
       setLoading(true);
-      const [qRes, supRes, compRes, metaMap] = await Promise.all([
+      const [qRes, supRes, purchRes, compRes, metaMap] = await Promise.all([
         supabase.from('quedan').select('*').order('created_at', { ascending: false }),
         supabase.from('suppliers').select('*').order('name').limit(200),
+        supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(300),
         supabase.from('system_config').select('value').eq('key', 'company_profile').maybeSingle(),
         loadMetaMap()
       ]);
 
       if (qRes.error) throw qRes.error;
       if (supRes.data) setSuppliers(supRes.data);
+      if (purchRes.data) setSupplierPurchases(purchRes.data);
       if (compRes.data?.value) setCompanyProfile(compRes.data.value);
 
       const list: QuedanRecord[] = (qRes.data || []).map((q: any, idx: number) => {
@@ -994,6 +997,81 @@ export default function QuedanTab() {
                   <Label className="text-[10px] font-bold uppercase text-muted-foreground block">
                     Facturas / Documentos a Incluir ({invoices.length})
                   </Label>
+
+                  {/* Selector rápido de facturas registradas del proveedor seleccionado */}
+                  {(() => {
+                    const supNorm = supplier.trim().toLowerCase();
+                    const matchingPurchases = supNorm
+                      ? supplierPurchases.filter((p) => {
+                          const pName = String(p.supplier_name || p.supplier || '').toLowerCase();
+                          return pName && (pName.includes(supNorm) || supNorm.includes(pName));
+                        })
+                      : supplierPurchases.slice(0, 12);
+
+                    if (matchingPurchases.length === 0) return null;
+                    return (
+                      <div className="p-2.5 rounded-lg bg-background border border-indigo-500/25 space-y-2">
+                        <div className="flex items-center justify-between text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400">
+                          <span>
+                            {supNorm
+                              ? `Facturas registradas de ${supplier} (${matchingPurchases.length})`
+                              : `Últimas facturas de proveedores (${matchingPurchases.length})`}
+                          </span>
+                          <span className="font-normal normal-case text-muted-foreground">Clic para incluir</span>
+                        </div>
+                        <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                          {matchingPurchases.slice(0, 20).map((p: any) => {
+                            const docNum = String(p.invoice_number || p.document_number || p.correlative || p.id).slice(0, 32);
+                            const docAmount = Number(p.total || p.amount || 0);
+                            const docDate = String(p.purchase_date || p.created_at || todayIso).slice(0, 10);
+                            const alreadyAdded = invoices.some((inv) => inv.number === docNum);
+                            return (
+                              <div
+                                key={p.id}
+                                className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-muted/40 hover:bg-muted text-[11px]"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <span className="font-mono font-bold text-foreground">{docNum}</span>
+                                  <span className="text-muted-foreground ml-1.5 text-[10px]">
+                                    {!supNorm && (p.supplier_name || p.supplier) ? `${p.supplier_name || p.supplier} · ` : ''}
+                                    {docDate}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                    ${docAmount.toFixed(2)}
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={alreadyAdded ? 'secondary' : 'default'}
+                                    disabled={alreadyAdded}
+                                    onClick={() => {
+                                      if (!supplier.trim() && (p.supplier_name || p.supplier)) {
+                                        setSupplier(p.supplier_name || p.supplier);
+                                      }
+                                      setInvoices((prev) => [
+                                        ...prev,
+                                        {
+                                          number: docNum,
+                                          docType: (p.doc_type === 'FCF' || p.doc_type === 'FSE' || p.doc_type === 'NC' ? p.doc_type : 'CCF'),
+                                          date: docDate,
+                                          amount: docAmount,
+                                        },
+                                      ]);
+                                    }}
+                                    className="h-6 px-2 text-[10px] font-bold"
+                                  >
+                                    {alreadyAdded ? '✓ Incluida' : '+ Incluir'}
+                                  </Button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <div className="grid grid-cols-12 gap-1.5">
                     <div className="col-span-3">
                       <Select value={currentDocType} onValueChange={(v: any) => setCurrentDocType(v)}>

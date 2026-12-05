@@ -526,9 +526,9 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
       </div>
 
       {/* PANEL PRINCIPAL: 3 PASOS SIMPLES (IZQUIERDA) + HISTORIAL ENRIQUECIDO (DERECHA) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* COLUMNA IZQUIERDA: FORMULARIO EN 3 PASOS */}
-        <form onSubmit={handleCreateOrder} className="lg:col-span-5 space-y-4">
+        <form onSubmit={handleCreateOrder} className="xl:col-span-5 space-y-4">
           {/* PASO 1: PROVEEDOR Y CONDICIONES */}
           <Card className="bg-card border-border rounded-2xl shadow-sm overflow-hidden">
             <CardHeader className="p-4 border-b border-border bg-muted/30">
@@ -697,15 +697,31 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
               )}
 
               {showCustomItem && (
-                <div className="p-3 rounded-xl bg-muted/40 border border-border space-y-2">
-                  <div className="grid grid-cols-3 gap-2">
-                    <Input placeholder="SKU (opc.)" value={customSku} onChange={(e) => setCustomSku(e.target.value)} className="h-8 text-xs font-mono" />
-                    <Input placeholder="Descripción *" value={customName} onChange={(e) => setCustomName(e.target.value)} className="h-8 text-xs col-span-2" />
+                <div className="p-3 rounded-xl bg-muted/40 border border-border space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="space-y-1">
+                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Código / SKU</Label>
+                      <Input placeholder="SKU (opc.)" value={customSku} onChange={(e) => setCustomSku(e.target.value)} className="h-8 text-xs font-mono" />
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Descripción del Producto *</Label>
+                      <Input placeholder="Nombre del producto..." value={customName} onChange={(e) => setCustomName(e.target.value)} className="h-8 text-xs" />
+                    </div>
                   </div>
-                  <div className="flex gap-2">
-                    <Input type="number" min="1" placeholder="Cant." value={customQty} onChange={(e) => setCustomQty(e.target.value)} className="h-8 text-xs w-20" />
-                    <Input type="number" step="0.01" placeholder="Costo Unit ($)" value={customCost} onChange={(e) => setCustomCost(e.target.value)} className="h-8 text-xs flex-1 font-mono" />
-                    <Button type="button" size="sm" onClick={handleAddCustomItem} className="h-8 text-xs bg-indigo-600 text-white">Agregar</Button>
+                  <div className="grid grid-cols-12 gap-2 items-end">
+                    <div className="col-span-4 space-y-1">
+                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Cantidad *</Label>
+                      <Input type="number" min="1" placeholder="1" value={customQty} onChange={(e) => setCustomQty(e.target.value)} className="h-8 text-xs text-center font-bold" />
+                    </div>
+                    <div className="col-span-5 space-y-1">
+                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Costo Unit. ($) *</Label>
+                      <Input type="number" step="0.01" placeholder="0.00" value={customCost} onChange={(e) => setCustomCost(e.target.value)} className="h-8 text-xs font-mono font-bold" />
+                    </div>
+                    <div className="col-span-3">
+                      <Button type="button" size="sm" onClick={handleAddCustomItem} className="w-full h-8 text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-bold">
+                        + Agregar
+                      </Button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -715,44 +731,50 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
                   Busca arriba por SKU o nombre para añadir productos a la orden.
                 </div>
               ) : (
-                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                   {orderItems.map((it) => (
-                    <div key={it.sku} className="p-2 rounded-xl bg-muted/30 border border-border flex items-center justify-between gap-2 text-xs">
+                    <div key={it.sku} className="p-2.5 rounded-xl bg-muted/30 border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                       <div className="min-w-0 flex-1">
                         <div className="font-bold text-foreground truncate">{it.name}</div>
-                        <div className="text-[10px] font-mono text-muted-foreground">{it.sku}</div>
+                        <div className="text-[10px] font-mono text-muted-foreground">SKU: {it.sku} · Subtotal: ${(it.quantity * it.cost).toFixed(2)}</div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Input
-                          type="number"
-                          min="1"
-                          value={it.quantity}
-                          onChange={(e) =>
-                            setOrderItems((prev) =>
-                              prev.map((x) => (x.sku === it.sku ? { ...x, quantity: Math.max(1, parseInt(e.target.value) || 1) } : x))
-                            )
-                          }
-                          className="h-7 w-14 text-center text-xs font-bold p-1"
-                        />
-                        <Input
-                          type="number"
-                          step="0.01"
-                          value={it.cost}
-                          onChange={(e) =>
-                            setOrderItems((prev) =>
-                              prev.map((x) => (x.sku === it.sku ? { ...x, cost: Math.max(0, parseFloat(e.target.value) || 0) } : x))
-                            )
-                          }
-                          className="h-7 w-20 text-right text-xs font-mono font-bold p-1"
-                        />
+                      <div className="flex items-end gap-2 shrink-0">
+                        <div className="space-y-0.5">
+                          <span className="text-[9px] font-bold uppercase text-muted-foreground block text-center">Cant.</span>
+                          <Input
+                            type="number"
+                            min="1"
+                            value={it.quantity}
+                            onChange={(e) =>
+                              setOrderItems((prev) =>
+                                prev.map((x) => (x.sku === it.sku ? { ...x, quantity: Math.max(1, parseInt(e.target.value) || 1) } : x))
+                              )
+                            }
+                            className="h-8 w-16 text-center text-xs font-bold p-1"
+                          />
+                        </div>
+                        <div className="space-y-0.5">
+                          <span className="text-[9px] font-bold uppercase text-muted-foreground block text-right">Precio / Costo ($)</span>
+                          <Input
+                            type="number"
+                            step="0.01"
+                            value={it.cost}
+                            onChange={(e) =>
+                              setOrderItems((prev) =>
+                                prev.map((x) => (x.sku === it.sku ? { ...x, cost: Math.max(0, parseFloat(e.target.value) || 0) } : x))
+                              )
+                            }
+                            className="h-8 w-24 text-right text-xs font-mono font-bold p-1"
+                          />
+                        </div>
                         <Button
                           type="button"
                           variant="ghost"
                           size="icon"
                           onClick={() => setOrderItems((prev) => prev.filter((x) => x.sku !== it.sku))}
-                          className="h-7 w-7 text-rose-500"
+                          className="h-8 w-8 text-rose-500"
                         >
-                          <Trash2 size={12} />
+                          <Trash2 size={13} />
                         </Button>
                       </div>
                     </div>

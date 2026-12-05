@@ -129,6 +129,36 @@ function buildDeterministicFallback(
   const lower = message.toLowerCase();
   const fmt = (n: number | undefined) => `$${(Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+  // Guía práctica educativa: ¿qué significa asentar / partida doble / debe y haber?
+  if (/(asentar|qu[eé] es un asiento|qu[eé] significa asentar|c[oó]mo asentar)/i.test(lower)) {
+    return {
+      reply:
+        `**¿Qué significa "asentar" en contabilidad?**\n` +
+        `Asentar es **registrar oficialmente una operación en el Libro Diario** usando partida doble (**Debe = Haber**) para que impacte tus reportes (Balanza, Estado de Resultados, Balance General y declaraciones F-07 / F-14).\n\n` +
+        `**¿Cómo hacerlo paso a paso aquí en el ERP?**\n` +
+        `1. Las ventas del POS y compras con DTE se asientan automáticamente.\n` +
+        `2. Para un gasto o ajuste manual (ej. luz, alquiler, planilla), solo escríbeme aquí: *"Prepara partida de alquiler $450 por banco"*.\n` +
+        `3. Yo te muestro el borrador cuadrado (**Debe = Haber**) y tú solo revisas y presionas **"Aprobar y Asentar"**.\n` +
+        `4. Luego puedes verificarlo en la pestaña **Libro Diario** o **Balanza** (actualmente tienes **${ctx.journalCount || 0} partidas** y tu balanza está ${ctx.trialBalanced ? '✅ cuadrada' : '⚠️ pendiente de cuadrar'}).`,
+      proposal: null,
+    };
+  }
+
+  if (/(debe y haber|cuadrar.*partida|partida doble|c[oó]mo funciona el debe)/i.test(lower)) {
+    return {
+      reply:
+        `**Guía rápida: Debe vs. Haber (Partida Doble)**\n` +
+        `Toda partida contable debe sumar exactamente lo mismo en el **Debe** (izquierda) y en el **Haber** (derecha):\n` +
+        `• **En el DEBE entra:** lo que recibes o gastas (ej. \`1101 Caja\`, \`1102 Bancos\`, \`1105 Inventario\`, \`6104 Servicios Básicos\`).\n` +
+        `• **En el HABER sale:** de dónde salió el dinero o el ingreso generado (ej. \`1102 Bancos\` cuando pagas, \`4101 Ventas\` cuando vendes, \`2101 Proveedores\` cuando compras al crédito).\n\n` +
+        `**Ejemplo rápido (pago de luz $120 con banco):**\n` +
+        `• DEBE: \`6104 Servicios Básicos\` → **$120.00**\n` +
+        `• HABER: \`1102 Bancos\` → **$120.00**\n\n` +
+        `Si quieres que te arme una partida real ahora, dime el concepto, monto y si fue en efectivo o banco.`,
+      proposal: null,
+    };
+  }
+
   // Detectar consulta de Notas de Crédito pendientes en BMS
   if (/(qu[eé] notas de cr[eé]dito|pendientes.*nota|devoluciones pendientes|avisos.*nc)/i.test(lower)) {
     const pend = (ctx.pendingNcAlerts || []).filter(a => a.status === 'PENDIENTE');

@@ -41,6 +41,11 @@ import {
   fetchCustomerCurrentDebt,
   CustomerCreditCheckResult
 } from '@/lib/credit-authorization';
+import {
+  loadProductFractionRules,
+  ProductFractionOption,
+  ProductFractionRule,
+} from '@/lib/product-fraction-rules';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -71,6 +76,13 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
   const [appUsersList, setAppUsersList] = useState<Array<{ id: string; email: string; full_name: string }>>([]);
   const [selectedSellerEmail, setSelectedSellerEmail] = useState<string>('');
   const [quotePaymentMethod, setQuotePaymentMethod] = useState<string>('Efectivo');
+  const [productFractionRules, setProductFractionRules] = useState<Record<string, ProductFractionRule>>({});
+
+  useEffect(() => {
+    loadProductFractionRules()
+      .then((rules) => setProductFractionRules(rules || {}))
+      .catch(() => {});
+  }, []);
   const [quoteCreditDays, setQuoteCreditDays] = useState<string>('30');
   const [quoteSellerMeta, setQuoteSellerMeta] = useState<
     Record<string, { sellerEmail?: string; sellerName?: string; paymentMethod?: string; creditDays?: number }>
@@ -275,6 +287,41 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
     setSearchTerm('');
     setInventory([]);
     toast({ title: 'Agregado', description: `${product.name} añadido a la pre-factura.` });
+  };
+
+  const addFractionToQuote = (product: any, frac: ProductFractionOption) => {
+    const basePrice = Number(product.price || 0);
+    const suppliesExtra = Number(frac.suppliesTotalCost || 0);
+    const computedPrice =
+      typeof frac.customSalePrice === 'number' && frac.customSalePrice > 0
+        ? frac.customSalePrice
+        : Number((basePrice * frac.factor + suppliesExtra).toFixed(2));
+    const fracId = `${product.id}__frac__${frac.fractionText}`;
+    const fracName = `${product.name} (${frac.label || frac.fractionText})`;
+
+    setQuoteItems((prev) => {
+      const existing = prev.find((i) => i.id === fracId);
+      if (existing) {
+        return prev.map((i) => (i.id === fracId ? { ...i, quantity: i.quantity + 1 } : i));
+      }
+      return [
+        ...prev,
+        {
+          id: fracId,
+          name: fracName,
+          sku: `${product.sku}-${frac.fractionText}`,
+          price: computedPrice,
+          quantity: 1,
+          availableStock: typeof product.stock === 'number' ? product.stock : null,
+        },
+      ];
+    });
+    setSearchTerm('');
+    setInventory([]);
+    toast({
+      title: `Fracción ${frac.fractionText} agregada`,
+      description: `${fracName} — $${computedPrice.toFixed(2)}`,
+    });
   };
 
   const removeFromQuote = (id: string) => {
@@ -950,37 +997,72 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                   className="pl-11 h-[48px] bg-white/40 dark:bg-white/5 backdrop-blur-md border-slate-200 dark:border-white/10 shadow-sm dark:shadow-none rounded-[10px] text-xs md:text-sm font-medium focus-visible:ring-blue-500 text-slate-800 dark:text-white/70"
                 />
 
-                {/* Dropdown de resultados igual a Facturación */}
+                {/* Dropdown de resultados igual a Facturación (con fracciones rápidas si aplica) */}
                 {inventory.length > 0 && searchTerm.trim() !== '' && (
-                  <Card className="absolute left-0 right-0 mt-2 bg-white dark:bg-[#0a0a14] border border-slate-200 dark:border-white/10 shadow-2xl z-50 max-h-64 overflow-y-auto no-scrollbar rounded-2xl p-1">
-                    {inventory.map(p => (
-                      <div
-                        key={p.id}
-                        onClick={() => addToQuote(p)}
-                        className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 rounded-xl border-b last:border-none border-slate-100 dark:border-white/5 flex justify-between items-center gap-3 cursor-pointer transition-colors"
-                      >
-                        <div className="flex flex-col gap-0.5 flex-1 min-w-0">
-                          <span className="text-xs font-bold text-slate-800 dark:text-white/80 truncate">{p.name}</span>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-[9.5px] text-slate-500 dark:text-white/40 font-mono">
-                              SKU: {p.sku} {p.category ? `• ${p.category}` : ''}
+                  <Card className="absolute left-0 right-0 mt-2 bg-white dark:bg-[#0a0a14] border border-slate-200 dark:border-white/10 shadow-2xl z-50 max-h-72 overflow-y-auto no-scrollbar rounded-2xl p-1">
+                    {inventory.map(p => {
+                      const fracRule = productFractionRules[p.sku];
+                      const enabledFracs =
+                        fracRule && fracRule.enabledForSale !== false && Array.isArray(fracRule.enabledFractions)
+                          ? fracRule.enabledFractions
+                          : [];
+                      return (
+                        <div
+                          key={p.id}
+                          onClick={() => addToQuote(p)}
+                          className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 rounded-xl border-b last:border-none border-slate-100 dark:border-white/5 space-y-2 cursor-pointer transition-colors"
+                        >
+                          <div className="flex justify-between items-center gap-3">
+                            <div className="flex flex-col gap-0.5 flex-1 min-w-0">
+                              <span className="text-xs font-bold text-slate-800 dark:text-white/80 truncate">{p.name}</span>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-[9.5px] text-slate-500 dark:text-white/40 font-mono">
+                                  SKU: {p.sku} {p.category ? `• ${p.category}` : ''}
+                                </span>
+                                {p.stock > 0 ? (
+                                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
+                                    ✓ En existencia ({p.stock})
+                                  </span>
+                                ) : (
+                                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/25">
+                                    ✕ Sin existencia (0)
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <span className="text-xs font-bold text-blue-600 dark:text-[#7c7fff] font-mono shrink-0">
+                              ${p.price.toFixed(2)}
                             </span>
-                            {p.stock > 0 ? (
-                              <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
-                                ✓ En existencia ({p.stock})
-                              </span>
-                            ) : (
-                              <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/25">
-                                ✕ Sin existencia (0)
-                              </span>
-                            )}
                           </div>
+                          {enabledFracs.length > 0 && (
+                            <div
+                              className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 dark:border-white/5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <span className="text-[9px] font-bold uppercase text-indigo-600 dark:text-indigo-400 mr-1">
+                                Fracciones:
+                              </span>
+                              {enabledFracs.map((frac) => {
+                                const fracPrice =
+                                  typeof frac.customSalePrice === 'number' && frac.customSalePrice > 0
+                                    ? frac.customSalePrice
+                                    : Number((Number(p.price || 0) * frac.factor + Number(frac.suppliesTotalCost || 0)).toFixed(2));
+                                return (
+                                  <button
+                                    key={frac.fractionText}
+                                    type="button"
+                                    onClick={() => addFractionToQuote(p, frac)}
+                                    className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 hover:bg-indigo-600 hover:text-white text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition-colors"
+                                  >
+                                    {frac.fractionText} · ${fracPrice.toFixed(2)}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
-                        <span className="text-xs font-bold text-blue-600 dark:text-[#7c7fff] font-mono shrink-0">
-                          ${p.price.toFixed(2)}
-                        </span>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </Card>
                 )}
               </div>

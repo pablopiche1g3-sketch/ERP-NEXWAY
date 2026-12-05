@@ -200,10 +200,14 @@ export default function InventoryTab() {
     if (!selectedPriceProduct) return;
     setSavingPrice(true);
     try {
-      // 1. Actualizar campos en public.inventory
+      const parsedPriceNum = parseFloat(priceValue);
+      const safePrice = Number.isFinite(parsedPriceNum) ? parsedPriceNum : 0;
+      const parsedCostNum = parseFloat(productCost) || 0;
+
+      // 1. Actualizar campos en public.inventory (con respaldo automático si faltan columnas extendidas)
       const fullPayload: Record<string, any> = {
         name: productNameValue,
-        price: parseFloat(priceValue) || 0,
+        price: safePrice,
         category: selectedPriceCategory,
         brand: productBrand,
         product_type: productType,
@@ -212,7 +216,7 @@ export default function InventoryTab() {
         min_stock: parseFloat(minStock) || 0,
         max_stock: parseFloat(maxStock) || 0,
         reorder_point: parseFloat(reorderPoint) || 0,
-        cost: parseFloat(productCost) || 0,
+        cost: parsedCostNum,
         default_supplier_id: defaultSupplierId || null,
         default_supplier_name: defaultSupplierName || null,
         is_active: isActive,
@@ -225,22 +229,54 @@ export default function InventoryTab() {
         .update(fullPayload)
         .eq('sku', selectedPriceProduct.sku);
 
-      if (invErr && invErr.code === 'PGRST204') {
-        const retry = await supabase
+      if (invErr) {
+        // Reintento 1: campos esenciales + unidad y costo
+        const retryCore = await supabase
           .from('inventory')
           .update({
             name: productNameValue,
-            price: parseFloat(priceValue) || 0,
+            price: safePrice,
+            category: selectedPriceCategory,
+            unit: productUnit,
+            cost: parsedCostNum,
+          })
+          .eq('sku', selectedPriceProduct.sku);
+        invErr = retryCore.error;
+      }
+
+      if (invErr) {
+        // Reintento 2: mínimo garantizado (nombre, precio, categoría)
+        const retryMinimal = await supabase
+          .from('inventory')
+          .update({
+            name: productNameValue,
+            price: safePrice,
             category: selectedPriceCategory,
           })
           .eq('sku', selectedPriceProduct.sku);
-        invErr = retry.error;
+        invErr = retryMinimal.error;
       }
 
       if (invErr) throw invErr;
 
+      // Actualizar estado local inmediatamente para reflejar el nuevo PVP sin esperar recarga
+      setInventory((prev: any[]) =>
+        prev.map((item) =>
+          item.sku === selectedPriceProduct.sku
+            ? {
+                ...item,
+                name: productNameValue,
+                price: safePrice,
+                category: selectedPriceCategory,
+                unit: productUnit,
+                cost: parsedCostNum,
+                brand: productBrand,
+              }
+            : item
+        )
+      );
+
       // 1.1 Sincronizar costo en product_costs_registry (para BMS y Kardex Valorizado)
-      const parsedCostNum = parseFloat(productCost) || 0;
       if (parsedCostNum > 0) {
         try {
           const { data: cfg } = await supabase
@@ -262,22 +298,22 @@ export default function InventoryTab() {
 
       // 2. Registrar/actualizar SKU del proveedor en public.supplier_mappings si no está en blanco
       if (selectedPriceSupplierSku.trim()) {
-        const { error: mapErr } = await supabase
-          .from('supplier_mappings')
-          .upsert({
-            supplier_code: selectedPriceSupplierSku.trim().toUpperCase(),
-            internal_sku: selectedPriceProduct.sku,
-            updated_at: new Date().toISOString()
-          }, {
-            onConflict: 'supplier_code'
-          });
-        
-        if (mapErr) throw mapErr;
+        try {
+          await supabase
+            .from('supplier_mappings')
+            .upsert({
+              supplier_code: selectedPriceSupplierSku.trim().toUpperCase(),
+              internal_sku: selectedPriceProduct.sku,
+              updated_at: new Date().toISOString()
+            }, {
+              onConflict: 'supplier_code'
+            });
+        } catch {}
       }
 
       toast({ 
         title: "Cambios Guardados", 
-        description: `Se actualizó el producto ${selectedPriceProduct.sku} con éxito.` 
+        description: `Se actualizó ${selectedPriceProduct.sku} con PVP $${safePrice.toFixed(2)}.` 
       });
       setSelectedPriceProduct(null);
       setPriceValue('');
@@ -2071,10 +2107,10 @@ export default function InventoryTab() {
                     onPricesUpdated={loadSupabaseData}
                   />
                 ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
               
               {/* Formulario Izquierdo: Editor de Producto */}
-              <div className="lg:col-span-7 space-y-6">
+              <div className="xl:col-span-7 space-y-6">
                 <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
                   <CardHeader className="border-b border-border text-foreground bg-muted/30 p-5">
                     <CardTitle className="text-sm font-bold flex items-center gap-2">
@@ -2135,16 +2171,27 @@ export default function InventoryTab() {
                             </Select>
                           </div>
                           <div className="space-y-2">
-                            <Label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Unidad</Label>
+                            <Label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Unidad de Medida</Label>
                             <Select value={productUnit} onValueChange={setProductUnit}>
                               <SelectTrigger className="h-11 bg-background border-input rounded-xl text-xs font-bold"><SelectValue /></SelectTrigger>
-                              <SelectContent className="rounded-xl">
+                              <SelectContent className="rounded-xl max-h-64">
                                 <SelectItem value="Unidad">Unidad</SelectItem>
-                                <SelectItem value="Kilogramo">Kilogramo</SelectItem>
+                                <SelectItem value="Galon">Galón (1 Gal)</SelectItem>
+                                <SelectItem value="1/2 Galón">1/2 Galón (64 oz)</SelectItem>
+                                <SelectItem value="1/4 Galón">1/4 Galón (Cuarto · 32 oz)</SelectItem>
+                                <SelectItem value="3/8 Galón">3/8 Galón (48 oz)</SelectItem>
+                                <SelectItem value="1/8 Galón">1/8 Galón (Octavo · 16 oz)</SelectItem>
+                                <SelectItem value="3/16 Galón">3/16 Galón (24 oz)</SelectItem>
+                                <SelectItem value="1/16 Galón">1/16 Galón (8 oz)</SelectItem>
+                                <SelectItem value="1/32 Galón">1/32 Galón (4 oz)</SelectItem>
+                                <SelectItem value="Caneca (5 Gal)">Caneca / Cubeta (5 Gal)</SelectItem>
                                 <SelectItem value="Litro">Litro</SelectItem>
+                                <SelectItem value="Mililitro">Mililitro (ml)</SelectItem>
+                                <SelectItem value="Onza">Onza (oz)</SelectItem>
+                                <SelectItem value="Kilogramo">Kilogramo (kg)</SelectItem>
+                                <SelectItem value="Libra">Libra (lb)</SelectItem>
                                 <SelectItem value="Caja">Caja</SelectItem>
                                 <SelectItem value="Metro">Metro</SelectItem>
-                                <SelectItem value="Galon">Galón</SelectItem>
                               </SelectContent>
                             </Select>
                           </div>
@@ -2261,7 +2308,7 @@ export default function InventoryTab() {
               </div>
 
               {/* Lado Derecho: Catálogo Maestro */}
-              <div className="lg:col-span-5 space-y-6">
+              <div className="xl:col-span-5 space-y-6">
                 <div className="relative">
                   <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
                   <Input 

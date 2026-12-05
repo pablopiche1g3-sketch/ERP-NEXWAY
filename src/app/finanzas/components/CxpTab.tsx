@@ -24,7 +24,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 
-export default function CxpTab() {
+export default function CxpTab({ onGoToAutorizar }: { onGoToAutorizar?: () => void }) {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [purchasesCredit, setPurchasesCredit] = useState<any[]>([]);
@@ -479,10 +479,20 @@ export default function CxpTab() {
                           {p.saldoPendiente > 0.01 && (
                             <Button
                               size="sm"
-                              onClick={() => handleOpenPaymentModal(p)}
-                              className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs h-8 rounded-xl"
+                              onClick={() => {
+                                if (onGoToAutorizar) {
+                                  onGoToAutorizar();
+                                } else {
+                                  toast({
+                                    title: 'Control de Autorización',
+                                    description: 'Los pagos a proveedores se ejecutan desde la pestaña "Autorizar Pagos y Disponibilidad".',
+                                  });
+                                }
+                              }}
+                              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs h-8 rounded-xl"
+                              title="Los desembolsos se autorizan y ejecutan desde Autorizar Pagos"
                             >
-                              <PlusCircle size={13} className="mr-1" /> Pagar
+                              Autorizar Pago →
                             </Button>
                           )}
                           <Button

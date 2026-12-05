@@ -160,7 +160,7 @@ function FinanzasContent() {
             </Button>
           </div>
           {cxpSubView === 'facturas' ? (
-            <CxpTab />
+            <CxpTab onGoToAutorizar={() => setCxpSubView('autorizar')} />
           ) : cxpSubView === 'autorizar' ? (
             <InvoiceCrossTab mode="autorizar" />
           ) : (

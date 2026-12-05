@@ -2086,26 +2086,83 @@ export default function PurchasesTab({
 
               <div className="p-3.5 space-y-3">
                 {pendingDtes.length > 0 && (
-                  <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/25">
-                    <div className="flex items-center justify-between text-[10px] font-bold uppercase text-indigo-500 dark:text-indigo-300 mb-1">
+                  <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/25 space-y-2">
+                    <div className="flex items-center justify-between text-[10px] font-bold uppercase text-indigo-500 dark:text-indigo-300">
                       <span className="flex items-center gap-1"><FileJson size={12} /> DTEs Pendientes (Gmail)</span>
-                      <Badge variant="outline" className="text-[9px] h-4 font-mono border-indigo-500/40">
-                        {pendingDtes.length}
-                      </Badge>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="outline" className="text-[9px] h-4 font-mono border-indigo-500/40">
+                          {pendingDtes.length}
+                        </Badge>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = typeof window !== 'undefined'
+                              ? window.confirm(`¿Quitar los ${pendingDtes.length} DTE(s) pendientes de Gmail que no se ingresaron? (No borra compras ya registradas).`)
+                              : true;
+                            if (!ok) return;
+                            try {
+                              await supabase
+                                .from('system_config')
+                                .upsert({ key: 'gmail_pending_dtes', value: [] }, { onConflict: 'key' });
+                              setPendingDtes([]);
+                              setSelectedDteId('none');
+                              toast({ title: 'Bandeja DTE Gmail limpiada', description: 'Se quitaron las facturas pendientes no ingresadas.' });
+                            } catch (e: any) {
+                              toast({ variant: 'destructive', title: 'Error', description: e?.message || 'No se pudo limpiar la lista.' });
+                            }
+                          }}
+                          className="text-[9.5px] font-bold text-rose-600 dark:text-rose-400 hover:underline normal-case"
+                        >
+                          Limpiar todos
+                        </button>
+                      </div>
                     </div>
-                    <Select value={selectedDteId} onValueChange={handleSelectDte}>
-                      <SelectTrigger className="h-8 text-xs bg-background dark:bg-black/40 border-indigo-500/30">
-                        <SelectValue placeholder="Seleccione un DTE..." />
-                      </SelectTrigger>
-                      <SelectContent className="max-h-60">
-                        <SelectItem value="none" className="italic text-muted-foreground">Ninguno (Ingreso Manual)</SelectItem>
-                        {pendingDtes.map((dte) => (
-                          <SelectItem key={dte.id} value={dte.id}>
-                            {dte.documento_numero} - {dte.proveedor_nombre}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <div className="flex items-center gap-1.5">
+                      <div className="flex-1 min-w-0">
+                        <Select value={selectedDteId} onValueChange={handleSelectDte}>
+                          <SelectTrigger className="h-8 text-xs bg-background dark:bg-black/40 border-indigo-500/30">
+                            <SelectValue placeholder="Seleccione un DTE..." />
+                          </SelectTrigger>
+                          <SelectContent className="max-h-60">
+                            <SelectItem value="none" className="italic text-muted-foreground">Ninguno (Ingreso Manual)</SelectItem>
+                            {pendingDtes.map((dte) => (
+                              <SelectItem key={dte.id} value={dte.id}>
+                                {dte.documento_numero} - {dte.proveedor_nombre}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      {selectedDteId !== 'none' && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          title="Quitar este DTE de la lista (no se ingresará)"
+                          onClick={async () => {
+                            const target = pendingDtes.find((d) => d.id === selectedDteId);
+                            const ok = typeof window !== 'undefined'
+                              ? window.confirm(`¿Quitar el DTE ${target?.documento_numero || ''} de la lista de pendientes?`)
+                              : true;
+                            if (!ok) return;
+                            const remaining = pendingDtes.filter((d) => d.id !== selectedDteId);
+                            try {
+                              await supabase
+                                .from('system_config')
+                                .upsert({ key: 'gmail_pending_dtes', value: remaining }, { onConflict: 'key' });
+                              setPendingDtes(remaining);
+                              setSelectedDteId('none');
+                              toast({ title: 'DTE descartado', description: 'Se quitó de la bandeja de pendientes.' });
+                            } catch (e: any) {
+                              toast({ variant: 'destructive', title: 'Error', description: e?.message || 'No se pudo descartar.' });
+                            }
+                          }}
+                          className="h-8 px-2.5 text-[11px] font-bold text-rose-600 border-rose-500/30 hover:bg-rose-500/10 shrink-0"
+                        >
+                          <Trash2 size={12} className="mr-1" /> Quitar
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 )}
 

@@ -878,6 +878,7 @@ export default function BillingPage() {
   };
   const [pastClosings, setPastClosings] = useState<any[]>([]);
   const [closingSearchDate, setClosingSearchDate] = useState('');
+  const [arqueoSubTab, setArqueoSubTab] = useState<'corte' | 'historial'>('corte');
   const [loadingPastClosings, setLoadingPastClosings] = useState(false);
 
   const loadPastClosings = async () => {
@@ -1733,12 +1734,40 @@ export default function BillingPage() {
           .from('sales_items')
           .select('*')
           .eq('sale_id', sale.id);
-        saleItems = (itemsData || []).map((item: any) => ({
-          sku: item.sku || 'ITEM',
-          name: item.name || 'Producto Facturado',
-          quantity: Number(item.quantity) || 1,
-          price: parseFloat(item.price) || 0
-        }));
+        saleItems = (itemsData || []).map((item: any) => {
+          const matchedInv = (inventory || []).find(
+            (p: any) => p.sku && item.sku && String(p.sku).toLowerCase() === String(item.sku).toLowerCase()
+          );
+          const resolvedName =
+            item.product_name ||
+            item.description ||
+            (item.name && item.name !== 'Producto Facturado' ? item.name : '') ||
+            matchedInv?.name ||
+            item.sku ||
+            'Producto Facturado';
+          return {
+            sku: item.sku || 'ITEM',
+            name: resolvedName,
+            quantity: Number(item.quantity) || 1,
+            price: parseFloat(item.price) || 0
+          };
+        });
+      } else {
+        saleItems = saleItems.map((item: any) => {
+          const matchedInv = (inventory || []).find(
+            (p: any) => p.sku && item.sku && String(p.sku).toLowerCase() === String(item.sku).toLowerCase()
+          );
+          return {
+            ...item,
+            name:
+              item.product_name ||
+              item.description ||
+              (item.name && item.name !== 'Producto Facturado' ? item.name : '') ||
+              matchedInv?.name ||
+              item.sku ||
+              'Producto Facturado',
+          };
+        });
       }
       if (saleItems.length === 0) {
         saleItems = [{ sku: 'GEN-01', name: 'Productos Varios según Factura', quantity: 1, price: parseFloat(sale.total) || 0 }];
@@ -2686,18 +2715,20 @@ export default function BillingPage() {
       return new Date(earliest.getFullYear(), earliest.getMonth(), earliest.getDate());
     }
 
-    // 2. Si hay un último cierre registrado, la jornada abierta corresponde al día siguiente de ese último cierre
-    //    (se mantiene en el día que falta cerrar y NO salta automáticamente por el reloj del calendario)
+    // 2. Si hay un último cierre registrado, la jornada abierta corresponde al día siguiente de ese último cierre,
+    //    pero NUNCA puede adelantarse a una fecha futura (ej. sábado/domingo si hoy es viernes)
     if (lastClosingDateStr) {
       const parsedLast = parseLocalYmd(lastClosingDateStr);
       if (parsedLast) {
-        return new Date(parsedLast.getFullYear(), parsedLast.getMonth(), parsedLast.getDate() + 1);
+        const nextDay = new Date(parsedLast.getFullYear(), parsedLast.getMonth(), parsedLast.getDate() + 1);
+        return nextDay.getTime() > todayLocal.getTime() ? todayLocal : nextDay;
       }
     }
 
     if (lastClosingTimestamp) {
       const lastClosing = new Date(lastClosingTimestamp);
-      return new Date(lastClosing.getFullYear(), lastClosing.getMonth(), lastClosing.getDate() + 1);
+      const nextDay = new Date(lastClosing.getFullYear(), lastClosing.getMonth(), lastClosing.getDate() + 1);
+      return nextDay.getTime() > todayLocal.getTime() ? todayLocal : nextDay;
     }
 
     return todayLocal;
@@ -4923,29 +4954,34 @@ export default function BillingPage() {
             {/* Acciones para establecer/liberar caja fija */}
             {activeStation && (
               establishedStationId === activeStation.id ? (
-                <>
-                  <span className="inline-flex items-center px-3 py-1.5 rounded-lg text-[11px] font-bold bg-blue-500/10 dark:bg-[#5b5ef4]/25 text-blue-700 dark:text-[#7c7fff] border border-blue-200 dark:border-[#5b5ef4]/50">
-                    FIJA
+                <div className="inline-flex items-center gap-1.5">
+                  <span
+                    title="Esta estación está fijada como caja predeterminada en este equipo"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 select-none"
+                  >
+                    🔒 Caja Fija
                   </span>
                   {isUserAdmin && (
                     <Button 
+                      type="button"
                       variant="outline" 
                       size="sm" 
                       onClick={handleClearEstablishedStation}
-                      className="h-8 px-3 border-rose-500/30 text-rose-600 dark:text-rose-400 bg-rose-500/10 dark:bg-rose-500/15 hover:bg-rose-500/20 rounded-lg text-[11px] font-medium"
+                      className="h-8 px-3 border-rose-500/30 text-rose-600 dark:text-rose-400 bg-rose-500/10 dark:bg-rose-500/15 hover:bg-rose-500/20 rounded-lg text-[11px] font-bold cursor-pointer"
                     >
-                      Liberar
+                      Cambiar / Liberar
                     </Button>
                   )}
-                </>
+                </div>
               ) : (
                 <Button 
+                  type="button"
                   variant="outline" 
                   size="sm" 
                   onClick={handleEstablishStation}
-                  className="h-8 px-3 border-indigo-500/30 text-indigo-600 dark:text-indigo-400 bg-indigo-500/10 dark:bg-indigo-500/15 hover:bg-indigo-500/20 rounded-lg text-[11px] font-medium"
+                  className="h-8 px-3 border-indigo-500/30 text-indigo-600 dark:text-indigo-400 bg-indigo-500/10 dark:bg-indigo-500/15 hover:bg-indigo-500/20 rounded-lg text-[11px] font-bold cursor-pointer"
                 >
-                  Establecer Caja
+                  Fijar esta Caja
                 </Button>
               )
             )}
@@ -5368,77 +5404,15 @@ export default function BillingPage() {
                     </button>
                   </div>
 
-                  {/* CAMPOS ADICIONALES PARA TARJETA (ÚLTIMOS 4 DÍGITOS) */}
-                  {paymentMethod === 'Tarjeta' && (
-                    <div className="mt-2.5 p-3 rounded-xl bg-blue-500/10 border border-blue-500/30 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                      <div className="sm:col-span-7 space-y-1">
-                        <Label className="text-[10px] font-black uppercase text-blue-700 dark:text-blue-300 tracking-wider flex items-center gap-1">
-                          <CardIcon size={11} /> Últimos 4 dígitos de la Tarjeta *
-                        </Label>
-                        <div className="relative">
-                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono text-slate-400">••••</span>
-                          <Input
-                            type="text"
-                            inputMode="numeric"
-                            maxLength={4}
-                            placeholder="1234"
-                            value={cardLast4}
-                            onChange={e => setCardLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                            className="h-9 pl-12 font-mono font-black tracking-[0.25em] text-sm bg-white/80 dark:bg-black/30 border-blue-500/30 rounded-lg"
-                          />
-                        </div>
-                      </div>
-                      <div className="sm:col-span-5 space-y-1">
-                        <Label className="text-[10px] font-bold uppercase text-slate-500 dark:text-white/50 tracking-wider">
-                          Tipo / Red
-                        </Label>
-                        <Select value={cardBrand} onValueChange={setCardBrand}>
-                          <SelectTrigger className="h-9 text-xs font-bold bg-white/80 dark:bg-black/30 border-blue-500/30 rounded-lg">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="Visa" className="text-xs">Visa</SelectItem>
-                            <SelectItem value="Mastercard" className="text-xs">Mastercard</SelectItem>
-                            <SelectItem value="Amex" className="text-xs">American Express</SelectItem>
-                            <SelectItem value="Débito" className="text-xs">Tarjeta Débito</SelectItem>
-                            <SelectItem value="Otra" className="text-xs">Otra</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* CAMPOS ADICIONALES PARA TRANSFERENCIA (BANCO DESIGNADO) */}
-                  {paymentMethod === 'Transferencia' && (
-                    <div className="mt-2.5 p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                      <div className="sm:col-span-7 space-y-1">
-                        <Label className="text-[10px] font-black uppercase text-indigo-700 dark:text-indigo-300 tracking-wider flex items-center gap-1">
-                          <Landmark size={11} /> Banco Designado (Destino) *
-                        </Label>
-                        <Select value={selectedTransferBankId} onValueChange={setSelectedTransferBankId}>
-                          <SelectTrigger className="h-9 text-xs font-bold bg-white/80 dark:bg-black/30 border-indigo-500/30 rounded-lg">
-                            <SelectValue placeholder="Seleccionar banco..." />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {bankAccounts.map(b => (
-                              <SelectItem key={b.id} value={b.id} className="text-xs">
-                                {b.bank_name}{b.account_number ? ` · ${b.account_number}` : ''}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="sm:col-span-5 space-y-1">
-                        <Label className="text-[10px] font-bold uppercase text-slate-500 dark:text-white/50 tracking-wider">
-                          N° Ref. (Opcional)
-                        </Label>
-                        <Input
-                          placeholder="Ej: TRF-9482"
-                          value={transferReference}
-                          onChange={e => setTransferReference(e.target.value)}
-                          className="h-9 text-xs font-mono bg-white/80 dark:bg-black/30 border-indigo-500/30 rounded-lg"
-                        />
-                      </div>
+                  {/* Aviso limpio: los datos de tarjeta/banco se ingresan al momento de cobrar */}
+                  {(paymentMethod === 'Tarjeta' || paymentMethod === 'Transferencia') && (
+                    <div className="mt-2 px-3 py-2 rounded-xl bg-muted/40 border border-border/70 text-[11px] text-muted-foreground flex items-center gap-2">
+                      {paymentMethod === 'Tarjeta' ? <CardIcon size={13} className="text-blue-500 shrink-0" /> : <Landmark size={13} className="text-indigo-500 shrink-0" />}
+                      <span>
+                        {paymentMethod === 'Tarjeta'
+                          ? 'Los últimos 4 dígitos y red de la tarjeta se ingresarán al presionar Cobrar.'
+                          : 'El banco destino y número de referencia se seleccionarán al presionar Cobrar.'}
+                      </span>
                     </div>
                   )}
 
@@ -6946,6 +6920,30 @@ export default function BillingPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center p-1 rounded-full bg-muted border border-border">
+                  <button
+                    type="button"
+                    onClick={() => setArqueoSubTab('corte')}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold transition-all ${
+                      arqueoSubTab === 'corte'
+                        ? 'bg-primary text-primary-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    Corte del Día
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setArqueoSubTab('historial')}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold transition-all ${
+                      arqueoSubTab === 'historial'
+                        ? 'bg-primary text-primary-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    Historial de Cortes ({(pastClosings.length > 0 ? pastClosings : pastDailyClosings).length})
+                  </button>
+                </div>
                 {pastDailyClosings.length > 0 && (
                   <Select
                     value={selectedPastClosure ? selectedPastClosure.id : 'active'}
@@ -7013,6 +7011,8 @@ export default function BillingPage() {
             )}
 
             {/* FLUJO LÓGICO EN 4 PASOS CLAROS */}
+            {/* CUERPO PRINCIPAL DE ARQUEO (Corte del Día vs Historial de Cortes a Ancho Completo) */}
+            {arqueoSubTab === 'corte' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
 
               {/* COLUMNA IZQUIERDA (PASOS 1 Y 2) */}
@@ -7710,8 +7710,12 @@ export default function BillingPage() {
                     </Button>
                   </div>
                 </div>
+                </div>
+              </div>
+            )}
 
-                {/* HISTORIAL DE CIERRES DE DÍAS ANTERIORES (IMPRIMIR REPORTES ESTRUCTURADOS) */}
+            {/* HISTORIAL DE CIERRES DE DÍAS ANTERIORES (SUBPESTAÑA DEDICADA A ANCHO COMPLETO) */}
+            {arqueoSubTab === 'historial' && (
                 <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
                   <div className="p-4 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
@@ -7849,6 +7853,7 @@ export default function BillingPage() {
                     </Table>
                   </div>
                 </div>
+            )}
 
                 {/* MODAL ALERTA IRREVERSIBLE ANTES DE CERRAR EL DÍA */}
                 <Dialog open={isDayClosingConfirmOpen} onOpenChange={setIsDayClosingConfirmOpen}>
@@ -7880,8 +7885,6 @@ export default function BillingPage() {
                     </DialogFooter>
                   </DialogContent>
                 </Dialog>
-              </div>
-            </div>
           </TabsContent>
 
           {/* TAB CRÉDITOS / ABONOS */}

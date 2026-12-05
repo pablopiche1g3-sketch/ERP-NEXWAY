@@ -11,6 +11,7 @@ import {
   Bot,
   User,
   Scale,
+  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -73,10 +74,10 @@ interface AccountingAiAssistantProps {
 }
 
 const QUICK_PROMPTS = [
+  { label: '¿Qué significa asentar?', prompt: '¿Qué significa asentar una partida en contabilidad y cómo lo hago paso a paso aquí?' },
   { label: '¿Qué reviso hoy?', prompt: '¿Qué debo revisar hoy paso a paso como auxiliar contable?' },
   { label: 'Resumen F-07 / F-14', prompt: 'Resúmeme F-07 (IVA) y F-14 de este mes.' },
-  { label: '¿NC pendientes?', prompt: '¿Qué notas de crédito tenemos pendientes en el BMS?' },
-  { label: 'Avisar devolución al BMS', prompt: 'Avisa al BMS que vamos a regresar 5 galones a Proveedor de la factura 001-234 por $120 y queda pendiente la nota de crédito.' },
+  { label: '¿Cómo cuadrar Debe y Haber?', prompt: 'Explícame con ejemplo práctico cómo cuadrar Debe y Haber en una partida.' },
   { label: 'Partida Luz $120', prompt: 'Prepara partida de recibo de luz $120 por transferencia bancaria.' },
 ];
 
@@ -262,65 +263,68 @@ export function AccountingAiAssistant({
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button
-          type="button"
-          className="bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-xl text-xs h-10 font-bold shadow-md gap-1.5 px-3.5"
-        >
-          <Sparkles size={14} />
-          <span>Asistente Contable IA</span>
-          <Badge className="bg-white/20 text-white border-0 text-[9px] px-1.5 py-0 h-4 font-black ml-0.5">
-            Nivel 2
-          </Badge>
-        </Button>
-      </DialogTrigger>
+    <>
+      <Button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className="bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-xl text-xs h-10 font-bold shadow-md gap-1.5 px-3.5"
+      >
+        <Sparkles size={14} />
+        <span>{open ? 'Ocultar Guía IA' : 'Asistente Contable IA'}</span>
+        <Badge className="bg-white/20 text-white border-0 text-[9px] px-1.5 py-0 h-4 font-black ml-0.5">
+          Guía
+        </Badge>
+      </Button>
 
-      <DialogContent className="sm:max-w-2xl p-0 overflow-hidden rounded-2xl border-border bg-card flex flex-col max-h-[85vh]">
-        <DialogHeader className="px-5 py-4 border-b border-border bg-slate-50/70 dark:bg-slate-900/60">
-          <div className="flex items-center justify-between gap-2 pr-6">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-xl bg-indigo-600 text-white shadow-sm">
-                <Sparkles size={16} />
+      {/* Panel flotante compacto en esquina inferior derecha para NO bloquear la pantalla de Contabilidad */}
+      {open && (
+        <div className="print:hidden fixed bottom-4 right-4 z-[92] w-[92vw] max-w-[395px] h-[520px] max-h-[78vh] rounded-2xl border border-border bg-card shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 duration-200">
+          <div className="px-4 py-3 border-b border-border bg-muted/40 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="p-1.5 rounded-lg bg-indigo-600 text-white shadow-sm shrink-0">
+                <Sparkles size={14} />
               </div>
-              <div>
-                <DialogTitle className="text-base font-black text-foreground flex items-center gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-black text-foreground flex items-center gap-1.5 truncate">
                   Asistente Contable IA
-                  <Badge variant="outline" className="text-[10px] font-bold border-indigo-300 text-indigo-600 dark:text-indigo-400">
-                    Solo Contabilidad
+                  <Badge variant="outline" className="text-[9px] font-bold border-emerald-400/40 text-emerald-600 dark:text-emerald-400 px-1.5 py-0 h-4">
+                    Guía paso a paso
                   </Badge>
-                </DialogTitle>
-                <DialogDescription className="text-xs text-muted-foreground">
-                  Consulta fiscal en vivo (Nivel 1) y borradores de partidas dobles con aprobación (Nivel 2).
-                </DialogDescription>
+                </div>
+                <p className="text-[10px] text-muted-foreground truncate">
+                  Te explico conceptos, partidas y F-07/F-14 sin tapar tu pantalla.
+                </p>
               </div>
             </div>
-            <Badge
-              variant="secondary"
-              className="hidden sm:inline-flex items-center gap-1 text-[10px] bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900"
-            >
-              <ShieldCheck size={12} /> Confirmación obligatoria
-            </Badge>
-          </div>
-        </DialogHeader>
-
-        {/* Chips de consultas rápidas */}
-        <div className="px-5 py-2.5 border-b border-border flex flex-wrap gap-1.5 bg-background/50">
-          {QUICK_PROMPTS.map((item, idx) => (
-            <button
-              key={idx}
+            <Button
               type="button"
-              disabled={loading}
-              onClick={() => sendMessage(item.prompt)}
-              className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-slate-100 hover:bg-indigo-100 hover:text-indigo-700 dark:bg-slate-800 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300 text-slate-700 dark:text-slate-300 transition-colors disabled:opacity-50"
+              variant="ghost"
+              size="icon"
+              onClick={() => setOpen(false)}
+              className="h-7 w-7 rounded-full shrink-0"
+              title="Cerrar asistente"
             >
-              {item.label}
-            </button>
-          ))}
-        </div>
+              <X size={14} />
+            </Button>
+          </div>
 
-        {/* Conversación */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 min-h-[280px]">
+          {/* Chips de consultas rápidas */}
+          <div className="px-3.5 py-2 border-b border-border flex flex-wrap gap-1 bg-background/60 shrink-0">
+            {QUICK_PROMPTS.map((item, idx) => (
+              <button
+                key={idx}
+                type="button"
+                disabled={loading}
+                onClick={() => sendMessage(item.prompt)}
+                className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-muted hover:bg-indigo-100 hover:text-indigo-700 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300 text-foreground transition-colors disabled:opacity-50"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Conversación */}
+          <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3 text-xs">
           {messages.map(msg => {
             const isUser = msg.role === 'user';
             const totalDebit = msg.proposal?.lines.reduce((s, l) => s + l.debit, 0) || 0;
@@ -555,12 +559,13 @@ export function AccountingAiAssistant({
             type="submit"
             size="sm"
             disabled={loading || !input.trim()}
-            className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold gap-1.5"
+            className="h-9 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold gap-1"
           >
-            <Send size={14} /> Enviar
+            <Send size={13} />
           </Button>
         </form>
-      </DialogContent>
-    </Dialog>
+        </div>
+      )}
+    </>
   );
 }

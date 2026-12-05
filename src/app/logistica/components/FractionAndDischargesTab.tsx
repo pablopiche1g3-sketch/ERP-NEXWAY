@@ -107,16 +107,24 @@ interface ProductItem {
 }
 
 const COMMON_UNITS = [
+  'Galón (1 Gal)',
+  '1/2 Galón',
+  '1/4 Galón (Cuarto)',
+  '3/8 Galón',
+  '1/8 Galón (Octavo)',
+  '3/16 Galón',
+  '1/16 Galón',
+  '1/32 Galón',
+  'Caneca (5 Gal)',
   'Barril',
   'Tambor',
-  'Saco',
-  'Galón',
   'Litro',
-  'Cuarto (1/4 Gal)',
+  'Mililitro (ml)',
+  'Onza (Oz)',
   'Botella',
   'Kilogramo (Kg)',
   'Libra (Lb)',
-  'Onza (Oz)',
+  'Saco',
   'Unidad',
   'Caja',
   'Paca'
@@ -238,6 +246,7 @@ export default function FractionAndDischargesTab() {
   const [newFractionToAdd, setNewFractionToAdd] = useState<string>('');
   const [editableSalePrice, setEditableSalePrice] = useState<string>('');
   const [isSavingRule, setIsSavingRule] = useState<boolean>(false);
+  const [showManualVentaSteps, setShowManualVentaSteps] = useState<boolean>(false);
 
   // BOM de Envasado & Insumos Complementarios (Fijables por Producto)
   const [selectedPackageSku, setSelectedPackageSku] = useState<string>('none');
@@ -2251,8 +2260,43 @@ export default function FractionAndDischargesTab() {
                   </div>
                 </div>
 
+                {/* En modo VENTA: atajo limpio que colapsa Paso 3 y Paso 4 manuales si ya se configuró en Paso 1 y 2 */}
+                {fractionFlow === 'VENTA' && (
+                  <div className="p-3.5 rounded-xl border border-indigo-500/30 bg-indigo-500/[0.04] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-foreground">
+                        ¿Ya configuraste el producto y sus fracciones en el Paso 1 y 2?
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        Los pasos 3 y 4 son solo para envasado manual o insumos extra. Puedes fijar tu regla aquí o desplegarlos si los necesitas.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowManualVentaSteps((v) => !v)}
+                        className="h-8 text-[11px] font-bold rounded-xl"
+                      >
+                        {showManualVentaSteps ? 'Ocultar Pasos 3 y 4' : 'Mostrar Pasos 3 y 4 (Manual)'}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={!selectedSourceProduct || isSavingRule}
+                        onClick={handleSaveCurrentProductRule}
+                        className="h-8 px-3.5 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold rounded-xl gap-1.5"
+                      >
+                        {isSavingRule ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                        Guardar Regla de Venta
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
                 {/* PASO 3: Producto Destino y Envasado */}
-                {fractionFlow === 'VENTA' ? (
+                {(fractionFlow !== 'VENTA' || showManualVentaSteps) && (fractionFlow === 'VENTA' ? (
                   <div className="p-4 rounded-xl border border-border/70 bg-muted/15 space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-2">
@@ -2335,9 +2379,10 @@ export default function FractionAndDischargesTab() {
                       )}
                     </div>
                   </div>
-                )}
+                ))}
 
                 {/* PASO 4: BOM de Envasado & Insumos Complementarios (Botes, Tapas, Extras) */}
+                {(fractionFlow !== 'VENTA' || showManualVentaSteps) && (
                 <div className="p-4 rounded-xl border border-border/70 bg-muted/15 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-2">
@@ -2489,10 +2534,10 @@ export default function FractionAndDischargesTab() {
                       )}
                     </div>
 
-                    {/* Complemento / Tinte / Solvente */}
+                    {/* Complemento / Aditivo / Extra */}
                     <div className="space-y-1">
                       <Label className="text-[11px] text-muted-foreground">
-                        Complemento / Tinte (Extra)
+                        Complemento / Aditivo (Extra)
                       </Label>
                       <Select value={selectedExtraSku} onValueChange={setSelectedExtraSku}>
                         <SelectTrigger className="h-8 text-xs rounded-lg">
@@ -2573,6 +2618,7 @@ export default function FractionAndDischargesTab() {
                     </div>
                   </div>
                 </div>
+                )}
 
                 {/* PASO 5: Merma y Trazabilidad */}
                 <div className="p-4 rounded-xl border border-border/70 bg-muted/10 space-y-3">
@@ -2791,7 +2837,7 @@ export default function FractionAndDischargesTab() {
                             ${unitCostResulting.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </div>
                           <div className="text-[9px] text-muted-foreground">
-                            (Pintura: ${(parsedFractionInfo.factor * sourceUnitCost).toFixed(2)} + Envase: ${unitPackagingCost.toFixed(2)})
+                            (Líquido / Base: ${(parsedFractionInfo.factor * sourceUnitCost).toFixed(2)} + Envase: ${unitPackagingCost.toFixed(2)})
                           </div>
                         </div>
                       </div>
