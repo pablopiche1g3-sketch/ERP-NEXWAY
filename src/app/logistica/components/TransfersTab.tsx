@@ -31,7 +31,11 @@ import {
   Printer,
   ChevronRight,
   Building2,
-  Filter
+  Filter,
+  XCircle,
+  Minus,
+  ClipboardCheck,
+  Barcode
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -48,12 +52,26 @@ import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { useUser } from '@/supabase/use-user';
 import { fetchSystemAppUsers } from '@/lib/session-operator';
+import {
+  buildTransferGuideDocumentHtml,
+  loadPrintBranding,
+  printHtmlDocument,
+} from '@/lib/print-engine';
+import { logAuditEvent } from '@/lib/audit-trail';
+
+const RECENT_DRIVERS_STORAGE_KEY = 'nexway_recent_transfer_drivers';
+const PRESET_DRIVERS = [
+  'Personal Interno (Mostrador)',
+  'Motociclista / Mensajero',
+  'Camión Propio',
+];
 
 export interface TransferCircuitItem {
   id: string;
   sku: string;
   name: string;
   quantity: number;
+  requestedQty?: number;
   cost?: number;
   picked?: boolean;
   receivedQty?: number;
@@ -71,6 +89,7 @@ export interface TransferCircuitRecord {
   solicitado_por: string;
   despachado_por?: string;
   recibido_por?: string;
+  cancelado_por?: string;
   transportista?: string;
   vehiculo_placa?: string;
   observaciones?: string;
@@ -78,6 +97,7 @@ export interface TransferCircuitRecord {
   created_at: string;
   despachado_at?: string;
   recibido_at?: string;
+  cancelado_at?: string;
 }
 
 export interface ReplenishmentSuggestion {
@@ -94,6 +114,9 @@ export interface ReplenishmentSuggestion {
   costo_unitario: number;
   total_estimado: number;
   proveedor_nombre: string;
+  bestSourceWarehouseId?: string;
+  bestSourceWarehouseName?: string;
+  sourceAvailableStock: number;
 }
 
 export default function TransfersTab() {
@@ -108,6 +131,7 @@ export default function TransfersTab() {
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
   const [stockMap, setStockMap] = useState<Record<string, number>>({}); // sku::warehouse_id -> qty
+  const [hasWarehouseStockRows, setHasWarehouseStockRows] = useState<boolean>(false);
   const [transfers, setTransfers] = useState<TransferCircuitRecord[]>([]);
   const [operatorName, setOperatorName] = useState<string>('');
 
@@ -116,9 +140,23 @@ export default function TransfersTab() {
   const [destinationWarehouseId, setDestinationWarehouseId] = useState<string>('');
   const [transferType, setTransferType] = useState<'INTERNO' | 'INTERTIENDA'>('INTERNO');
   const [productSearch, setProductSearch] = useState<string>('');
+  const [onlyInStock, setOnlyInStock] = useState<boolean>(true);
+  const [onlyLowDestStock, setOnlyLowDestStock] = useState<boolean>(false);
   const [cart, setCart] = useState<TransferCircuitItem[]>([]);
   const [notes, setNotes] = useState<string>('');
   const [isExpressMode, setIsExpressMode] = useState<boolean>(false);
+
+  // Transportistas recientes
+  const [recentDrivers, setRecentDrivers] = useState<string[]>([]);
+
+  // Modal de Recepción Verificada (control de faltantes)
+  const [receivingTransfer, setReceivingTransfer] = useState<TransferCircuitRecord | null>(null);
+  const [receptionQuantities, setReceptionQuantities] = useState<Record<string, number>>({});
+  const [receptionNotes, setReceptionNotes] = useState<string>('');
+
+  // Filtro de sucursal destino en Reabastecer
+  const [restockDestFilter, setRestockDestFilter] = useState<string>('ALL');
+  const [printingGuideId, setPrintingGuideId] = useState<string | null>(null);
 
   // Modal de Picking / Despacho Guiado (Con Autoguardado Persistente)
   const [selectedTransferForDispatch, setSelectedTransferForDispatch] = useState<TransferCircuitRecord | null>(null);
@@ -219,7 +257,48 @@ export default function TransfersTab() {
     loadData();
     resolveActiveOperator();
     loadPickingDrafts();
+    if (typeof window !== 'undefined') {
+      try {
+        const rawDrivers = localStorage.getItem(RECENT_DRIVERS_STORAGE_KEY);
+        if (rawDrivers) {
+          const parsed = JSON.parse(rawDrivers);
+          if (Array.isArray(parsed)) {
+            setRecentDrivers(parsed.filter((d) => typeof d === 'string' && d.trim()).slice(0, 6));
+          }
+        }
+      } catch {}
+    }
   }, []);
+
+  const rememberDriver = (driverName: string) => {
+    const clean = driverName.trim();
+    if (!clean || PRESET_DRIVERS.includes(clean)) return;
+    const next = [clean, ...recentDrivers.filter((d) => d.toLowerCase() !== clean.toLowerCase())].slice(0, 6);
+    setRecentDrivers(next);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(RECENT_DRIVERS_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+    }
+  };
+
+  const fetchAllTableRows = async (table: string, selectCols: string, orderCol?: string): Promise<any[]> => {
+    const allRows: any[] = [];
+    const pageSize = 1000;
+    let from = 0;
+    while (true) {
+      let query = supabase.from(table).select(selectCols).range(from, from + pageSize - 1);
+      if (orderCol) {
+        query = query.order(orderCol, { ascending: true });
+      }
+      const { data, error } = await query;
+      if (error || !data || data.length === 0) break;
+      allRows.push(...data);
+      if (data.length < pageSize) break;
+      from += pageSize;
+    }
+    return allRows;
+  };
 
   const resolveActiveOperator = async () => {
     try {
@@ -268,11 +347,10 @@ export default function TransfersTab() {
         if (!destinationWarehouseId) setDestinationWarehouseId(whList[1].id);
       }
 
-      // 2. Cargar Inventario
+      // 2. Cargar Inventario completo (paginado para catálogos > 1000 SKUs)
       let invList: any[] = [];
       try {
-        const { data: invData } = await supabase.from('inventory').select('*').order('name');
-        if (invData && invData.length > 0) invList = invData;
+        invList = await fetchAllTableRows('inventory', '*', 'name');
       } catch (e) {}
 
       if (invList.length === 0 && typeof window !== 'undefined') {
@@ -281,17 +359,20 @@ export default function TransfersTab() {
       }
       setProducts(invList);
 
-      // 3. Cargar Stock por Bodega
+      // 3. Cargar Stock por Bodega completo (paginado)
       const stockKeyMap: Record<string, number> = {};
+      let loadedStockCount = 0;
       try {
-        const { data: stockData } = await supabase.from('inventory_stock').select('sku, warehouse_id, quantity');
+        const stockData = await fetchAllTableRows('inventory_stock', 'sku, warehouse_id, quantity');
         if (stockData && stockData.length > 0) {
+          loadedStockCount = stockData.length;
           stockData.forEach(s => {
             stockKeyMap[`${s.sku}::${s.warehouse_id}`] = parseFloat(s.quantity) || 0;
           });
         }
       } catch (e) {}
       setStockMap(stockKeyMap);
+      setHasWarehouseStockRows(loadedStockCount > 0);
 
       // 4. Cargar Traslados de Circuito
       try {
@@ -324,8 +405,76 @@ export default function TransfersTab() {
     if (!sku || !whId) return 0;
     const key = `${sku}::${whId}`;
     if (stockMap[key] !== undefined) return stockMap[key];
+    // Si inventory_stock está activo en BD, la ausencia de fila significa 0 real en esa bodega
+    if (hasWarehouseStockRows) return 0;
+    // Fallback offline/demo únicamente para la bodega principal
+    if (warehouses.length > 0 && whId !== warehouses[0].id) return 0;
     const prod = products.find(p => p.sku === sku);
     return prod ? Number(prod.quantity ?? prod.stock ?? 0) : 0;
+  };
+
+  // Validar carrito cuando cambia la bodega origen
+  const syncCartWithNewOrigin = (newOriginId: string) => {
+    if (cart.length === 0) return;
+    let adjustedCount = 0;
+    let removedCount = 0;
+    const nextCart: TransferCircuitItem[] = [];
+
+    for (const item of cart) {
+      const avail = getStockInWarehouse(item.sku, newOriginId);
+      if (avail <= 0) {
+        removedCount++;
+      } else if (item.quantity > avail) {
+        adjustedCount++;
+        nextCart.push({ ...item, quantity: avail });
+      } else {
+        nextCart.push(item);
+      }
+    }
+
+    if (removedCount > 0 || adjustedCount > 0) {
+      setCart(nextCart);
+      toast({
+        title: 'Carrito ajustado al stock del nuevo origen',
+        description: `${removedCount > 0 ? `${removedCount} producto(s) retirado(s) sin stock. ` : ''}${adjustedCount > 0 ? `${adjustedCount} cantidad(es) ajustada(s) al máximo disponible.` : ''}`,
+      });
+    }
+  };
+
+  const handleChangeSourceWarehouse = (newSourceId: string) => {
+    const prevSource = sourceWarehouseId;
+    setSourceWarehouseId(newSourceId);
+    if (newSourceId === destinationWarehouseId) {
+      const fallbackDest =
+        (prevSource && prevSource !== newSourceId ? prevSource : '') ||
+        warehouses.find((w) => w.id !== newSourceId)?.id ||
+        '';
+      setDestinationWarehouseId(fallbackDest);
+    }
+    syncCartWithNewOrigin(newSourceId);
+  };
+
+  const handleSwapWarehouses = () => {
+    if (!sourceWarehouseId || !destinationWarehouseId) return;
+    const nextSource = destinationWarehouseId;
+    const nextDest = sourceWarehouseId;
+    setSourceWarehouseId(nextSource);
+    setDestinationWarehouseId(nextDest);
+    syncCartWithNewOrigin(nextSource);
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    const term = productSearch.trim().toLowerCase();
+    if (!term) return;
+    e.preventDefault();
+
+    const exactSku = products.find((p) => String(p.sku || '').toLowerCase() === term);
+    const target = exactSku || (filteredProducts.length === 1 ? filteredProducts[0] : null);
+    if (target) {
+      handleAddToCart(target);
+      setProductSearch('');
+    }
   };
 
   // Agregar ítem al carrito de solicitud
@@ -583,23 +732,58 @@ export default function TransfersTab() {
     persistPickingDraft(selectedTransferForDispatch.id, nextChecklist, nextQty, dispatchDriver, dispatchPlaca);
   };
 
-  // Confirmar Despacho Físico (Bodeguero)
+  // Confirmar Despacho Físico (Bodeguero — soporta despacho completo o parcial real)
   const handleConfirmDispatch = async () => {
     if (!selectedTransferForDispatch) return;
-    const allPicked = selectedTransferForDispatch.items.every(i => pickingChecklist[i.sku]);
-    if (!allPicked) {
+    if (!dispatchDriver.trim()) {
       toast({
         variant: 'destructive',
-        title: 'Picking Incompleto',
-        description: 'Debes marcar como verificado cada producto antes de autorizar el despacho.'
+        title: 'Transportista requerido',
+        description: 'Selecciona un chip rápido o escribe quién transporta el traslado.'
       });
       return;
     }
 
+    const dispatchedItems: TransferCircuitItem[] = [];
+    let hasPartial = false;
+
+    for (const it of selectedTransferForDispatch.items) {
+      const pickedVal = Number(pickingQuantities[it.sku] ?? (pickingChecklist[it.sku] ? it.quantity : 0));
+      if (pickedVal < it.quantity) hasPartial = true;
+      if (pickedVal > 0) {
+        dispatchedItems.push({
+          ...it,
+          requestedQty: it.requestedQty ?? it.quantity,
+          quantity: pickedVal,
+          picked: true,
+        });
+      }
+    }
+
+    if (dispatchedItems.length === 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Sin unidades marcadas',
+        description: 'Marca al menos 1 producto sacado de bodega antes de autorizar la salida.'
+      });
+      return;
+    }
+
+    if (hasPartial) {
+      const proceedPartial = typeof window !== 'undefined'
+        ? window.confirm(
+            `Esta salida es PARCIAL (se despachan ${dispatchedItems.reduce((s, i) => s + i.quantity, 0)} de ${selectedTransferForDispatch.items.reduce((s, i) => s + i.quantity, 0)} unidades solicitadas). ¿Deseas autorizar el despacho con las cantidades reales marcadas?`
+          )
+        : true;
+      if (!proceedPartial) return;
+    }
+
     setIsProcessing(true);
     try {
-      // 1. Descontar stock de origen en inventory_stock y Kardex
-      for (const it of selectedTransferForDispatch.items) {
+      rememberDriver(dispatchDriver);
+
+      // 1. Descontar stock REAL despachado en origen (inventory_stock y Kardex)
+      for (const it of dispatchedItems) {
         const currentWhStock = getStockInWarehouse(it.sku, selectedTransferForDispatch.origen_id);
         const newWhStock = Math.max(0, currentWhStock - it.quantity);
 
@@ -623,28 +807,54 @@ export default function TransfersTab() {
         } catch (e) {}
       }
 
+      const partialNote = hasPartial
+        ? `[DESPACHO PARCIAL: ${dispatchedItems.reduce((s, i) => s + i.quantity, 0)}/${selectedTransferForDispatch.items.reduce((s, i) => s + i.quantity, 0)} uds]`
+        : '';
+      const nextObservaciones = [selectedTransferForDispatch.observaciones, partialNote]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+
       // 2. Actualizar estado del traslado
       const updatedTransfer: TransferCircuitRecord = {
         ...selectedTransferForDispatch,
         estado: 'DESPACHADO',
         despachado_por: operatorName || user?.email || 'Bodeguero',
-        transportista: dispatchDriver,
-        vehiculo_placa: dispatchPlaca,
+        transportista: dispatchDriver.trim(),
+        vehiculo_placa: dispatchPlaca.trim(),
+        observaciones: nextObservaciones,
+        items: dispatchedItems,
         despachado_at: new Date().toISOString()
       };
 
       try {
-        await supabase
+        const { error: updErr } = await supabase
           .from('traslados_circuito')
           .update({
             estado: 'DESPACHADO',
             despachado_por: updatedTransfer.despachado_por,
-            transportista: dispatchDriver,
-            vehiculo_placa: dispatchPlaca,
+            transportista: updatedTransfer.transportista,
+            vehiculo_placa: updatedTransfer.vehiculo_placa,
+            observaciones: updatedTransfer.observaciones,
+            items: updatedTransfer.items,
+            total_items: dispatchedItems.reduce((sum, i) => sum + i.quantity, 0),
             despachado_at: updatedTransfer.despachado_at,
             updated_at: new Date().toISOString()
           })
           .eq('id', selectedTransferForDispatch.id);
+
+        if (updErr) {
+          await supabase
+            .from('traslados_circuito')
+            .update({
+              estado: 'DESPACHADO',
+              despachado_por: updatedTransfer.despachado_por,
+              transportista: updatedTransfer.transportista,
+              vehiculo_placa: updatedTransfer.vehiculo_placa,
+              despachado_at: updatedTransfer.despachado_at,
+            })
+            .eq('id', selectedTransferForDispatch.id);
+        }
       } catch (e) {}
 
       clearPickingDraft(selectedTransferForDispatch.id);
@@ -654,8 +864,19 @@ export default function TransfersTab() {
         localStorage.setItem('nexway_circuit_transfers', JSON.stringify(updated));
       }
 
+      if (hasPartial) {
+        logAuditEvent({
+          module: 'LOGISTICA',
+          action: 'TRASLADO_DESPACHO_PARCIAL',
+          entity: updatedTransfer.correlativo,
+          summary: `Despacho parcial ${updatedTransfer.correlativo} (${updatedTransfer.origen_nombre} → ${updatedTransfer.destino_nombre}): ${partialNote}`,
+          userEmail: user?.email || operatorName || 'bodeguero',
+          severity: 'WARNING',
+        }).catch(() => {});
+      }
+
       toast({
-        title: 'Despacho Autorizado',
+        title: hasPartial ? 'Despacho Parcial Autorizado' : 'Despacho Autorizado',
         description: `El traslado [${selectedTransferForDispatch.correlativo}] ahora está EN TRÁNSITO hacia ${selectedTransferForDispatch.destino_nombre}.`
       });
 
@@ -668,14 +889,105 @@ export default function TransfersTab() {
     }
   };
 
-  // Confirmar Recepción en Destino
-  const handleConfirmReception = async (transfer: TransferCircuitRecord) => {
+  // Cancelar solicitud pendiente (antes de descontar stock)
+  const handleCancelTransfer = async (transfer: TransferCircuitRecord) => {
+    if (transfer.estado !== 'SOLICITADO' && transfer.estado !== 'EN_PICKING') return;
+    const confirmed = typeof window !== 'undefined'
+      ? window.confirm(`¿Cancelar la solicitud ${transfer.correlativo} (${transfer.origen_nombre} → ${transfer.destino_nombre})? No afectará el inventario.`)
+      : true;
+    if (!confirmed) return;
+
     setIsProcessing(true);
     try {
-      // 1. Cargar stock en destino en inventory_stock y Kardex
-      for (const it of transfer.items) {
+      const nowIso = new Date().toISOString();
+      const canceler = operatorName || user?.email || 'Operador';
+      const nextObs = [transfer.observaciones, `[CANCELADO por ${canceler}]`].filter(Boolean).join(' ').trim();
+      const cancelledTransfer: TransferCircuitRecord = {
+        ...transfer,
+        estado: 'CANCELADO',
+        cancelado_por: canceler,
+        cancelado_at: nowIso,
+        observaciones: nextObs,
+      };
+
+      try {
+        await supabase
+          .from('traslados_circuito')
+          .update({
+            estado: 'CANCELADO',
+            observaciones: nextObs,
+            updated_at: nowIso,
+          })
+          .eq('id', transfer.id);
+      } catch {}
+
+      clearPickingDraft(transfer.id);
+      const updated = transfers.map((t) => (t.id === transfer.id ? cancelledTransfer : t));
+      setTransfers(updated);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('nexway_circuit_transfers', JSON.stringify(updated));
+      }
+
+      logAuditEvent({
+        module: 'LOGISTICA',
+        action: 'TRASLADO_CANCELADO',
+        entity: transfer.correlativo,
+        summary: `Solicitud de traslado ${transfer.correlativo} cancelada antes del despacho por ${canceler}.`,
+        userEmail: user?.email || canceler,
+        severity: 'INFO',
+      }).catch(() => {});
+
+      toast({
+        title: 'Solicitud Cancelada',
+        description: `La solicitud [${transfer.correlativo}] fue anulada sin mover existencias.`,
+      });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al cancelar', description: err.message });
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // Abrir modal de recepción verificada para reportar cantidades reales / faltantes
+  const handleOpenReceptionModal = (transfer: TransferCircuitRecord) => {
+    setReceivingTransfer(transfer);
+    const initialQty: Record<string, number> = {};
+    transfer.items.forEach((it) => {
+      initialQty[it.sku] = it.quantity;
+    });
+    setReceptionQuantities(initialQty);
+    setReceptionNotes('');
+  };
+
+  // Confirmar Recepción en Destino (rápida 100% o verificada con faltantes)
+  const handleConfirmReception = async (
+    transfer: TransferCircuitRecord,
+    customQuantities?: Record<string, number>,
+    customNotes?: string
+  ) => {
+    setIsProcessing(true);
+    try {
+      const receivedItems: TransferCircuitItem[] = transfer.items.map((it) => {
+        const recQty = customQuantities
+          ? Math.max(0, Math.min(it.quantity, Number(customQuantities[it.sku] ?? it.quantity)))
+          : it.quantity;
+        return {
+          ...it,
+          receivedQty: recQty,
+        };
+      });
+
+      const shortageLines = receivedItems.filter((it) => (it.receivedQty ?? it.quantity) < it.quantity);
+      const totalSent = receivedItems.reduce((s, i) => s + i.quantity, 0);
+      const totalReceived = receivedItems.reduce((s, i) => s + (i.receivedQty ?? i.quantity), 0);
+
+      // 1. Cargar stock REAL recibido en destino (inventory_stock y Kardex)
+      for (const it of receivedItems) {
+        const qtyToCredit = it.receivedQty ?? it.quantity;
+        if (qtyToCredit <= 0) continue;
+
         const currentDestStock = getStockInWarehouse(it.sku, transfer.destino_id);
-        const newDestStock = currentDestStock + it.quantity;
+        const newDestStock = currentDestStock + qtyToCredit;
 
         try {
           await supabase.from('inventory_stock').upsert({
@@ -689,7 +1001,7 @@ export default function TransfersTab() {
             movement_type: 'TRASLADO_ENTRADA',
             location: transfer.destino_nombre,
             document_ref: transfer.correlativo,
-            qty_in: it.quantity,
+            qty_in: qtyToCredit,
             qty_out: 0,
             balance: newDestStock,
             unit_cost: it.cost || 0
@@ -697,24 +1009,53 @@ export default function TransfersTab() {
         } catch (e) {}
       }
 
+      const shortageSummary = shortageLines.length > 0
+        ? `[FALTANTE EN RECEPCIÓN: ${totalReceived}/${totalSent} uds — ${shortageLines
+            .map((l) => `${l.sku}: ${l.receivedQty}/${l.quantity}`)
+            .join(', ')}]`
+        : '';
+      const combinedObs = [
+        transfer.observaciones,
+        shortageSummary,
+        customNotes?.trim() ? `Nota recepción: ${customNotes.trim()}` : '',
+      ]
+        .filter(Boolean)
+        .join(' | ')
+        .trim();
+
       // 2. Actualizar estado a RECIBIDO
       const updatedTransfer: TransferCircuitRecord = {
         ...transfer,
         estado: 'RECIBIDO',
         recibido_por: operatorName || user?.email || 'Encargado de Tienda',
-        recibido_at: new Date().toISOString()
+        recibido_at: new Date().toISOString(),
+        observaciones: combinedObs,
+        items: receivedItems,
       };
 
       try {
-        await supabase
+        const { error: recErr } = await supabase
           .from('traslados_circuito')
           .update({
             estado: 'RECIBIDO',
             recibido_por: updatedTransfer.recibido_por,
             recibido_at: updatedTransfer.recibido_at,
+            observaciones: updatedTransfer.observaciones,
+            items: updatedTransfer.items,
             updated_at: new Date().toISOString()
           })
           .eq('id', transfer.id);
+
+        if (recErr) {
+          await supabase
+            .from('traslados_circuito')
+            .update({
+              estado: 'RECIBIDO',
+              recibido_por: updatedTransfer.recibido_por,
+              recibido_at: updatedTransfer.recibido_at,
+            })
+            .eq('id', transfer.id);
+        }
       } catch (e) {}
 
       const updated = transfers.map(t => t.id === transfer.id ? updatedTransfer : t);
@@ -723,11 +1064,27 @@ export default function TransfersTab() {
         localStorage.setItem('nexway_circuit_transfers', JSON.stringify(updated));
       }
 
+      if (shortageLines.length > 0) {
+        logAuditEvent({
+          module: 'LOGISTICA',
+          action: 'TRASLADO_FALTANTE_RECEPCION',
+          entity: transfer.correlativo,
+          summary: `Recepción con faltante en ${transfer.destino_nombre} (${totalReceived}/${totalSent} uds). ${shortageSummary}`,
+          userEmail: user?.email || updatedTransfer.recibido_por || 'receptor',
+          severity: 'WARNING',
+          metadata: { shortageLines: shortageLines.map((s) => ({ sku: s.sku, sent: s.quantity, received: s.receivedQty })) },
+        }).catch(() => {});
+      }
+
       toast({
-        title: 'Mercancía Recibida e Ingresada',
-        description: `Se ingresaron ${transfer.items.reduce((s, i) => s + i.quantity, 0)} unidades al stock de ${transfer.destino_nombre}.`
+        title: shortageLines.length > 0 ? 'Recepción Registrada con Faltante' : 'Mercancía Recibida e Ingresada',
+        description:
+          shortageLines.length > 0
+            ? `Se ingresaron ${totalReceived} de ${totalSent} uds a ${transfer.destino_nombre} y se dejó alerta en auditoría.`
+            : `Se ingresaron ${totalReceived} unidades al stock de ${transfer.destino_nombre}.`
       });
 
+      setReceivingTransfer(null);
       loadData();
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Error al recibir', description: err.message });
@@ -736,7 +1093,42 @@ export default function TransfersTab() {
     }
   };
 
-  // Cálculo de Reabastecimiento Automático (Punto de Reorden)
+  // Imprimir Guía de Remisión oficial con logo/marca de la empresa
+  const handlePrintTransferGuide = async (transfer: TransferCircuitRecord) => {
+    setPrintingGuideId(transfer.id);
+    try {
+      const branding = await loadPrintBranding('billing');
+      const html = buildTransferGuideDocumentHtml({
+        branding,
+        correlativo: transfer.correlativo,
+        estado: transfer.estado,
+        tipo: transfer.tipo,
+        origenNombre: transfer.origen_nombre,
+        destinoNombre: transfer.destino_nombre,
+        solicitadoPor: transfer.solicitado_por,
+        despachadoPor: transfer.despachado_por,
+        recibidoPor: transfer.recibido_por,
+        transportista: transfer.transportista,
+        vehiculoPlaca: transfer.vehiculo_placa,
+        observaciones: transfer.observaciones,
+        createdAt: transfer.created_at,
+        despachadoAt: transfer.despachado_at,
+        recibidoAt: transfer.recibido_at,
+        items: transfer.items,
+      });
+      printHtmlDocument(html, `Guía de Remisión ${transfer.correlativo}`);
+    } catch (err: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Error al generar Guía de Remisión',
+        description: err?.message || 'No se pudo abrir la vista de impresión.',
+      });
+    } finally {
+      setPrintingGuideId(null);
+    }
+  };
+
+  // Cálculo de Reabastecimiento Automático (Punto de Reorden + Detección de Bodega con Stock)
   const replenishmentSuggestions: ReplenishmentSuggestion[] = useMemo(() => {
     const list: ReplenishmentSuggestion[] = [];
 
@@ -751,6 +1143,18 @@ export default function TransfersTab() {
           const qtySugerida = Math.max(1, maxStock - stockActual);
           const costUni = Number(p.cost || 0);
 
+          // Buscar la otra bodega con mayor stock disponible para trasladar
+          let bestWh: any = null;
+          let bestStock = 0;
+          warehouses.forEach(other => {
+            if (other.id === w.id) return;
+            const avail = getStockInWarehouse(p.sku, other.id);
+            if (avail > bestStock) {
+              bestStock = avail;
+              bestWh = other;
+            }
+          });
+
           list.push({
             sku: p.sku,
             producto_nombre: p.name || p.sku,
@@ -764,26 +1168,139 @@ export default function TransfersTab() {
             cantidad_sugerida: qtySugerida,
             costo_unitario: costUni,
             total_estimado: qtySugerida * costUni,
-            proveedor_nombre: p.brand || p.category || 'PROVEEDOR PRINCIPAL'
+            proveedor_nombre: p.brand || p.category || 'PROVEEDOR PRINCIPAL',
+            bestSourceWarehouseId: bestWh?.id,
+            bestSourceWarehouseName: bestWh?.name,
+            sourceAvailableStock: bestStock,
           });
         }
       });
     });
 
-    return list;
-  }, [products, warehouses, stockMap]);
-
-  // Filtrado de productos para la solicitud
-  const filteredProducts = useMemo(() => {
-    return products.filter(p => {
-      const search = productSearch.toLowerCase();
-      return (
-        p.sku.toLowerCase().includes(search) ||
-        (p.name && p.name.toLowerCase().includes(search)) ||
-        (p.category && p.category.toLowerCase().includes(search))
-      );
+    // Priorizar arriba los que SÍ se pueden trasladar internamente hoy mismo
+    return list.sort((a, b) => {
+      if (a.sourceAvailableStock > 0 && b.sourceAvailableStock <= 0) return -1;
+      if (b.sourceAvailableStock > 0 && a.sourceAvailableStock <= 0) return 1;
+      return a.stock_actual - b.stock_actual;
     });
-  }, [products, productSearch]);
+  }, [products, warehouses, stockMap, hasWarehouseStockRows]);
+
+  const filteredReplenishmentSuggestions = useMemo(() => {
+    if (restockDestFilter === 'ALL') return replenishmentSuggestions;
+    return replenishmentSuggestions.filter((s) => s.sucursal_id === restockDestFilter);
+  }, [replenishmentSuggestions, restockDestFilter]);
+
+  const handleLoadSuggestionToTransfer = (sug: ReplenishmentSuggestion) => {
+    if (!sug.bestSourceWarehouseId || sug.sourceAvailableStock <= 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Sin stock en otras bodegas',
+        description: `Ninguna bodega tiene existencias de ${sug.producto_nombre}. Genera una Orden de Compra en el módulo Compras.`,
+      });
+      return;
+    }
+
+    const qtyToTransfer = Math.min(sug.cantidad_sugerida, sug.sourceAvailableStock);
+    const sameRoute = sourceWarehouseId === sug.bestSourceWarehouseId && destinationWarehouseId === sug.sucursal_id;
+
+    setSourceWarehouseId(sug.bestSourceWarehouseId);
+    setDestinationWarehouseId(sug.sucursal_id);
+
+    const baseCart = sameRoute ? [...cart] : [];
+    const existingIdx = baseCart.findIndex((i) => i.sku === sug.sku);
+    if (existingIdx >= 0) {
+      const mergedQty = Math.min(sug.sourceAvailableStock, baseCart[existingIdx].quantity + qtyToTransfer);
+      baseCart[existingIdx] = { ...baseCart[existingIdx], quantity: mergedQty };
+    } else {
+      baseCart.push({
+        id: `item-${Date.now()}-${sug.sku}`,
+        sku: sug.sku,
+        name: sug.producto_nombre,
+        quantity: qtyToTransfer,
+        cost: sug.costo_unitario,
+      });
+    }
+
+    setCart(baseCart);
+    if (!notes.trim()) {
+      setNotes(`Reabastecimiento automático para ${sug.sucursal_nombre}`);
+    }
+    setActiveTab('solicitud');
+    toast({
+      title: 'Cargado a Solicitud de Traslado',
+      description: `${qtyToTransfer}x ${sug.producto_nombre} (${sug.bestSourceWarehouseName} → ${sug.sucursal_nombre}).`,
+    });
+  };
+
+  const handleLoadBulkSuggestionsToTransfer = () => {
+    const transferable = filteredReplenishmentSuggestions.filter(
+      (s) => s.bestSourceWarehouseId && s.sourceAvailableStock > 0
+    );
+    if (transferable.length === 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Nada trasladable internamente',
+        description: 'Los productos filtrados no tienen stock disponible en otra bodega para trasladar.',
+      });
+      return;
+    }
+
+    // Tomar el destino y origen más frecuentes entre los filtrados
+    const targetDestId = restockDestFilter !== 'ALL' ? restockDestFilter : transferable[0].sucursal_id;
+    const forDest = transferable.filter((s) => s.sucursal_id === targetDestId);
+    const targetSourceId = forDest[0].bestSourceWarehouseId!;
+    const matchingRoute = forDest.filter((s) => s.bestSourceWarehouseId === targetSourceId);
+
+    const newCart: TransferCircuitItem[] = matchingRoute.slice(0, 50).map((s, idx) => ({
+      id: `bulk-${Date.now()}-${idx}-${s.sku}`,
+      sku: s.sku,
+      name: s.producto_nombre,
+      quantity: Math.min(s.cantidad_sugerida, s.sourceAvailableStock),
+      cost: s.costo_unitario,
+    }));
+
+    setSourceWarehouseId(targetSourceId);
+    setDestinationWarehouseId(targetDestId);
+    setCart(newCart);
+    setNotes(`Reabastecimiento masivo sugerido para ${matchingRoute[0].sucursal_nombre}`);
+    setActiveTab('solicitud');
+    toast({
+      title: `${newCart.length} producto(s) cargados al carrito`,
+      description: `Ruta: ${matchingRoute[0].bestSourceWarehouseName} → ${matchingRoute[0].sucursal_nombre}. Revisa cantidades y envía la solicitud.`,
+    });
+  };
+
+  // Filtrado de productos para la solicitud (con filtro de stock en origen y stock bajo en destino)
+  const filteredProducts = useMemo(() => {
+    const search = productSearch.trim().toLowerCase();
+    return products
+      .filter(p => {
+        const matchesText =
+          !search ||
+          String(p.sku || '').toLowerCase().includes(search) ||
+          (p.name && String(p.name).toLowerCase().includes(search)) ||
+          (p.category && String(p.category).toLowerCase().includes(search));
+        if (!matchesText) return false;
+
+        if (onlyInStock && getStockInWarehouse(p.sku, sourceWarehouseId) <= 0) {
+          return false;
+        }
+        if (onlyLowDestStock && destinationWarehouseId) {
+          const destQty = getStockInWarehouse(p.sku, destinationWarehouseId);
+          const minStock = Number(p.min_stock || 5);
+          const reorder = Number(p.reorder_point || minStock * 2 || 10);
+          if (destQty > reorder) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const stockA = getStockInWarehouse(a.sku, sourceWarehouseId);
+        const stockB = getStockInWarehouse(b.sku, sourceWarehouseId);
+        if (stockA > 0 && stockB <= 0) return -1;
+        if (stockB > 0 && stockA <= 0) return 1;
+        return String(a.name || a.sku).localeCompare(String(b.name || b.sku));
+      });
+  }, [products, productSearch, onlyInStock, onlyLowDestStock, sourceWarehouseId, destinationWarehouseId, stockMap, hasWarehouseStockRows]);
 
   // Filtrado de historial
   const filteredHistory = useMemo(() => {
@@ -825,48 +1342,48 @@ export default function TransfersTab() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <Button 
             variant="outline" 
             size="sm" 
             onClick={loadData} 
             disabled={loading}
-            className="h-8 text-xs gap-1.5"
+            className="h-8 text-xs gap-1.5 rounded-full"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             Actualizar
           </Button>
 
           <Tabs value={activeTab} onValueChange={(v: any) => setActiveTab(v)} className="w-full sm:w-auto">
-            <TabsList className="grid grid-cols-5 w-full sm:w-auto">
-              <TabsTrigger value="solicitud" className="text-xs gap-1">
+            <TabsList className="bg-muted/50 border border-border p-1 h-auto rounded-[20px] flex flex-wrap w-fit max-w-full justify-start gap-1">
+              <TabsTrigger value="solicitud" className="rounded-full px-3 py-1.5 text-xs font-bold gap-1.5 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
                 <ClipboardList className="h-3.5 w-3.5" /> 1. Solicitud
               </TabsTrigger>
-              <TabsTrigger value="despacho" className="text-xs gap-1 relative">
+              <TabsTrigger value="despacho" className="rounded-full px-3 py-1.5 text-xs font-bold gap-1.5 relative data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
                 <Truck className="h-3.5 w-3.5" /> 2. Despacho
                 {pendingDispatchTransfers.length > 0 && (
-                  <span className="ml-1 px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[9px] font-bold">
+                  <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[9px] font-black">
                     {pendingDispatchTransfers.length}
                   </span>
                 )}
               </TabsTrigger>
-              <TabsTrigger value="recepcion" className="text-xs gap-1 relative">
+              <TabsTrigger value="recepcion" className="rounded-full px-3 py-1.5 text-xs font-bold gap-1.5 relative data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
                 <Package className="h-3.5 w-3.5" /> 3. Recepción
                 {inTransitTransfers.length > 0 && (
-                  <span className="ml-1 px-1.5 py-0.2 rounded-full bg-indigo-500 text-white text-[9px] font-bold">
+                  <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-emerald-600 text-white text-[9px] font-black">
                     {inTransitTransfers.length}
                   </span>
                 )}
               </TabsTrigger>
-              <TabsTrigger value="reabastecimiento" className="text-xs gap-1 relative">
+              <TabsTrigger value="reabastecimiento" className="rounded-full px-3 py-1.5 text-xs font-bold gap-1.5 relative data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
                 <Zap className="h-3.5 w-3.5 text-amber-400" /> 4. Reabastecer
                 {replenishmentSuggestions.length > 0 && (
-                  <span className="ml-1 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-bold">
+                  <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-black">
                     {replenishmentSuggestions.length}
                   </span>
                 )}
               </TabsTrigger>
-              <TabsTrigger value="historial" className="text-xs gap-1">
+              <TabsTrigger value="historial" className="rounded-full px-3 py-1.5 text-xs font-bold gap-1.5 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
                 <History className="h-3.5 w-3.5" /> 5. Historial
               </TabsTrigger>
             </TabsList>
@@ -876,102 +1393,169 @@ export default function TransfersTab() {
 
       {/* 1. SUBPESTAÑA: SOLICITUD DE TRASLADO */}
       {activeTab === 'solicitud' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           
           {/* Panel Izquierdo: Catálogo y Buscador */}
-          <div className="lg:col-span-7 space-y-4">
+          <div className="xl:col-span-7 space-y-4">
             <Card className="border-border/60 shadow-sm">
               <CardHeader className="pb-3 border-b border-border/40">
-                <CardTitle className="text-sm font-semibold flex items-center justify-between">
+                <CardTitle className="text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
                   <span className="flex items-center gap-2">
-                    <Boxes className="h-4 w-4 text-indigo-400" /> Catálogo de Productos Disponibles en Origen
+                    <Boxes className="h-4 w-4 text-primary" /> Catálogo Disponible ({filteredProducts.length})
                   </span>
-                  <Badge variant="outline" className="text-[10px] font-mono">
-                    Bodega Origen Activa
-                  </Badge>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="outline" className="text-[10px] font-mono">
+                      Origen: {warehouses.find((w) => w.id === sourceWarehouseId)?.name || 'N/A'}
+                    </Badge>
+                    {destinationWarehouseId && (
+                      <Badge variant="secondary" className="text-[10px] font-mono">
+                        Destino: {warehouses.find((w) => w.id === destinationWarehouseId)?.name || 'N/A'}
+                      </Badge>
+                    )}
+                  </div>
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Haz clic en (+) para agregar productos al pedido de traslado.
+                  Escanea un código o escribe SKU + <kbd className="px-1 py-0.5 rounded bg-muted border border-border font-mono text-[10px]">Enter</kbd> para agregar rápido, o toca (+).
                 </CardDescription>
               </CardHeader>
               <CardContent className="p-4 space-y-3">
-                <div className="relative">
-                  <Search className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                  <Input 
-                    value={productSearch}
-                    onChange={e => setProductSearch(e.target.value)}
-                    placeholder="Buscar producto por SKU, nombre o categoría..."
-                    className="h-8 pl-8 text-xs"
-                  />
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1">
+                    <Search className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                    <Input 
+                      value={productSearch}
+                      onChange={e => setProductSearch(e.target.value)}
+                      onKeyDown={handleSearchKeyDown}
+                      placeholder="Buscar por SKU, nombre o escanear código + Enter..."
+                      className="h-9 pl-8 pr-8 text-xs"
+                    />
+                    <Barcode className="h-3.5 w-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setOnlyInStock((v) => !v)}
+                      className={`px-2.5 h-9 rounded-lg text-[11px] font-bold border transition-all ${
+                        onlyInStock
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                      }`}
+                    >
+                      Solo con stock
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOnlyLowDestStock((v) => !v)}
+                      className={`px-2.5 h-9 rounded-lg text-[11px] font-bold border transition-all ${
+                        onlyLowDestStock
+                          ? 'bg-amber-500 text-slate-950 border-amber-500'
+                          : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                      }`}
+                    >
+                      Bajo en destino
+                    </button>
+                  </div>
                 </div>
 
-                <div className="max-h-[420px] overflow-y-auto space-y-2 pr-1">
-                  {filteredProducts.slice(0, 40).map(p => {
-                    const stockInOrigin = getStockInWarehouse(p.sku, sourceWarehouseId);
-                    const isOutOfStock = stockInOrigin <= 0;
+                <div
+                  className="max-h-[460px] overflow-y-auto space-y-2 pr-1 touch-pan-y"
+                  style={{ WebkitOverflowScrolling: 'touch' }}
+                >
+                  {filteredProducts.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-muted-foreground border border-dashed border-border/60 rounded-xl">
+                      No hay productos que coincidan con el filtro actual en esta bodega origen.
+                    </div>
+                  ) : (
+                    filteredProducts.slice(0, 80).map(p => {
+                      const stockInOrigin = getStockInWarehouse(p.sku, sourceWarehouseId);
+                      const stockInDest = destinationWarehouseId ? getStockInWarehouse(p.sku, destinationWarehouseId) : 0;
+                      const isOutOfStock = stockInOrigin <= 0;
+                      const inCartQty = cart.find((c) => c.sku === p.sku)?.quantity || 0;
+                      const isDestLow = stockInDest <= Number(p.min_stock || 5);
 
-                    return (
-                      <div 
-                        key={p.sku}
-                        className={`p-2.5 rounded-lg border transition-all flex items-center justify-between ${
-                          isOutOfStock 
-                            ? 'bg-muted/20 border-border/40 opacity-60' 
-                            : 'bg-card border-border/60 hover:border-indigo-500/50 hover:bg-muted/30'
-                        }`}
-                      >
-                        <div className="flex-1 pr-2">
-                          <div className="text-xs font-semibold text-foreground flex items-center gap-2">
-                            <span>{p.name}</span>
-                            <Badge variant="outline" className="text-[9px] font-mono">
-                              {p.sku}
-                            </Badge>
-                          </div>
-                          <div className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-3">
-                            <span>Stock Origen: <strong className={stockInOrigin > 0 ? 'text-emerald-500' : 'text-rose-500'}>{stockInOrigin} uds</strong></span>
-                            <span>Costo: ${Number(p.cost || 0).toFixed(2)}</span>
-                          </div>
-                        </div>
-
-                        <Button 
-                          size="sm" 
-                          variant={isOutOfStock ? 'outline' : 'default'}
-                          disabled={isOutOfStock}
-                          onClick={() => handleAddToCart(p)}
-                          className="h-7 text-xs px-2.5 gap-1 bg-indigo-600 hover:bg-indigo-700 text-white"
+                      return (
+                        <div 
+                          key={p.sku}
+                          className={`p-2.5 rounded-lg border transition-all flex items-center justify-between gap-2 ${
+                            isOutOfStock 
+                              ? 'bg-muted/20 border-border/40 opacity-60' 
+                              : inCartQty > 0
+                              ? 'bg-primary/[0.04] border-primary/40'
+                              : 'bg-card border-border/60 hover:border-primary/40 hover:bg-muted/30'
+                          }`}
                         >
-                          <Plus className="h-3 w-3" /> Agregar
-                        </Button>
-                      </div>
-                    );
-                  })}
+                          <div className="flex-1 min-w-0 pr-2">
+                            <div className="text-xs font-semibold text-foreground flex flex-wrap items-center gap-1.5">
+                              <span className="truncate">{p.name}</span>
+                              <Badge variant="outline" className="text-[9px] font-mono shrink-0">
+                                {p.sku}
+                              </Badge>
+                              {inCartQty > 0 && (
+                                <Badge className="text-[9px] bg-primary text-primary-foreground px-1.5 py-0 h-4">
+                                  En carrito: {inCartQty}
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-muted-foreground mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                              <span>
+                                Origen:{' '}
+                                <strong className={stockInOrigin > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}>
+                                  {stockInOrigin} uds
+                                </strong>
+                              </span>
+                              {destinationWarehouseId && (
+                                <span>
+                                  Destino:{' '}
+                                  <strong className={isDestLow ? 'text-amber-600 dark:text-amber-400' : 'text-foreground'}>
+                                    {stockInDest} uds
+                                  </strong>
+                                </span>
+                              )}
+                              <span>Costo: ${Number(p.cost || 0).toFixed(2)}</span>
+                            </div>
+                          </div>
+
+                          <Button 
+                            size="sm" 
+                            variant={isOutOfStock ? 'outline' : 'default'}
+                            disabled={isOutOfStock}
+                            onClick={() => handleAddToCart(p)}
+                            className="h-8 text-xs px-3 gap-1 shrink-0 bg-primary hover:bg-primary/90 text-primary-foreground"
+                          >
+                            <Plus className="h-3.5 w-3.5" /> Agregar
+                          </Button>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </CardContent>
             </Card>
           </div>
 
           {/* Panel Derecho: Configuración de Bodegas y Carrito */}
-          <div className="lg:col-span-5 space-y-4 lg:sticky lg:top-4">
+          <div className="xl:col-span-5 space-y-4 xl:sticky xl:top-4">
             <Card className="border-border/60 shadow-md">
               <CardHeader className="pb-3 border-b border-border/40 bg-muted/20">
                 <CardTitle className="text-sm font-semibold flex items-center justify-between">
                   <span className="flex items-center gap-2">
-                    <Truck className="h-4 w-4 text-indigo-400" /> Resumen del Traslado
+                    <Truck className="h-4 w-4 text-primary" /> Resumen del Traslado
                   </span>
                   <Badge variant="secondary" className="text-[10px]">
-                    {cart.reduce((sum, i) => sum + i.quantity, 0)} Unidades
+                    {cart.reduce((sum, i) => sum + i.quantity, 0)} Unidades ({cart.length} SKUs)
                   </Badge>
                 </CardTitle>
               </CardHeader>
               <CardContent className="p-4 space-y-4">
                 
-                {/* Selector de Bodega Origen y Destino */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-muted/10 border border-border/50">
-                  <div className="space-y-1">
+                {/* Selector de Bodega Origen y Destino con botón Intercambiar */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2 p-3 rounded-lg bg-muted/20 border border-border/60">
+                  <div className="space-y-1 flex-1 min-w-0">
                     <Label className="text-[10px] text-muted-foreground uppercase font-bold flex items-center gap-1">
                       <span className="w-2 h-2 rounded-full bg-rose-500"></span> Desde (Origen)
                     </Label>
-                    <Select value={sourceWarehouseId} onValueChange={setSourceWarehouseId}>
-                      <SelectTrigger className="h-8 text-xs">
+                    <Select value={sourceWarehouseId} onValueChange={handleChangeSourceWarehouse}>
+                      <SelectTrigger className="h-9 text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -984,12 +1568,24 @@ export default function TransfersTab() {
                     </Select>
                   </div>
 
-                  <div className="space-y-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    onClick={handleSwapWarehouses}
+                    disabled={warehouses.length < 2}
+                    title="Intercambiar Origen y Destino"
+                    className="h-9 w-9 shrink-0 self-center sm:self-end rounded-lg"
+                  >
+                    <ArrowLeftRight className="h-4 w-4" />
+                  </Button>
+
+                  <div className="space-y-1 flex-1 min-w-0">
                     <Label className="text-[10px] text-muted-foreground uppercase font-bold flex items-center gap-1">
                       <span className="w-2 h-2 rounded-full bg-emerald-500"></span> Hacia (Destino)
                     </Label>
                     <Select value={destinationWarehouseId} onValueChange={setDestinationWarehouseId}>
-                      <SelectTrigger className="h-8 text-xs">
+                      <SelectTrigger className="h-9 text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -1003,10 +1599,21 @@ export default function TransfersTab() {
                   </div>
                 </div>
 
-                {/* Carrito de Productos */}
+                {/* Carrito de Productos con controles táctiles - / + */}
                 <div className="space-y-2">
-                  <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
-                    Productos Seleccionados:
+                  <div className="flex items-center justify-between">
+                    <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                      Productos Seleccionados:
+                    </div>
+                    {cart.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setCart([])}
+                        className="text-[10px] font-bold text-rose-500 hover:underline"
+                      >
+                        Vaciar lista
+                      </button>
+                    )}
                   </div>
 
                   {cart.length === 0 ? (
@@ -1014,32 +1621,59 @@ export default function TransfersTab() {
                       Agrega productos desde el catálogo para solicitar el traslado.
                     </div>
                   ) : (
-                    <div className="max-h-[220px] overflow-y-auto space-y-2 pr-1">
-                      {cart.map(item => (
-                        <div key={item.sku} className="p-2 rounded-md bg-card border border-border/60 flex items-center justify-between text-xs">
-                          <div className="flex-1 pr-2">
-                            <div className="font-semibold text-foreground truncate">{item.name}</div>
-                            <div className="text-[10px] text-muted-foreground font-mono">[{item.sku}]</div>
+                    <div className="max-h-[240px] overflow-y-auto space-y-2 pr-1">
+                      {cart.map(item => {
+                        const avail = getStockInWarehouse(item.sku, sourceWarehouseId);
+                        return (
+                          <div key={item.sku} className="p-2.5 rounded-lg bg-card border border-border/60 flex items-center justify-between gap-2 text-xs">
+                            <div className="flex-1 min-w-0 pr-1">
+                              <div className="font-semibold text-foreground truncate">{item.name}</div>
+                              <div className="text-[10px] text-muted-foreground font-mono flex items-center gap-2">
+                                <span>[{item.sku}]</span>
+                                <span className="text-emerald-600 dark:text-emerald-400">máx {avail}</span>
+                              </div>
+                            </div>
+                            
+                            <div className="flex items-center gap-1 shrink-0">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="icon"
+                                onClick={() => handleUpdateCartQuantity(item.sku, item.quantity - 1)}
+                                className="h-8 w-8 rounded-lg"
+                              >
+                                <Minus className="h-3 w-3" />
+                              </Button>
+                              <Input 
+                                type="number"
+                                min="1"
+                                max={avail}
+                                value={item.quantity}
+                                onChange={e => handleUpdateCartQuantity(item.sku, parseInt(e.target.value) || 0)}
+                                className="h-8 w-14 text-xs text-center font-bold px-1"
+                              />
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="icon"
+                                disabled={item.quantity >= avail}
+                                onClick={() => handleUpdateCartQuantity(item.sku, item.quantity + 1)}
+                                className="h-8 w-8 rounded-lg"
+                              >
+                                <Plus className="h-3 w-3" />
+                              </Button>
+                              <button 
+                                type="button"
+                                onClick={() => handleUpdateCartQuantity(item.sku, 0)}
+                                className="p-1.5 text-rose-500 hover:text-rose-700"
+                                title="Eliminar"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </div>
-                          
-                          <div className="flex items-center gap-2">
-                            <Input 
-                              type="number"
-                              min="1"
-                              value={item.quantity}
-                              onChange={e => handleUpdateCartQuantity(item.sku, parseInt(e.target.value) || 0)}
-                              className="h-7 w-16 text-xs text-center font-bold"
-                            />
-                            <button 
-                              onClick={() => handleUpdateCartQuantity(item.sku, 0)}
-                              className="p-1 text-rose-500 hover:text-rose-700"
-                              title="Eliminar"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1050,7 +1684,7 @@ export default function TransfersTab() {
                     value={notes} 
                     onChange={e => setNotes(e.target.value)} 
                     placeholder="Ej: Reabastecimiento urgente de fin de semana..." 
-                    className="h-8 text-xs" 
+                    className="h-9 text-xs" 
                   />
                 </div>
 
@@ -1085,10 +1719,10 @@ export default function TransfersTab() {
                 <Button
                   onClick={handleCreateTransferRequest}
                   disabled={cart.length === 0 || isProcessing}
-                  className={`w-full h-9 text-xs font-semibold text-white shadow-md gap-1.5 transition-all ${
+                  className={`w-full h-10 text-xs font-bold shadow-md gap-1.5 transition-all ${
                     isExpressMode 
-                      ? 'bg-amber-600 hover:bg-amber-700' 
-                      : 'bg-indigo-600 hover:bg-indigo-700'
+                      ? 'bg-amber-600 hover:bg-amber-700 text-white' 
+                      : 'bg-primary hover:bg-primary/90 text-primary-foreground'
                   }`}
                 >
                   {isProcessing ? (
@@ -1197,17 +1831,33 @@ export default function TransfersTab() {
                         </div>
                       </div>
 
-                      <Button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenDispatchModal(t);
-                        }}
-                        className="w-full h-9 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white gap-1.5 rounded-xl"
-                      >
-                        <ClipboardList className="h-3.5 w-3.5" />
-                        {checkedCount > 0 ? `Continuar Picking (${checkedCount}/${t.items.length})` : 'Abrir Mesa de Picking & Despachar'}
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenDispatchModal(t);
+                          }}
+                          className="flex-1 h-9 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white gap-1.5 rounded-xl"
+                        >
+                          <ClipboardList className="h-3.5 w-3.5" />
+                          {checkedCount > 0 ? `Continuar Picking (${checkedCount}/${t.items.length})` : 'Picking & Despachar'}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon"
+                          disabled={isProcessing}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCancelTransfer(t);
+                          }}
+                          title="Cancelar solicitud (sin mover inventario)"
+                          className="h-9 w-9 rounded-xl text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 border-rose-500/30 shrink-0"
+                        >
+                          <XCircle className="h-4 w-4" />
+                        </Button>
+                      </div>
                     </CardContent>
                   </Card>
                 );
@@ -1222,10 +1872,10 @@ export default function TransfersTab() {
         <div className="space-y-4">
           <div className="bg-card p-3 rounded-lg border border-border/60 flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Package className="h-4 w-4 text-indigo-500" />
+              <Package className="h-4 w-4 text-primary" />
               <span className="text-xs font-semibold text-foreground">Cargas en Tránsito Pendientes de Ingreso Físico en Destino</span>
             </div>
-            <Badge variant="outline" className="text-xs text-indigo-400 bg-indigo-500/10 border-indigo-500/30">
+            <Badge variant="outline" className="text-xs text-primary bg-primary/10 border-primary/30">
               {inTransitTransfers.length} En Tránsito
             </Badge>
           </div>
@@ -1237,44 +1887,72 @@ export default function TransfersTab() {
               </div>
             ) : (
               inTransitTransfers.map(t => (
-                <Card key={t.id} className="border-indigo-500/30 bg-gradient-to-b from-card to-indigo-950/10 shadow-sm flex flex-col justify-between">
+                <Card key={t.id} className="border-primary/30 bg-card shadow-sm flex flex-col justify-between">
                   <CardHeader className="pb-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-xs font-bold text-indigo-400">{t.correlativo}</span>
-                      <Badge variant="outline" className="text-[10px] text-indigo-400 bg-indigo-500/10 border-indigo-500/30">
-                        EN TRÁNSITO
-                      </Badge>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-bold text-primary">{t.correlativo}</span>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="outline" className="text-[10px] text-primary bg-primary/10 border-primary/30">
+                          EN TRÁNSITO
+                        </Badge>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => handlePrintTransferGuide(t)}
+                          disabled={printingGuideId === t.id}
+                          title="Imprimir Guía de Remisión"
+                          className="h-7 w-7 rounded-lg"
+                        >
+                          {printingGuideId === t.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Printer className="h-3.5 w-3.5" />
+                          )}
+                        </Button>
+                      </div>
                     </div>
                     <CardTitle className="text-xs font-semibold flex items-center gap-1 mt-1">
                       <span>{t.origen_nombre}</span>
                       <ArrowRight className="h-3 w-3 text-muted-foreground shrink-0" />
-                      <span className="text-emerald-400 font-bold">{t.destino_nombre}</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-bold">{t.destino_nombre}</span>
                     </CardTitle>
                     <CardDescription className="text-[10px]">
-                      Despachó: {t.despachado_por} • Chofer: {t.transportista || 'N/A'} (Placa: {t.vehiculo_placa || 'N/A'})
+                      Despachó: {t.despachado_por} • Chofer: {t.transportista || 'N/A'} {t.vehiculo_placa ? `(${t.vehiculo_placa})` : ''}
                     </CardDescription>
                   </CardHeader>
 
                   <CardContent className="space-y-3 pt-0">
                     <div className="p-2 rounded bg-muted/40 border border-border/40 text-[11px] space-y-1">
-                      <div className="font-bold text-foreground">Mercancía Recibida:</div>
+                      <div className="font-bold text-foreground">Mercancía en Camino ({t.items.reduce((s, i) => s + i.quantity, 0)} uds):</div>
                       <div className="max-h-24 overflow-y-auto space-y-0.5">
                         {t.items.map(it => (
                           <div key={it.sku} className="flex justify-between text-muted-foreground text-[10px]">
-                            <span>{it.quantity}x {it.name}</span>
-                            <span className="font-mono">[{it.sku}]</span>
+                            <span className="truncate pr-2">{it.quantity}x {it.name}</span>
+                            <span className="font-mono shrink-0">[{it.sku}]</span>
                           </div>
                         ))}
                       </div>
                     </div>
 
-                    <Button
-                      onClick={() => handleConfirmReception(t)}
-                      disabled={isProcessing}
-                      className="w-full h-8 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 shadow-sm"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" /> Confirmar Conteo y Cargar a Stock
-                    </Button>
+                    <div className="flex flex-col gap-1.5">
+                      <Button
+                        onClick={() => handleConfirmReception(t)}
+                        disabled={isProcessing}
+                        className="w-full h-9 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 shadow-sm rounded-xl"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Todo Conforme (Cargar Stock)
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => handleOpenReceptionModal(t)}
+                        disabled={isProcessing}
+                        className="w-full h-8 text-[11px] font-semibold gap-1.5 rounded-xl"
+                      >
+                        <ClipboardCheck className="h-3.5 w-3.5 text-amber-500" /> Verificar Conteo / Reportar Faltante
+                      </Button>
+                    </div>
                   </CardContent>
                 </Card>
               ))
@@ -1286,91 +1964,135 @@ export default function TransfersTab() {
       {/* 4. SUBPESTAÑA: REABASTECIMIENTO AUTOMÁTICO INTELIGENTE */}
       {activeTab === 'reabastecimiento' && (
         <div className="space-y-4">
-          <div className="bg-card p-4 rounded-xl border border-border/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="bg-card p-4 rounded-xl border border-border/60 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
             <div>
               <div className="text-sm font-bold text-foreground flex items-center gap-2">
-                <Zap className="h-4 w-4 text-amber-400" />
-                Disparador de Reabastecimiento Automático por Punto de Reorden
+                <Zap className="h-4 w-4 text-amber-500" />
+                Reabastecimiento Inteligente por Punto de Reorden
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Productos cuyo stock físico descendió al punto crítico, agrupados con la cantidad sugerida de compra para reponer al stock máximo.
+                Detecta productos en stock bajo y los carga en 1 clic a una <strong>Solicitud de Traslado</strong> desde la bodega que sí tiene existencias.
               </p>
             </div>
 
-            <Badge variant="outline" className="text-xs bg-rose-500/10 text-rose-500 border-rose-500/30">
-              {replenishmentSuggestions.length} Productos en Quiebre / Reorden
-            </Badge>
+            <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+              <Select value={restockDestFilter} onValueChange={setRestockDestFilter}>
+                <SelectTrigger className="h-8 text-xs w-48">
+                  <SelectValue placeholder="Filtrar destino..." />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL" className="text-xs">Todas las sucursales</SelectItem>
+                  {warehouses.map((w) => (
+                    <SelectItem key={w.id} value={w.id} className="text-xs">{w.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleLoadBulkSuggestionsToTransfer}
+                disabled={filteredReplenishmentSuggestions.filter((s) => s.sourceAvailableStock > 0).length === 0}
+                className="h-8 text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground gap-1.5"
+              >
+                <Zap className="h-3.5 w-3.5" /> Cargar Disponibles a Solicitud
+              </Button>
+
+              <Badge variant="outline" className="text-xs bg-rose-500/10 text-rose-500 border-rose-500/30">
+                {filteredReplenishmentSuggestions.length} en Reorden
+              </Badge>
+            </div>
           </div>
 
           <Card className="border-border/60 shadow-sm overflow-hidden">
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-muted/40 text-[11px]">
-                  <TableHead>Producto / SKU</TableHead>
-                  <TableHead>Sucursal / Bodega</TableHead>
-                  <TableHead className="text-center">Stock Actual</TableHead>
-                  <TableHead className="text-center">Punto Reorden</TableHead>
-                  <TableHead className="text-center">Stock Máx</TableHead>
-                  <TableHead className="text-center font-bold text-amber-500">Cant. Sugerida</TableHead>
-                  <TableHead className="text-right">Costo Est.</TableHead>
-                  <TableHead>Proveedor Habitual</TableHead>
-                  <TableHead className="text-right">Acción</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {replenishmentSuggestions.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={9} className="text-center py-10 text-xs text-emerald-500">
-                      <div className="flex flex-col items-center gap-2">
-                        <CheckCircle2 className="h-8 w-8 text-emerald-500" />
-                        <span className="font-semibold">¡Todos los niveles de inventario están saludables!</span>
-                        <span className="text-muted-foreground text-[11px]">Ningún producto se encuentra por debajo del punto de reorden.</span>
-                      </div>
-                    </TableCell>
+            <div className="overflow-x-auto touch-pan-x" style={{ WebkitOverflowScrolling: 'touch' }}>
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-muted/40 text-[11px]">
+                    <TableHead>Producto / SKU</TableHead>
+                    <TableHead>Sucursal Destino</TableHead>
+                    <TableHead className="text-center">Stock Actual</TableHead>
+                    <TableHead className="text-center">Reorden / Máx</TableHead>
+                    <TableHead className="text-center font-bold text-amber-600 dark:text-amber-400">Sugerido</TableHead>
+                    <TableHead>Origen c/ Stock</TableHead>
+                    <TableHead className="text-right">Acción</TableHead>
                   </TableRow>
-                ) : (
-                  replenishmentSuggestions.map((sug, idx) => (
-                    <TableRow key={`${sug.sku}-${sug.sucursal_id}-${idx}`} className="text-xs hover:bg-muted/30">
-                      <TableCell>
-                        <div className="font-semibold text-foreground">{sug.producto_nombre}</div>
-                        <div className="text-[10px] text-muted-foreground font-mono">[{sug.sku}]</div>
-                      </TableCell>
-                      <TableCell>{sug.sucursal_nombre}</TableCell>
-                      <TableCell className="text-center font-bold text-rose-500">{sug.stock_actual} uds</TableCell>
-                      <TableCell className="text-center text-muted-foreground font-mono">{sug.punto_reorden}</TableCell>
-                      <TableCell className="text-center text-muted-foreground font-mono">{sug.stock_maximo}</TableCell>
-                      <TableCell className="text-center">
-                        <Badge variant="secondary" className="text-xs font-bold text-amber-500 bg-amber-500/10">
-                          +{sug.cantidad_sugerida} uds
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-right font-mono font-semibold">
-                        ${sug.total_estimado.toFixed(2)}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className="text-[10px]">
-                          {sug.proveedor_nombre}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button 
-                          size="sm"
-                          onClick={() => {
-                            toast({
-                              title: 'Orden de Compra Sugerida Generada',
-                              description: `Se agrupó la compra de ${sug.cantidad_sugerida}x ${sug.producto_nombre} para ${sug.proveedor_nombre}.`
-                            });
-                          }}
-                          className="h-7 text-xs px-2 bg-indigo-600 hover:bg-indigo-700 text-white gap-1"
-                        >
-                          <ShoppingCart className="h-3 w-3" /> Reponer
-                        </Button>
+                </TableHeader>
+                <TableBody>
+                  {filteredReplenishmentSuggestions.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={7} className="text-center py-10 text-xs text-emerald-500">
+                        <div className="flex flex-col items-center gap-2">
+                          <CheckCircle2 className="h-8 w-8 text-emerald-500" />
+                          <span className="font-semibold">¡Todos los niveles de inventario están saludables!</span>
+                          <span className="text-muted-foreground text-[11px]">Ningún producto se encuentra por debajo del punto de reorden.</span>
+                        </div>
                       </TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
+                  ) : (
+                    filteredReplenishmentSuggestions.slice(0, 100).map((sug, idx) => {
+                      const canTransferInternally = sug.sourceAvailableStock > 0 && !!sug.bestSourceWarehouseId;
+                      return (
+                        <TableRow key={`${sug.sku}-${sug.sucursal_id}-${idx}`} className="text-xs hover:bg-muted/30">
+                          <TableCell>
+                            <div className="font-semibold text-foreground">{sug.producto_nombre}</div>
+                            <div className="text-[10px] text-muted-foreground font-mono">[{sug.sku}]</div>
+                          </TableCell>
+                          <TableCell className="font-medium">{sug.sucursal_nombre}</TableCell>
+                          <TableCell className="text-center font-bold text-rose-500">{sug.stock_actual} uds</TableCell>
+                          <TableCell className="text-center text-muted-foreground font-mono">
+                            {sug.punto_reorden} / {sug.stock_maximo}
+                          </TableCell>
+                          <TableCell className="text-center">
+                            <Badge variant="secondary" className="text-xs font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10">
+                              +{sug.cantidad_sugerida} uds
+                            </Badge>
+                          </TableCell>
+                          <TableCell>
+                            {canTransferInternally ? (
+                              <div className="text-[11px]">
+                                <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                  {sug.bestSourceWarehouseName}
+                                </span>
+                                <span className="text-muted-foreground ml-1 font-mono">
+                                  ({sug.sourceAvailableStock} disp.)
+                                </span>
+                              </div>
+                            ) : (
+                              <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                                Sin stock interno (Comprar)
+                              </Badge>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Button 
+                              size="sm"
+                              variant={canTransferInternally ? 'default' : 'outline'}
+                              onClick={() => handleLoadSuggestionToTransfer(sug)}
+                              className={`h-7 text-xs px-2.5 gap-1 ${
+                                canTransferInternally
+                                  ? 'bg-primary hover:bg-primary/90 text-primary-foreground'
+                                  : 'text-muted-foreground'
+                              }`}
+                            >
+                              {canTransferInternally ? (
+                                <>
+                                  <ArrowLeftRight className="h-3 w-3" /> Cargar a Solicitud
+                                </>
+                              ) : (
+                                <>
+                                  <ShoppingCart className="h-3 w-3" /> Requiere Compra
+                                </>
+                              )}
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </div>
           </Card>
         </div>
       )}
@@ -1392,7 +2114,7 @@ export default function TransfersTab() {
             <div className="flex items-center gap-2">
               <Filter className="h-3.5 w-3.5 text-muted-foreground" />
               <Select value={historyFilterState} onValueChange={setHistoryFilterState}>
-                <SelectTrigger className="h-8 text-xs w-40">
+                <SelectTrigger className="h-8 text-xs w-44">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1400,78 +2122,99 @@ export default function TransfersTab() {
                   <SelectItem value="SOLICITADO" className="text-xs">Solicitados</SelectItem>
                   <SelectItem value="DESPACHADO" className="text-xs">En Tránsito</SelectItem>
                   <SelectItem value="RECIBIDO" className="text-xs">Recibidos</SelectItem>
+                  <SelectItem value="CANCELADO" className="text-xs">Cancelados</SelectItem>
                 </SelectContent>
               </Select>
             </div>
           </div>
 
           <Card className="border-border/60 shadow-sm overflow-hidden">
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-muted/40 text-[11px]">
-                  <TableHead>N° Guía</TableHead>
-                  <TableHead>Fecha</TableHead>
-                  <TableHead>Origen → Destino</TableHead>
-                  <TableHead>Estado</TableHead>
-                  <TableHead>Ítems</TableHead>
-                  <TableHead>Solicitado Por</TableHead>
-                  <TableHead>Despacho / Chofer</TableHead>
-                  <TableHead className="text-right">Acción</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredHistory.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={8} className="text-center py-8 text-xs text-muted-foreground">
-                      No se encontraron traslados en el historial.
-                    </TableCell>
+            <div className="overflow-x-auto touch-pan-x" style={{ WebkitOverflowScrolling: 'touch' }}>
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-muted/40 text-[11px]">
+                    <TableHead>N° Guía</TableHead>
+                    <TableHead>Fecha</TableHead>
+                    <TableHead>Origen → Destino</TableHead>
+                    <TableHead>Estado</TableHead>
+                    <TableHead>Ítems</TableHead>
+                    <TableHead>Solicitado Por</TableHead>
+                    <TableHead>Despacho / Chofer</TableHead>
+                    <TableHead className="text-right">Acciones</TableHead>
                   </TableRow>
-                ) : (
-                  filteredHistory.map(tr => (
-                    <TableRow key={tr.id} className="text-xs hover:bg-muted/30">
-                      <TableCell className="font-mono font-bold text-primary">{tr.correlativo}</TableCell>
-                      <TableCell className="text-muted-foreground text-[11px]">
-                        {new Date(tr.created_at).toLocaleDateString()}
-                      </TableCell>
-                      <TableCell>
-                        <div className="font-medium">{tr.origen_nombre} → <span className="text-emerald-500 font-semibold">{tr.destino_nombre}</span></div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge 
-                          variant="outline"
-                          className={`text-[10px] font-semibold ${
-                            tr.estado === 'RECIBIDO' 
-                              ? 'text-emerald-500 border-emerald-500/30 bg-emerald-500/10' 
-                              : tr.estado === 'DESPACHADO' 
-                              ? 'text-indigo-400 border-indigo-500/30 bg-indigo-500/10' 
-                              : 'text-amber-500 border-amber-500/30 bg-amber-500/10'
-                          }`}
-                        >
-                          {tr.estado}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {tr.items.reduce((s, i) => s + i.quantity, 0)} uds ({tr.items.length} líneas)
-                      </TableCell>
-                      <TableCell className="text-muted-foreground text-[11px]">{tr.solicitado_por}</TableCell>
-                      <TableCell className="text-muted-foreground text-[11px]">
-                        {tr.transportista ? `${tr.transportista} (${tr.vehiculo_placa || 'N/A'})` : '-'}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button 
-                          variant="ghost" 
-                          size="sm"
-                          onClick={() => setViewingTransfer(tr)}
-                          className="h-7 text-xs px-2 gap-1 text-primary hover:text-primary"
-                        >
-                          <Eye className="h-3.5 w-3.5" /> Ver Detalle
-                        </Button>
+                </TableHeader>
+                <TableBody>
+                  {filteredHistory.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={8} className="text-center py-8 text-xs text-muted-foreground">
+                        No se encontraron traslados en el historial.
                       </TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
+                  ) : (
+                    filteredHistory.map(tr => (
+                      <TableRow key={tr.id} className="text-xs hover:bg-muted/30">
+                        <TableCell className="font-mono font-bold text-primary">{tr.correlativo}</TableCell>
+                        <TableCell className="text-muted-foreground text-[11px]">
+                          {new Date(tr.created_at).toLocaleDateString()}
+                        </TableCell>
+                        <TableCell>
+                          <div className="font-medium">{tr.origen_nombre} → <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{tr.destino_nombre}</span></div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge 
+                            variant="outline"
+                            className={`text-[10px] font-semibold ${
+                              tr.estado === 'RECIBIDO' 
+                                ? 'text-emerald-600 dark:text-emerald-400 border-emerald-500/30 bg-emerald-500/10' 
+                                : tr.estado === 'DESPACHADO' 
+                                ? 'text-primary border-primary/30 bg-primary/10' 
+                                : tr.estado === 'CANCELADO'
+                                ? 'text-rose-500 border-rose-500/30 bg-rose-500/10'
+                                : 'text-amber-600 dark:text-amber-400 border-amber-500/30 bg-amber-500/10'
+                            }`}
+                          >
+                            {tr.estado}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {tr.items.reduce((s, i) => s + i.quantity, 0)} uds ({tr.items.length} líneas)
+                        </TableCell>
+                        <TableCell className="text-muted-foreground text-[11px]">{tr.solicitado_por}</TableCell>
+                        <TableCell className="text-muted-foreground text-[11px]">
+                          {tr.transportista ? `${tr.transportista}${tr.vehiculo_placa ? ` (${tr.vehiculo_placa})` : ''}` : '-'}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex items-center justify-end gap-1">
+                            <Button 
+                              variant="ghost" 
+                              size="sm"
+                              onClick={() => setViewingTransfer(tr)}
+                              className="h-7 text-xs px-2 gap-1 text-primary hover:text-primary"
+                            >
+                              <Eye className="h-3.5 w-3.5" /> Ver
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => handlePrintTransferGuide(tr)}
+                              disabled={printingGuideId === tr.id}
+                              title="Imprimir Guía de Remisión"
+                              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                            >
+                              {printingGuideId === tr.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Printer className="h-3.5 w-3.5" />
+                              )}
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </div>
           </Card>
         </div>
       )}
@@ -1649,59 +2392,277 @@ export default function TransfersTab() {
                   </table>
                 </div>
 
-                {/* Datos del Transportista (también se autoguardan) */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-2xl bg-muted/30 border border-border">
+                {/* Datos del Transportista (con chips rápidos + autoguardado) */}
+                <div className="p-4 rounded-2xl bg-muted/30 border border-border space-y-3">
                   <div className="space-y-1.5">
-                    <Label className="text-xs font-bold text-foreground">Nombre del Chofer / Transportista *</Label>
-                    <Input
-                      value={dispatchDriver}
-                      onChange={e => {
-                        setDispatchDriver(e.target.value);
-                        persistPickingDraft(selectedTransferForDispatch.id, pickingChecklist, pickingQuantities, e.target.value, dispatchPlaca);
-                      }}
-                      placeholder="Ej: Carlos Ramos"
-                      className="h-9 text-xs rounded-xl"
-                    />
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">
+                      Selección Rápida de Transportista (1 clic)
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[...PRESET_DRIVERS, ...recentDrivers].map((driverOption) => {
+                        const active = dispatchDriver.trim().toLowerCase() === driverOption.toLowerCase();
+                        return (
+                          <button
+                            key={driverOption}
+                            type="button"
+                            onClick={() => {
+                              setDispatchDriver(driverOption);
+                              persistPickingDraft(
+                                selectedTransferForDispatch.id,
+                                pickingChecklist,
+                                pickingQuantities,
+                                driverOption,
+                                dispatchPlaca
+                              );
+                            }}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${
+                              active
+                                ? 'bg-primary text-primary-foreground border-primary shadow-sm'
+                                : 'bg-background text-muted-foreground border-border hover:text-foreground hover:border-primary/40'
+                            }`}
+                          >
+                            {driverOption}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-bold text-foreground">Placa del Vehículo / Camión</Label>
-                    <Input
-                      value={dispatchPlaca}
-                      onChange={e => {
-                        setDispatchPlaca(e.target.value);
-                        persistPickingDraft(selectedTransferForDispatch.id, pickingChecklist, pickingQuantities, dispatchDriver, e.target.value);
-                      }}
-                      placeholder="Ej: C-124982"
-                      className="h-9 text-xs rounded-xl font-mono"
-                    />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-foreground">Nombre del Chofer / Transportista *</Label>
+                      <Input
+                        value={dispatchDriver}
+                        onChange={e => {
+                          setDispatchDriver(e.target.value);
+                          persistPickingDraft(selectedTransferForDispatch.id, pickingChecklist, pickingQuantities, e.target.value, dispatchPlaca);
+                        }}
+                        placeholder="Ej: Carlos Ramos o elige un chip arriba"
+                        className="h-9 text-xs rounded-xl"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-foreground">Placa del Vehículo / Camión (Opcional)</Label>
+                      <Input
+                        value={dispatchPlaca}
+                        onChange={e => {
+                          setDispatchPlaca(e.target.value);
+                          persistPickingDraft(selectedTransferForDispatch.id, pickingChecklist, pickingQuantities, dispatchDriver, e.target.value);
+                        }}
+                        placeholder="Ej: C-124982"
+                        className="h-9 text-xs rounded-xl font-mono"
+                      />
+                    </div>
                   </div>
                 </div>
 
                 {/* Barra de Acciones del Pie */}
-                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-border">
+                {(() => {
+                  const totalPickedUnits = selectedTransferForDispatch.items.reduce(
+                    (sum, it) => sum + Number(pickingQuantities[it.sku] ?? (pickingChecklist[it.sku] ? it.quantity : 0)),
+                    0
+                  );
+                  const totalRequestedUnits = selectedTransferForDispatch.items.reduce(
+                    (sum, it) => sum + it.quantity,
+                    0
+                  );
+                  const isPartialDispatch = totalPickedUnits > 0 && totalPickedUnits < totalRequestedUnits;
+
+                  return (
+                    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-border">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          persistPickingDraft(selectedTransferForDispatch.id, pickingChecklist, pickingQuantities, dispatchDriver, dispatchPlaca);
+                          setSelectedTransferForDispatch(null);
+                          toast({
+                            title: 'Avance de Picking Guardado',
+                            description: `Se guardó el progreso (${checkedItemsCount}/${totalItems} productos marcados). Puedes continuar cuando desees.`
+                          });
+                        }}
+                        className="w-full sm:w-auto h-10 text-xs font-bold rounded-xl"
+                      >
+                        Guardar Avance y Salir ({checkedItemsCount}/{totalItems})
+                      </Button>
+
+                      <Button
+                        onClick={handleConfirmDispatch}
+                        disabled={isProcessing || !dispatchDriver.trim() || totalPickedUnits <= 0}
+                        className={`w-full sm:w-auto h-10 px-6 text-xs font-black text-white gap-2 rounded-xl shadow-md ${
+                          isPartialDispatch
+                            ? 'bg-amber-600 hover:bg-amber-700'
+                            : 'bg-emerald-600 hover:bg-emerald-700'
+                        }`}
+                      >
+                        {isProcessing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Truck className="h-4 w-4" />}
+                        {isPartialDispatch
+                          ? `Autorizar Despacho Parcial (${totalPickedUnits}/${totalRequestedUnits} uds)`
+                          : `Autorizar Salida & Generar Guía (${checkedItemsCount}/${totalItems})`}
+                      </Button>
+                    </div>
+                  );
+                })()}
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL: VERIFICACIÓN DE RECEPCIÓN Y CONTROL DE FALTANTES */}
+      <Dialog open={!!receivingTransfer} onOpenChange={(open) => !open && setReceivingTransfer(null)}>
+        <DialogContent className="max-w-2xl w-[95vw] max-h-[88vh] overflow-hidden flex flex-col bg-card border-border text-foreground rounded-2xl">
+          <DialogHeader className="border-b border-border pb-3 shrink-0">
+            <DialogTitle className="text-base font-black flex items-center gap-2">
+              <ClipboardCheck className="h-5 w-5 text-emerald-600" />
+              Verificar Conteo Físico — {receivingTransfer?.correlativo}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Ajusta la cantidad realmente recibida si algún producto llegó incompleto o dañado. Solo se cargará a inventario lo recibido físicamente.
+            </DialogDescription>
+          </DialogHeader>
+
+          {receivingTransfer && (() => {
+            const totalSent = receivingTransfer.items.reduce((s, i) => s + i.quantity, 0);
+            const totalRec = receivingTransfer.items.reduce(
+              (s, i) => s + Number(receptionQuantities[i.sku] ?? i.quantity),
+              0
+            );
+            const hasDiff = totalRec < totalSent;
+
+            return (
+              <div className="flex-1 overflow-y-auto space-y-4 py-2 pr-1">
+                <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-muted/40 border border-border text-xs">
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-muted-foreground block">Origen</span>
+                    <span className="font-bold">{receivingTransfer.origen_nombre}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-muted-foreground block">Destino</span>
+                    <span className="font-bold text-emerald-600 dark:text-emerald-400">{receivingTransfer.destino_nombre}</span>
+                  </div>
+                </div>
+
+                <div className="border border-border rounded-xl overflow-hidden">
+                  <table className="w-full text-xs">
+                    <thead className="bg-muted/50 border-b border-border text-[10px] uppercase font-bold text-muted-foreground">
+                      <tr>
+                        <th className="py-2.5 px-3 text-left">Producto / SKU</th>
+                        <th className="py-2.5 px-3 text-center">Enviado</th>
+                        <th className="py-2.5 px-3 text-center">Recibido Físico</th>
+                        <th className="py-2.5 px-3 text-center">Dif.</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {receivingTransfer.items.map((it) => {
+                        const recVal = Number(receptionQuantities[it.sku] ?? it.quantity);
+                        const diff = recVal - it.quantity;
+                        return (
+                          <tr key={it.sku} className={diff < 0 ? 'bg-rose-500/[0.05]' : ''}>
+                            <td className="py-2.5 px-3">
+                              <div className="font-semibold text-foreground">{it.name}</div>
+                              <div className="text-[10px] font-mono text-muted-foreground">{it.sku}</div>
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-mono font-bold">{it.quantity}</td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center justify-center gap-1">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="icon"
+                                  className="h-7 w-7 rounded-lg"
+                                  onClick={() =>
+                                    setReceptionQuantities((prev) => ({
+                                      ...prev,
+                                      [it.sku]: Math.max(0, recVal - 1),
+                                    }))
+                                  }
+                                >
+                                  <Minus className="h-3 w-3" />
+                                </Button>
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  max={it.quantity}
+                                  value={recVal}
+                                  onChange={(e) =>
+                                    setReceptionQuantities((prev) => ({
+                                      ...prev,
+                                      [it.sku]: Math.max(0, Math.min(it.quantity, parseInt(e.target.value) || 0)),
+                                    }))
+                                  }
+                                  className="h-7 w-14 text-center font-mono font-bold text-xs px-1"
+                                />
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="icon"
+                                  className="h-7 w-7 rounded-lg"
+                                  onClick={() =>
+                                    setReceptionQuantities((prev) => ({
+                                      ...prev,
+                                      [it.sku]: Math.min(it.quantity, recVal + 1),
+                                    }))
+                                  }
+                                >
+                                  <Plus className="h-3 w-3" />
+                                </Button>
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-mono font-bold">
+                              {diff === 0 ? (
+                                <span className="text-emerald-600 dark:text-emerald-400">OK</span>
+                              ) : (
+                                <span className="text-rose-600 dark:text-rose-400">{diff}</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {hasDiff && (
+                  <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>
+                      Estás reportando un <strong>faltante de {totalSent - totalRec} unidad(es)</strong>. Se cargarán exactamente <strong>{totalRec} uds</strong> al inventario destino y se registrará la alerta en Auditoría de Gerencia.
+                    </span>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-bold">Observaciones de Recepción (Opcional)</Label>
+                  <Textarea
+                    value={receptionNotes}
+                    onChange={(e) => setReceptionNotes(e.target.value)}
+                    placeholder="Ej: 1 galón llegó abollado o faltó 1 unidad en caja..."
+                    className="min-h-[68px] text-xs rounded-xl"
+                  />
+                </div>
+
+                <div className="flex flex-col sm:flex-row justify-end gap-2 pt-2 border-t border-border">
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => {
-                      persistPickingDraft(selectedTransferForDispatch.id, pickingChecklist, pickingQuantities, dispatchDriver, dispatchPlaca);
-                      setSelectedTransferForDispatch(null);
-                      toast({
-                        title: 'Avance de Picking Guardado',
-                        description: `Se guardó el progreso (${checkedItemsCount}/${totalItems} productos marcados). Puedes continuar cuando desees.`
-                      });
-                    }}
-                    className="w-full sm:w-auto h-10 text-xs font-bold rounded-xl"
+                    onClick={() => setReceivingTransfer(null)}
+                    className="h-9 text-xs rounded-xl"
                   >
-                    Guardar Avance y Salir ({checkedItemsCount}/{totalItems})
+                    Cancelar
                   </Button>
-
                   <Button
-                    onClick={handleConfirmDispatch}
-                    disabled={isProcessing || !dispatchDriver.trim() || checkedItemsCount < totalItems}
-                    className="w-full sm:w-auto h-10 px-6 text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white gap-2 rounded-xl shadow-md"
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => handleConfirmReception(receivingTransfer, receptionQuantities, receptionNotes)}
+                    className={`h-9 px-5 text-xs font-bold text-white rounded-xl gap-1.5 ${
+                      hasDiff ? 'bg-amber-600 hover:bg-amber-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                    }`}
                   >
-                    {isProcessing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Truck className="h-4 w-4" />}
-                    Autorizar Salida de Bodega & Generar Guía ({checkedItemsCount}/{totalItems})
+                    {isProcessing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                    {hasDiff
+                      ? `Confirmar Ingreso Parcial (${totalRec}/${totalSent} uds)`
+                      : `Confirmar Ingreso Completo (${totalRec} uds)`}
                   </Button>
                 </div>
               </div>
@@ -1710,13 +2671,16 @@ export default function TransfersTab() {
         </DialogContent>
       </Dialog>
 
-      {/* MODAL: DETALLE DE TRASLADO / GUÍA DE REMISIÓN */}
+      {/* MODAL: DETALLE DE TRASLADO / GUÍA DE REMISIÓN (Compatible Modo Claro y Noche) */}
       <Dialog open={!!viewingTransfer} onOpenChange={(open) => !open && setViewingTransfer(null)}>
-        <DialogContent className="max-w-xl bg-slate-950 border-slate-800 text-slate-100">
-          <DialogHeader className="border-b border-slate-800 pb-3">
-            <DialogTitle className="text-sm font-bold flex items-center justify-between">
-              <span>Guía de Remisión & Trazabilidad [{viewingTransfer?.correlativo}]</span>
-              <Badge variant="outline" className="text-[10px] text-emerald-400 bg-emerald-400/10">
+        <DialogContent className="max-w-2xl w-[95vw] bg-card border-border text-foreground rounded-2xl">
+          <DialogHeader className="border-b border-border pb-3">
+            <DialogTitle className="text-sm sm:text-base font-black flex flex-wrap items-center justify-between gap-2 pr-6">
+              <span className="flex items-center gap-2">
+                <FileText className="h-4 w-4 text-primary" />
+                Guía de Remisión & Trazabilidad [{viewingTransfer?.correlativo}]
+              </span>
+              <Badge variant="outline" className="text-[10px] font-bold">
                 {viewingTransfer?.estado}
               </Badge>
             </DialogTitle>
@@ -1724,43 +2688,97 @@ export default function TransfersTab() {
 
           {viewingTransfer && (
             <div className="space-y-4 py-2 text-xs">
-              <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-slate-900 border border-slate-800">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-muted/40 border border-border">
                 <div>
-                  <span className="text-slate-400 text-[10px]">ORIGEN:</span>
-                  <div className="font-bold text-slate-200">{viewingTransfer.origen_nombre}</div>
+                  <span className="text-muted-foreground text-[10px] font-bold uppercase">ORIGEN</span>
+                  <div className="font-bold text-foreground mt-0.5">{viewingTransfer.origen_nombre}</div>
                 </div>
                 <div>
-                  <span className="text-slate-400 text-[10px]">DESTINO:</span>
-                  <div className="font-bold text-emerald-400">{viewingTransfer.destino_nombre}</div>
+                  <span className="text-muted-foreground text-[10px] font-bold uppercase">DESTINO</span>
+                  <div className="font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">{viewingTransfer.destino_nombre}</div>
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <div className="text-[11px] font-bold text-slate-300">Detalle de Mercancía:</div>
-                <Table>
-                  <TableHeader>
-                    <TableRow className="border-slate-800 text-[10px] text-slate-400">
-                      <TableHead>Cant</TableHead>
-                      <TableHead>Descripción</TableHead>
-                      <TableHead>SKU</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {viewingTransfer.items.map(it => (
-                      <TableRow key={it.sku} className="border-slate-800/60 text-xs">
-                        <TableCell className="font-bold">{it.quantity}x</TableCell>
-                        <TableCell>{it.name}</TableCell>
-                        <TableCell className="font-mono text-[10px] text-slate-400">{it.sku}</TableCell>
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Detalle de Mercancía:</div>
+                <div className="border border-border rounded-xl overflow-hidden max-h-64 overflow-y-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="bg-muted/40 text-[10px]">
+                        <TableHead>SKU</TableHead>
+                        <TableHead>Descripción</TableHead>
+                        <TableHead className="text-right">Enviado</TableHead>
+                        {viewingTransfer.items.some((i) => typeof i.receivedQty === 'number') && (
+                          <TableHead className="text-right">Recibido</TableHead>
+                        )}
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {viewingTransfer.items.map(it => {
+                        const hasRec = typeof it.receivedQty === 'number';
+                        const hasShortage = hasRec && it.receivedQty! < it.quantity;
+                        return (
+                          <TableRow key={it.sku} className="text-xs">
+                            <TableCell className="font-mono text-[10px] text-muted-foreground">{it.sku}</TableCell>
+                            <TableCell className="font-medium">
+                              {it.name}
+                              {typeof it.requestedQty === 'number' && it.requestedQty !== it.quantity && (
+                                <span className="ml-1.5 text-[10px] text-amber-600 dark:text-amber-400">
+                                  (Solicitado: {it.requestedQty})
+                                </span>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right font-mono font-bold">{it.quantity}</TableCell>
+                            {viewingTransfer.items.some((i) => typeof i.receivedQty === 'number') && (
+                              <TableCell className={`text-right font-mono font-bold ${hasShortage ? 'text-rose-500' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                                {hasRec ? it.receivedQty : '—'}
+                              </TableCell>
+                            )}
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
               </div>
 
-              <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 text-[11px] space-y-1 text-slate-400">
-                <div><strong>Solicitado por:</strong> {viewingTransfer.solicitado_por}</div>
-                {viewingTransfer.despachado_por && <div><strong>Despachado por:</strong> {viewingTransfer.despachado_por} (Chofer: {viewingTransfer.transportista || 'N/A'})</div>}
-                {viewingTransfer.recibido_por && <div><strong>Recibido por:</strong> {viewingTransfer.recibido_por}</div>}
+              <div className="p-3 rounded-xl bg-muted/30 border border-border text-[11px] space-y-1 text-muted-foreground">
+                <div><strong className="text-foreground">Solicitado por:</strong> {viewingTransfer.solicitado_por}</div>
+                {viewingTransfer.despachado_por && (
+                  <div>
+                    <strong className="text-foreground">Despachado por:</strong> {viewingTransfer.despachado_por} (Chofer: {viewingTransfer.transportista || 'N/A'}{viewingTransfer.vehiculo_placa ? ` · Placa: ${viewingTransfer.vehiculo_placa}` : ''})
+                  </div>
+                )}
+                {viewingTransfer.recibido_por && (
+                  <div><strong className="text-foreground">Recibido por:</strong> {viewingTransfer.recibido_por}</div>
+                )}
+                {viewingTransfer.observaciones && (
+                  <div className="pt-1 border-t border-border/60"><strong className="text-foreground">Observaciones:</strong> {viewingTransfer.observaciones}</div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setViewingTransfer(null)}
+                  className="h-9 text-xs rounded-xl"
+                >
+                  Cerrar
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => handlePrintTransferGuide(viewingTransfer)}
+                  disabled={printingGuideId === viewingTransfer.id}
+                  className="h-9 px-4 text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl gap-1.5"
+                >
+                  {printingGuideId === viewingTransfer.id ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Printer className="h-3.5 w-3.5" />
+                  )}
+                  Imprimir Guía de Remisión
+                </Button>
               </div>
             </div>
           )}

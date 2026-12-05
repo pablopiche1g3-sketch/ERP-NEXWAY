@@ -2301,3 +2301,227 @@ export function buildCreditNoteDocumentHtml(params: CreditNotePrintParams): stri
 </body>
 </html>`;
 }
+
+export interface TransferGuidePrintParams {
+  branding: PrintBranding;
+  correlativo: string;
+  estado: string;
+  tipo?: string;
+  origenNombre: string;
+  destinoNombre: string;
+  solicitadoPor: string;
+  despachadoPor?: string;
+  recibidoPor?: string;
+  transportista?: string;
+  vehiculoPlaca?: string;
+  observaciones?: string;
+  createdAt: string;
+  despachadoAt?: string;
+  recibidoAt?: string;
+  items: Array<{
+    sku: string;
+    name: string;
+    quantity: number;
+    requestedQty?: number;
+    receivedQty?: number;
+  }>;
+}
+
+export function buildTransferGuideDocumentHtml(params: TransferGuidePrintParams): string {
+  const {
+    branding,
+    correlativo,
+    estado,
+    tipo,
+    origenNombre,
+    destinoNombre,
+    solicitadoPor,
+    despachadoPor,
+    recibidoPor,
+    transportista,
+    vehiculoPlaca,
+    observaciones,
+    createdAt,
+    despachadoAt,
+    recibidoAt,
+    items,
+  } = params;
+
+  const accent = branding.accentColor || '#1b365d';
+  const safeItems = Array.isArray(items) ? items : [];
+  const hasPartialOrReceived = safeItems.some(
+    (it) =>
+      (typeof it.requestedQty === 'number' && it.requestedQty !== it.quantity) ||
+      typeof it.receivedQty === 'number'
+  );
+
+  const fmtDate = (iso?: string) => {
+    if (!iso) return '—';
+    try {
+      return new Date(iso).toLocaleString('es-SV', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return iso;
+    }
+  };
+
+  const totalSent = safeItems.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+  const totalReceived = safeItems.reduce(
+    (sum, it) => sum + Number(it.receivedQty !== undefined ? it.receivedQty : it.quantity || 0),
+    0
+  );
+
+  const rowsHtml = safeItems
+    .map((it, idx) => {
+      const req = typeof it.requestedQty === 'number' ? it.requestedQty : it.quantity;
+      const sent = Number(it.quantity || 0);
+      const hasRec = typeof it.receivedQty === 'number';
+      const rec = hasRec ? Number(it.receivedQty) : null;
+      const diff = hasRec ? rec! - sent : 0;
+      const diffHtml = hasRec
+        ? diff === 0
+          ? '<span style="color:#047857;font-weight:700;">OK</span>'
+          : `<span style="color:#be123c;font-weight:800;">${diff > 0 ? `+${diff}` : diff}</span>`
+        : '<span style="color:#64748b;">—</span>';
+
+      return `
+        <tr>
+          <td class="ctr">${idx + 1}</td>
+          <td class="mono">${esc(it.sku)}</td>
+          <td>${esc(it.name)}</td>
+          ${hasPartialOrReceived ? `<td class="num mono">${req}</td>` : ''}
+          <td class="num mono" style="font-weight:700;">${sent}</td>
+          ${hasPartialOrReceived ? `<td class="num mono">${hasRec ? rec : '—'}</td>` : ''}
+          ${hasPartialOrReceived ? `<td class="ctr">${diffHtml}</td>` : ''}
+        </tr>
+      `;
+    })
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Guía de Remisión ${esc(correlativo)}</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; color: #0f172a; background: #fff; font-size: 11px; line-height: 1.45; }
+    .doc { max-width: 820px; margin: 0 auto; padding: 24px 28px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; border-bottom: 2px solid ${esc(accent)}; padding-bottom: 14px; margin-bottom: 16px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand img { max-height: 52px; max-width: 130px; object-fit: contain; }
+    .company-name { font-size: 17px; font-weight: 800; color: #0f172a; letter-spacing: -0.02em; }
+    .company-sub { font-size: 10px; color: #475569; margin-top: 2px; }
+    .doc-box { text-align: right; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 14px; background: #f8fafc; min-width: 225px; }
+    .doc-badge { display: inline-block; background: ${esc(accent)}; color: #fff; font-size: 9px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; padding: 3px 8px; border-radius: 999px; margin-bottom: 5px; }
+    .doc-number { font-family: ui-monospace, Consolas, monospace; font-size: 14px; font-weight: 800; color: #0f172a; }
+    .doc-meta { font-size: 10px; color: #475569; margin-top: 2px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+    .info-card { border: 1px solid #e2e8f0; border-radius: 10px; padding: 11px 13px; background: #ffffff; }
+    .info-card h4 { font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: ${esc(accent)}; border-bottom: 1px solid #f1f5f9; padding-bottom: 5px; margin-bottom: 7px; }
+    .info-row { font-size: 10.5px; color: #1e293b; margin-bottom: 3px; }
+    .info-row strong { color: #475569; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+    th { background: #f1f5f9; color: #334155; font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; padding: 8px 9px; text-align: left; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; }
+    td { padding: 7px 9px; border-bottom: 1px solid #e2e8f0; color: #0f172a; font-size: 10.5px; }
+    .ctr { text-align: center; }
+    .num { text-align: right; }
+    .mono { font-family: ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .summary-bar { display: flex; justify-content: space-between; align-items: center; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 9px 14px; margin-bottom: 14px; font-size: 11px; }
+    .notes-box { border: 1px solid #e2e8f0; background: #fffbeb; border-radius: 8px; padding: 9px 12px; margin-bottom: 18px; font-size: 10.5px; color: #78350f; }
+    .sig-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 38px; }
+    .sig-box { border-top: 1px solid #475569; padding-top: 6px; text-align: center; font-size: 9.5px; color: #334155; }
+    .sig-sub { display: block; font-size: 8.5px; color: #64748b; margin-top: 2px; }
+    @media print {
+      body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .doc { padding: 10px 14px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="doc">
+    <div class="header">
+      <div class="brand">
+        ${branding.showLogo && branding.logoUrl ? `<img src="${esc(branding.logoUrl)}" alt="Logo" />` : ''}
+        <div>
+          <div class="company-name">${esc(branding.companyName)}</div>
+          ${branding.razonSocial ? `<div class="company-sub">${esc(branding.razonSocial)}</div>` : ''}
+          ${branding.address ? `<div class="company-sub">${esc(branding.address)}</div>` : ''}
+          ${branding.nit || branding.nrc ? `<div class="company-sub">NIT: ${esc(branding.nit || '-')} · NRC: ${esc(branding.nrc || '-')}</div>` : ''}
+        </div>
+      </div>
+      <div class="doc-box">
+        <div class="doc-badge">GUÍA DE REMISIÓN / TRASLADO</div>
+        <div class="doc-number">${esc(correlativo)}</div>
+        <div class="doc-meta"><strong>Estado:</strong> ${esc(estado)} ${tipo ? `· ${esc(tipo)}` : ''}</div>
+        <div class="doc-meta"><strong>Emitida:</strong> ${esc(fmtDate(createdAt))}</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="info-card">
+        <h4>Origen y Despacho</h4>
+        <div class="info-row"><strong>Bodega Origen:</strong> ${esc(origenNombre)}</div>
+        <div class="info-row"><strong>Solicitado por:</strong> ${esc(solicitadoPor || '—')}</div>
+        <div class="info-row"><strong>Despachado por:</strong> ${esc(despachadoPor || 'Pendiente')}</div>
+        <div class="info-row"><strong>Fecha Despacho:</strong> ${esc(fmtDate(despachadoAt))}</div>
+      </div>
+      <div class="info-card">
+        <h4>Destino y Transporte</h4>
+        <div class="info-row"><strong>Bodega Destino:</strong> ${esc(destinoNombre)}</div>
+        <div class="info-row"><strong>Transportista / Chofer:</strong> ${esc(transportista || 'No asignado')}</div>
+        <div class="info-row"><strong>Placa / Vehículo:</strong> <span class="mono">${esc(vehiculoPlaca || '—')}</span></div>
+        <div class="info-row"><strong>Recibido por:</strong> ${esc(recibidoPor || 'Pendiente')} ${recibidoAt ? `(${esc(fmtDate(recibidoAt))})` : ''}</div>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th class="ctr" style="width:34px;">#</th>
+          <th style="width:115px;">SKU</th>
+          <th>Descripción del Producto</th>
+          ${hasPartialOrReceived ? '<th class="num" style="width:74px;">Solicitado</th>' : ''}
+          <th class="num" style="width:74px;">Enviado</th>
+          ${hasPartialOrReceived ? '<th class="num" style="width:74px;">Recibido</th>' : ''}
+          ${hasPartialOrReceived ? '<th class="ctr" style="width:68px;">Dif.</th>' : ''}
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+
+    <div class="summary-bar">
+      <div><strong>Líneas de producto:</strong> ${safeItems.length}</div>
+      <div>
+        <strong>Total Enviado:</strong> <span class="mono">${totalSent} uds</span>
+        ${estado === 'RECIBIDO' ? `&nbsp; · &nbsp;<strong>Total Recibido:</strong> <span class="mono">${totalReceived} uds</span>` : ''}
+      </div>
+    </div>
+
+    ${observaciones ? `<div class="notes-box"><strong>Observaciones / Incidencias:</strong> ${esc(observaciones)}</div>` : ''}
+
+    <div class="sig-row">
+      <div class="sig-box">
+        <strong>Entregado por (Origen)</strong>
+        <span class="sig-sub">${esc(despachadoPor || origenNombre)}</span>
+      </div>
+      <div class="sig-box">
+        <strong>Transportista / Chofer</strong>
+        <span class="sig-sub">${esc(transportista || 'Nombre y Firma')}</span>
+      </div>
+      <div class="sig-box">
+        <strong>Recibido Conforme (Destino)</strong>
+        <span class="sig-sub">${esc(recibidoPor || destinoNombre)}</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
