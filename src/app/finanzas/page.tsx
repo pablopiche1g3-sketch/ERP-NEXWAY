@@ -26,8 +26,11 @@ import {
   Loader2,
   ArrowLeftRight,
   Scale,
+  Wallet,
 } from 'lucide-react';
 import { ModeToggle } from '@/components/mode-toggle';
+import { supabase } from '@/supabase/client';
+import { loadBankAccountsForTreasury } from '@/lib/treasury-documents';
 
 function FinanzasContent() {
   const searchParams = useSearchParams();
@@ -36,6 +39,83 @@ function FinanzasContent() {
   const [cxcSubView, setCxcSubView] = useState<'cartera' | 'scoring'>('cartera');
   const [cxpSubView, setCxpSubView] = useState<'facturas' | 'cruce'>('facturas');
   const [bankingSubView, setBankingSubView] = useState<'cuentas' | 'conciliacion' | 'txt'>('cuentas');
+  const [treasuryBar, setTreasuryBar] = useState({
+    banksTotal: 0,
+    expectedIn7d: 0,
+    committedOut7d: 0,
+    loaded: false,
+  });
+
+  useEffect(() => {
+    const loadTreasuryStrip = async () => {
+      try {
+        const [banks, salesRes, purchasesRes, cfgRes] = await Promise.all([
+          loadBankAccountsForTreasury(),
+          supabase.from('sales').select('id, total, created_at, status, payment_method').neq('status', 'CANCELADA').limit(300),
+          supabase.from('purchases').select('id, total, created_at, status, payment_status, payment_method, credit_days').limit(300),
+          supabase
+            .from('system_config')
+            .select('key, value')
+            .in('key', ['cxc_payments_registry', 'cxp_payments_registry', 'cxp_payment_authorizations']),
+        ]);
+
+        const banksTotal = banks.reduce((s, b) => s + (Number(b.current_balance) || 0), 0);
+        const cfgRows = cfgRes.data || [];
+        const cxcPays: any[] = cfgRows.find((r: any) => r.key === 'cxc_payments_registry')?.value || [];
+        const cxpPays: any[] = cfgRows.find((r: any) => r.key === 'cxp_payments_registry')?.value || [];
+        const authMap: Record<string, any> = cfgRows.find((r: any) => r.key === 'cxp_payment_authorizations')?.value || {};
+
+        const nowMs = Date.now();
+        const horizonMs = nowMs + 7 * 24 * 60 * 60 * 1000;
+
+        const cxcPaidBySale: Record<string, number> = {};
+        cxcPays.forEach((p: any) => {
+          if (p?.sale_id) cxcPaidBySale[p.sale_id] = (cxcPaidBySale[p.sale_id] || 0) + (Number(p.amount) || 0);
+        });
+
+        let expectedIn7d = 0;
+        (salesRes.data || []).forEach((s: any) => {
+          const pm = String(s.payment_method || '').toLowerCase();
+          if (!pm.includes('credito') && !pm.includes('crédito') && s.status !== 'PENDIENTE') return;
+          const bal = Math.max(0, (Number(s.total) || 0) - (cxcPaidBySale[s.id] || 0));
+          if (bal <= 0.01) return;
+          const dueMs = new Date(s.created_at || nowMs).getTime() + 30 * 24 * 60 * 60 * 1000;
+          if (dueMs <= horizonMs) expectedIn7d += bal;
+        });
+
+        const cxpPaidByPurchase: Record<string, number> = {};
+        cxpPays.forEach((p: any) => {
+          if (p?.purchase_id) cxpPaidByPurchase[p.purchase_id] = (cxpPaidByPurchase[p.purchase_id] || 0) + (Number(p.amount) || 0);
+        });
+
+        let committedOut7d = 0;
+        (purchasesRes.data || []).forEach((p: any) => {
+          if (p.payment_status === 'PAGADO') return;
+          const pm = String(p.payment_method || '').toLowerCase();
+          if (!pm.includes('credito') && !pm.includes('crédito') && p.payment_status !== 'PENDIENTE' && p.status !== 'PENDIENTE') return;
+          const bal = Math.max(0, (Number(p.total) || 0) - (cxpPaidByPurchase[p.id] || 0));
+          if (bal <= 0.01) return;
+          const days = Number(p.credit_days) || 30;
+          const dueMs = new Date(p.created_at || nowMs).getTime() + days * 24 * 60 * 60 * 1000;
+          if (authMap[p.id]?.authorized || dueMs <= horizonMs) {
+            committedOut7d += bal;
+          }
+        });
+
+        setTreasuryBar({
+          banksTotal: Number(banksTotal.toFixed(2)),
+          expectedIn7d: Number(expectedIn7d.toFixed(2)),
+          committedOut7d: Number(committedOut7d.toFixed(2)),
+          loaded: true,
+        });
+      } catch {
+        setTreasuryBar((prev) => ({ ...prev, loaded: true }));
+      }
+    };
+    loadTreasuryStrip();
+    window.addEventListener('nexway:bms-sync', loadTreasuryStrip);
+    return () => window.removeEventListener('nexway:bms-sync', loadTreasuryStrip);
+  }, []);
 
   useEffect(() => {
     const paramTab = searchParams?.get('tab');
@@ -69,6 +149,54 @@ function FinanzasContent() {
         </div>
         <ModeToggle />
       </div>
+
+      {/* Barra Ejecutiva de Tesorería y Liquidez Semanal (Estilo Dynamics 365) */}
+      {treasuryBar.loaded && (() => {
+        const projectedNet = treasuryBar.banksTotal + treasuryBar.expectedIn7d - treasuryBar.committedOut7d;
+        return (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-3.5 rounded-2xl border border-emerald-500/25 bg-card shadow-sm flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[9.5px] font-black uppercase tracking-wider text-muted-foreground">Saldo en Bancos</div>
+                <div className="text-lg font-mono font-black text-emerald-600 dark:text-emerald-400">
+                  ${treasuryBar.banksTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </div>
+              </div>
+              <Wallet size={18} className="text-emerald-500/70 shrink-0" />
+            </div>
+
+            <div className="p-3.5 rounded-2xl border border-indigo-500/25 bg-card shadow-sm flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[9.5px] font-black uppercase tracking-wider text-muted-foreground">Cobros Esperados (7d)</div>
+                <div className="text-lg font-mono font-black text-indigo-600 dark:text-indigo-400">
+                  +${treasuryBar.expectedIn7d.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </div>
+              </div>
+              <TrendingUp size={18} className="text-indigo-500/70 shrink-0" />
+            </div>
+
+            <div className="p-3.5 rounded-2xl border border-amber-500/25 bg-card shadow-sm flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[9.5px] font-black uppercase tracking-wider text-muted-foreground">Pagos Autoriz. / 7d</div>
+                <div className="text-lg font-mono font-black text-amber-600 dark:text-amber-400">
+                  -${treasuryBar.committedOut7d.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </div>
+              </div>
+              <Receipt size={18} className="text-amber-500/70 shrink-0" />
+            </div>
+
+            <div className={`p-3.5 rounded-2xl border bg-card shadow-sm flex items-center justify-between gap-2 ${projectedNet >= 0 ? 'border-emerald-500/35' : 'border-rose-500/45 bg-rose-500/[0.04]'}`}>
+              <div>
+                <div className="text-[9.5px] font-black uppercase tracking-wider text-muted-foreground">Liquidez Neta Proyectada</div>
+                <div className={`text-lg font-mono font-black ${projectedNet >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                  ${projectedNet.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </div>
+              </div>
+              <Scale size={18} className={projectedNet >= 0 ? 'text-emerald-500/70 shrink-0' : 'text-rose-500 shrink-0'} />
+            </div>
+          </div>
+        );
+      })()}
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5 w-full">
         <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-auto rounded-[22px] flex flex-wrap w-fit max-w-full justify-start gap-1">

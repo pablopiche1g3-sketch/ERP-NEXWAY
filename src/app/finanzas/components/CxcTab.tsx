@@ -22,13 +22,18 @@ import {
   History,
   Plus,
   Printer,
-  Mail
+  Mail,
+  Receipt,
+  Landmark,
+  Layers,
+  ShieldAlert
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import {
   buildAccountStatementHtml,
+  buildTreasuryReceiptHtml,
   loadPrintBranding,
   printHtmlDocument
 } from '@/lib/print-engine';
@@ -36,6 +41,21 @@ import {
   openWhatsappStatement,
   sendEmailAccountStatement
 } from '@/lib/statement-delivery';
+import {
+  adjustBankAccountBalance,
+  clearCollectionFollowUp,
+  generateNextTreasuryCorrelative,
+  loadBankAccountsForTreasury,
+  loadCollectionFollowUps,
+  loadTreasuryReceipts,
+  postTreasuryDoubleEntry,
+  saveCollectionFollowUp,
+  saveTreasuryReceipt,
+  type CollectionFollowUp,
+  type TreasuryAppliedDoc,
+  type TreasuryBankAccount,
+  type TreasuryReceiptRecord,
+} from '@/lib/treasury-documents';
 
 export default function CxcTab() {
   const { toast } = useToast();
@@ -50,6 +70,29 @@ export default function CxcTab() {
   const [showPaidForClient, setShowPaidForClient] = useState(false);
   const [showAllPortfolio, setShowAllPortfolio] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'TODOS' | 'PENDIENTE' | 'VENCIDO' | 'PAGADO'>('TODOS');
+  const [agingFilter, setAgingFilter] = useState<'ALL' | 'CURRENT' | '1_30' | '31_60' | '61_90' | '90_PLUS'>('ALL');
+
+  // Tesorería Pro: Recibos Oficiales REC, Bancos y Promesas de Pago (Follow-ups)
+  const [bankAccounts, setBankAccounts] = useState<TreasuryBankAccount[]>([]);
+  const [receiptsLog, setReceiptsLog] = useState<TreasuryReceiptRecord[]>([]);
+  const [followUpsMap, setFollowUpsMap] = useState<Record<string, CollectionFollowUp>>({});
+
+  // Cobro Multi-Factura (FIFO o Selección Manual)
+  const [isMultiPayOpen, setIsMultiPayOpen] = useState(false);
+  const [multiPayMode, setMultiPayMode] = useState<'FIFO' | 'MANUAL'>('FIFO');
+  const [multiPayAmount, setMultiPayAmount] = useState('');
+  const [multiPaySelectedIds, setMultiPaySelectedIds] = useState<string[]>([]);
+  const [multiPayMethod, setMultiPayMethod] = useState('Transferencia');
+  const [multiPayBankId, setMultiPayBankId] = useState('none');
+  const [multiPayRef, setMultiPayRef] = useState('');
+  const [multiPayNotes, setMultiPayNotes] = useState('');
+  const [isSavingMultiPay, setIsSavingMultiPay] = useState(false);
+
+  // Gestión de Cobranza / Promesa de Pago del cliente activo
+  const [promiseDateInput, setPromiseDateInput] = useState('');
+  const [promiseNoteInput, setPromiseNoteInput] = useState('');
+  const [promiseLevelInput, setPromiseLevelInput] = useState<'NIVEL_1' | 'NIVEL_2' | 'NIVEL_3'>('NIVEL_1');
+  const [savingPromise, setSavingPromise] = useState(false);
 
   // Modal para abonar
   const [selectedSale, setSelectedSale] = useState<any | null>(null);
@@ -84,7 +127,7 @@ export default function CxcTab() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [salesRes, custRes, journalRes, cfgRes] = await Promise.all([
+      const [salesRes, custRes, journalRes, cfgRes, banksData, receiptsData, followUpsData] = await Promise.all([
         supabase
           .from('sales')
           .select('*, customers(name, phone, email, credit_limit, credit_days)')
@@ -94,10 +137,16 @@ export default function CxcTab() {
         supabase
           .from('system_config')
           .select('key, value')
-          .in('key', ['cxc_payments_registry', 'cxc_manual_records'])
+          .in('key', ['cxc_payments_registry', 'cxc_manual_records']),
+        loadBankAccountsForTreasury(),
+        loadTreasuryReceipts('CXC_RECIBO'),
+        loadCollectionFollowUps(),
       ]);
 
       if (custRes.data) setCustomersList(custRes.data);
+      setBankAccounts(banksData || []);
+      setReceiptsLog(receiptsData || []);
+      setFollowUpsMap(followUpsData || {});
 
       const allSales = salesRes.data || [];
       // Filtrar ventas al crédito o pendientes (soportando acentos "Crédito", "Credito", "Mixto" o status "PENDIENTE")
@@ -190,8 +239,17 @@ export default function CxcTab() {
     const createdAt = new Date(s.created_at || new Date());
     const creditDays = Number(s.credit_days || s.customers?.credit_days) || 30;
     const dueDate = new Date(createdAt.getTime() + creditDays * 24 * 60 * 60 * 1000);
-    const isOverdue = saldoPendiente > 0.01 && new Date() > dueDate;
+    const daysOverdue = Math.floor((Date.now() - dueDate.getTime()) / (24 * 60 * 60 * 1000));
+    const isOverdue = saldoPendiente > 0.01 && daysOverdue > 0;
     const isPaid = saldoPendiente <= 0.01;
+
+    let agingBucket: 'CURRENT' | '1_30' | '31_60' | '61_90' | '90_PLUS' | 'PAID' = 'CURRENT';
+    if (isPaid) agingBucket = 'PAID';
+    else if (daysOverdue <= 0) agingBucket = 'CURRENT';
+    else if (daysOverdue <= 30) agingBucket = '1_30';
+    else if (daysOverdue <= 60) agingBucket = '31_60';
+    else if (daysOverdue <= 90) agingBucket = '61_90';
+    else agingBucket = '90_PLUS';
 
     let computedStatus: 'PAGADO' | 'VENCIDO' | 'PENDIENTE' = 'PENDIENTE';
     if (isPaid) computedStatus = 'PAGADO';
@@ -203,12 +261,34 @@ export default function CxcTab() {
       totalAbonado,
       saldoPendiente,
       dueDate,
+      daysOverdue,
+      agingBucket,
       computedStatus
     };
   });
 
+  // Resumen de Antigüedad de Saldos (Aging estilo SAP)
+  const agingSummary = React.useMemo(() => {
+    const init: Record<'CURRENT' | '1_30' | '31_60' | '61_90' | '90_PLUS', { count: number; amount: number }> = {
+      CURRENT: { count: 0, amount: 0 },
+      '1_30': { count: 0, amount: 0 },
+      '31_60': { count: 0, amount: 0 },
+      '61_90': { count: 0, amount: 0 },
+      '90_PLUS': { count: 0, amount: 0 },
+    };
+    processedSales.forEach((s) => {
+      const bucket = s.agingBucket as keyof typeof init | 'PAID';
+      if (s.saldoPendiente <= 0.01 || bucket === 'PAID' || !init[bucket]) return;
+      init[bucket].count += 1;
+      init[bucket].amount += s.saldoPendiente;
+    });
+    return init;
+  }, [processedSales]);
+
   const filteredSales = processedSales.filter(s => {
     const cName = (s.customer_name || s.customers?.name || 'Cliente Comercial').trim();
+    if (agingFilter !== 'ALL' && s.agingBucket !== agingFilter) return false;
+
     if (selectedClientKey) {
       if (cName.toLowerCase() !== selectedClientKey.toLowerCase()) return false;
       if (!showPaidForClient && s.computedStatus === 'PAGADO') return false;
@@ -229,13 +309,16 @@ export default function CxcTab() {
     const map = new Map<
       string,
       {
+        key: string;
         name: string;
         phone: string;
         pendingCount: number;
         paidCount: number;
         overdueCount: number;
+        maxDaysOverdue: number;
         pendingBalance: number;
         totalAbonado: number;
+        matchesAging: boolean;
       }
     >();
 
@@ -243,18 +326,27 @@ export default function CxcTab() {
       const rawName = (s.customer_name || s.customers?.name || 'Cliente Comercial').trim();
       const key = rawName.toLowerCase();
       const existing = map.get(key) || {
+        key,
         name: rawName,
         phone: s.customers?.phone || '',
         pendingCount: 0,
         paidCount: 0,
         overdueCount: 0,
+        maxDaysOverdue: 0,
         pendingBalance: 0,
         totalAbonado: 0,
+        matchesAging: agingFilter === 'ALL',
       };
+      if (agingFilter !== 'ALL' && s.agingBucket === agingFilter) {
+        existing.matchesAging = true;
+      }
       if (s.saldoPendiente > 0.01) {
         existing.pendingCount += 1;
         existing.pendingBalance += s.saldoPendiente;
-        if (s.computedStatus === 'VENCIDO') existing.overdueCount += 1;
+        if (s.computedStatus === 'VENCIDO') {
+          existing.overdueCount += 1;
+          existing.maxDaysOverdue = Math.max(existing.maxDaysOverdue, s.daysOverdue);
+        }
       } else {
         existing.paidCount += 1;
       }
@@ -266,7 +358,8 @@ export default function CxcTab() {
     const q = searchTerm.trim().toLowerCase();
     return Array.from(map.values())
       .filter((c) => {
-        if (!q) return c.pendingCount > 0; // Sin búsqueda: solo clientes con saldo activo (sin ensuciar con ya pagados)
+        if (!c.matchesAging) return false;
+        if (!q) return c.pendingCount > 0;
         return (
           c.name.toLowerCase().includes(q) ||
           c.phone.toLowerCase().includes(q) ||
@@ -278,20 +371,272 @@ export default function CxcTab() {
         );
       })
       .sort((a, b) => b.pendingBalance - a.pendingBalance);
-  }, [processedSales, searchTerm]);
+  }, [processedSales, searchTerm, agingFilter]);
 
   const activeClientSummary = React.useMemo(() => {
     if (!selectedClientKey) return null;
+    const keyLower = selectedClientKey.toLowerCase();
     const salesOfClient = processedSales.filter(
-      (s) => (s.customer_name || s.customers?.name || 'Cliente Comercial').trim().toLowerCase() === selectedClientKey.toLowerCase()
+      (s) => (s.customer_name || s.customers?.name || 'Cliente Comercial').trim().toLowerCase() === keyLower
     );
     const displayName =
       salesOfClient[0]?.customer_name || salesOfClient[0]?.customers?.name || selectedClientKey;
-    const pendingBalance = salesOfClient.reduce((sum, s) => sum + s.saldoPendiente, 0);
+    const openInvoices = salesOfClient
+      .filter((s) => s.saldoPendiente > 0.01)
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+    const pendingBalance = openInvoices.reduce((sum, s) => sum + s.saldoPendiente, 0);
     const paidCount = salesOfClient.filter((s) => s.computedStatus === 'PAGADO').length;
-    const pendingCount = salesOfClient.filter((s) => s.saldoPendiente > 0.01).length;
-    return { displayName, pendingBalance, paidCount, pendingCount };
-  }, [processedSales, selectedClientKey]);
+    const pendingCount = openInvoices.length;
+    const maxDaysOverdue = openInvoices.reduce((m, s) => Math.max(m, s.daysOverdue || 0), 0);
+    const delinquencyLevel: 'AL_DIA' | 'NIVEL_1' | 'NIVEL_2' | 'NIVEL_3' =
+      maxDaysOverdue <= 0 ? 'AL_DIA' : maxDaysOverdue <= 30 ? 'NIVEL_1' : maxDaysOverdue <= 60 ? 'NIVEL_2' : 'NIVEL_3';
+    const clientReceipts = receiptsLog.filter(
+      (r) => r.entityName.trim().toLowerCase() === displayName.trim().toLowerCase()
+    );
+    const followUp = followUpsMap[keyLower] || null;
+    return {
+      keyLower,
+      displayName,
+      pendingBalance,
+      paidCount,
+      pendingCount,
+      openInvoices,
+      maxDaysOverdue,
+      delinquencyLevel,
+      clientReceipts,
+      followUp,
+    };
+  }, [processedSales, selectedClientKey, receiptsLog, followUpsMap]);
+
+  useEffect(() => {
+    if (activeClientSummary?.followUp) {
+      setPromiseDateInput(activeClientSummary.followUp.promiseDate || '');
+      setPromiseNoteInput(activeClientSummary.followUp.note || '');
+      setPromiseLevelInput(activeClientSummary.followUp.level || 'NIVEL_1');
+    } else if (activeClientSummary) {
+      setPromiseDateInput('');
+      setPromiseNoteInput('');
+      setPromiseLevelInput(
+        activeClientSummary.delinquencyLevel === 'NIVEL_3'
+          ? 'NIVEL_3'
+          : activeClientSummary.delinquencyLevel === 'NIVEL_2'
+          ? 'NIVEL_2'
+          : 'NIVEL_1'
+      );
+    }
+  }, [selectedClientKey]);
+
+  const handlePrintTreasuryReceipt = async (receipt: TreasuryReceiptRecord) => {
+    try {
+      const branding = await loadPrintBranding('billing');
+      const html = buildTreasuryReceiptHtml({
+        branding,
+        type: receipt.type,
+        correlative: receipt.correlative,
+        entityName: receipt.entityName,
+        entityNit: receipt.entityNit,
+        totalAmount: receipt.totalAmount,
+        paymentMethod: receipt.paymentMethod,
+        bankAccountName: receipt.bankAccountName,
+        reference: receipt.reference,
+        notes: receipt.notes,
+        authorizedBy: receipt.authorizedBy,
+        createdAt: receipt.createdAt,
+        appliedDocs: receipt.appliedDocs,
+      });
+      printHtmlDocument(html, `Recibo ${receipt.correlative}`);
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'No se pudo generar el comprobante PDF.' });
+    }
+  };
+
+  const handleSavePromise = async () => {
+    if (!activeClientSummary) return;
+    if (!promiseDateInput && !promiseNoteInput.trim()) {
+      toast({ variant: 'destructive', title: 'Datos requeridos', description: 'Indica una fecha de promesa o una nota de gestión.' });
+      return;
+    }
+    setSavingPromise(true);
+    try {
+      const updated = await saveCollectionFollowUp({
+        clientKey: activeClientSummary.keyLower,
+        clientName: activeClientSummary.displayName,
+        promiseDate: promiseDateInput,
+        note: promiseNoteInput.trim(),
+        level: promiseLevelInput,
+        updatedAt: new Date().toISOString(),
+      });
+      setFollowUpsMap(updated);
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('nexway:bms-sync'));
+      toast({ title: 'Gestión de Cobro Guardada ✓', description: `Promesa registrada para ${activeClientSummary.displayName}.` });
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'No se pudo guardar la promesa de pago.' });
+    } finally {
+      setSavingPromise(false);
+    }
+  };
+
+  const handleClearPromise = async () => {
+    if (!activeClientSummary) return;
+    const updated = await clearCollectionFollowUp(activeClientSummary.keyLower);
+    setFollowUpsMap(updated);
+    setPromiseDateInput('');
+    setPromiseNoteInput('');
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('nexway:bms-sync'));
+    toast({ title: 'Promesa cerrada', description: 'Se limpió la gestión de cobro activa.' });
+  };
+
+  const openMultiPayModal = () => {
+    if (!activeClientSummary || activeClientSummary.openInvoices.length === 0) return;
+    setMultiPayMode('FIFO');
+    setMultiPayAmount(activeClientSummary.pendingBalance.toFixed(2));
+    setMultiPaySelectedIds(activeClientSummary.openInvoices.map((s: any) => s.id));
+    setMultiPayMethod('Transferencia');
+    setMultiPayBankId(bankAccounts[0]?.id || 'none');
+    setMultiPayRef('');
+    setMultiPayNotes('');
+    setIsMultiPayOpen(true);
+  };
+
+  // Vista previa exacta de cómo se distribuirá el cobro multi-factura (FIFO o Manual)
+  const multiPayAllocationPreview = React.useMemo<TreasuryAppliedDoc[]>(() => {
+    if (!activeClientSummary) return [];
+    const targetList =
+      multiPayMode === 'FIFO'
+        ? activeClientSummary.openInvoices
+        : activeClientSummary.openInvoices.filter((s: any) => multiPaySelectedIds.includes(s.id));
+
+    if (multiPayMode === 'MANUAL') {
+      return targetList.map((s: any) => ({
+        docId: s.id,
+        docLabel: s.correlative || s.id,
+        previousBalance: Number(s.saldoPendiente.toFixed(2)),
+        appliedAmount: Number(s.saldoPendiente.toFixed(2)),
+        newBalance: 0,
+        statusAfter: 'PAGADO' as const,
+      }));
+    }
+
+    let remaining = Math.max(0, parseFloat(multiPayAmount) || 0);
+    const alloc: TreasuryAppliedDoc[] = [];
+    for (const s of targetList) {
+      if (remaining <= 0.005) break;
+      const bal = Number(s.saldoPendiente || 0);
+      const apply = Number(Math.min(bal, remaining).toFixed(2));
+      const newBal = Number(Math.max(0, bal - apply).toFixed(2));
+      alloc.push({
+        docId: s.id,
+        docLabel: s.correlative || s.id,
+        previousBalance: Number(bal.toFixed(2)),
+        appliedAmount: apply,
+        newBalance: newBal,
+        statusAfter: newBal <= 0.01 ? 'PAGADO' : 'PARCIAL',
+      });
+      remaining = Number((remaining - apply).toFixed(2));
+    }
+    return alloc;
+  }, [activeClientSummary, multiPayMode, multiPayAmount, multiPaySelectedIds]);
+
+  const handleExecuteMultiPay = async () => {
+    if (!activeClientSummary || multiPayAllocationPreview.length === 0) {
+      toast({ variant: 'destructive', title: 'Sin facturas por aplicar', description: 'Ingresa un monto o selecciona al menos una factura.' });
+      return;
+    }
+    const totalApplied = Number(
+      multiPayAllocationPreview.reduce((s, d) => s + d.appliedAmount, 0).toFixed(2)
+    );
+    if (totalApplied <= 0) return;
+
+    setIsSavingMultiPay(true);
+    try {
+      const correlative = await generateNextTreasuryCorrelative('CXC_RECIBO');
+      const selectedBank = bankAccounts.find((b) => b.id === multiPayBankId);
+      const nowIso = new Date().toISOString();
+      const refCode = multiPayRef.trim() || correlative;
+
+      // 1. Registrar abono individual por factura en cxc_payments_registry y actualizar sales pagadas
+      const { data: regRow } = await supabase
+        .from('system_config')
+        .select('value')
+        .eq('key', 'cxc_payments_registry')
+        .maybeSingle();
+      const existingPayments: any[] = Array.isArray(regRow?.value) ? regRow.value : [];
+      const newEntries: any[] = [];
+
+      for (const doc of multiPayAllocationPreview) {
+        newEntries.push({
+          id: `cxc_pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          receipt_correlative: correlative,
+          sale_id: doc.docId,
+          correlative: doc.docLabel,
+          amount: doc.appliedAmount,
+          payment_method: multiPayMethod,
+          bank_account_name: selectedBank?.bank_name || undefined,
+          reference: refCode,
+          notes: multiPayNotes.trim() || `Recibo Oficial ${correlative}`,
+          created_at: nowIso,
+        });
+
+        if (doc.statusAfter === 'PAGADO' && !String(doc.docId).startsWith('CXC-MAN')) {
+          await supabase.from('sales').update({ status: 'ACTIVA' }).eq('id', doc.docId);
+        }
+      }
+
+      await supabase.from('system_config').upsert(
+        { key: 'cxc_payments_registry', value: [...newEntries, ...existingPayments] },
+        { onConflict: 'key' }
+      );
+
+      // 2. Asiento contable Partida Doble consolidado
+      const docsSummary = multiPayAllocationPreview.map((d) => d.docLabel).join(', ');
+      await postTreasuryDoubleEntry({
+        type: 'CXC_RECIBO',
+        correlative,
+        entityName: activeClientSummary.displayName,
+        totalAmount: totalApplied,
+        paymentMethod: multiPayMethod,
+        bankAccountName: selectedBank?.bank_name,
+        docsSummary,
+      });
+
+      // 3. Actualizar saldo de cuenta bancaria si aplica
+      if (selectedBank && !multiPayMethod.toLowerCase().includes('efectivo')) {
+        await adjustBankAccountBalance(selectedBank.id, totalApplied);
+      }
+
+      // 4. Guardar Recibo Oficial en treasury_receipts_log
+      const receiptRecord: TreasuryReceiptRecord = {
+        id: `rec_${Date.now()}`,
+        correlative,
+        type: 'CXC_RECIBO',
+        entityName: activeClientSummary.displayName,
+        totalAmount: totalApplied,
+        paymentMethod: multiPayMethod,
+        bankAccountId: selectedBank?.id,
+        bankAccountName: selectedBank?.bank_name,
+        reference: refCode,
+        notes: multiPayNotes.trim() || undefined,
+        authorizedBy: 'Tesorería / Finanzas',
+        createdAt: nowIso,
+        appliedDocs: multiPayAllocationPreview,
+      };
+      await saveTreasuryReceipt(receiptRecord);
+
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('nexway:bms-sync'));
+      setIsMultiPayOpen(false);
+      await loadData();
+
+      toast({
+        title: `Recibo ${correlative} Emitido ✓`,
+        description: `Se aplicaron $${totalApplied.toFixed(2)} a ${multiPayAllocationPreview.length} factura(s). Abriendo comprobante PDF...`,
+      });
+      await handlePrintTreasuryReceipt(receiptRecord);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al aplicar cobro', description: err?.message || 'Intente nuevamente.' });
+    } finally {
+      setIsSavingMultiPay(false);
+    }
+  };
 
   // Métricas
   const totalCartera = processedSales.reduce((acc, s) => acc + s.saldoPendiente, 0);
@@ -327,16 +672,19 @@ export default function CxcTab() {
     setIsSavingAbono(true);
     try {
       const custName = selectedSale.customer_name || selectedSale.customers?.name || 'Cliente';
-      // 1. Registrar en public.journal para sincronización contable y con Facturación POS
-      const { data: insertedJournal } = await supabase
-        .from('journal')
-        .insert({
-          description: `Abono a Crédito [${selectedSale.correlative}] - Cliente: ${custName} (${abonoMethod}${abonoRef ? ` Ref: ${abonoRef}` : ''})`,
-          type: 'Ingreso',
-          amount: val
-        })
-        .select('id')
-        .maybeSingle();
+      const correlative = await generateNextTreasuryCorrelative('CXC_RECIBO');
+      const nowIso = new Date().toISOString();
+      const refCode = abonoRef.trim() || correlative;
+
+      // 1. Asiento contable Partida Doble + Registro en public.journal
+      await postTreasuryDoubleEntry({
+        type: 'CXC_RECIBO',
+        correlative,
+        entityName: custName,
+        totalAmount: val,
+        paymentMethod: abonoMethod,
+        docsSummary: selectedSale.correlative || selectedSale.id,
+      });
 
       // 2. Guardar detalle completo en system_config (cxc_payments_registry)
       const { data: regRow } = await supabase
@@ -348,14 +696,14 @@ export default function CxcTab() {
       const existingPayments: any[] = Array.isArray(regRow?.value) ? regRow.value : [];
       const newPaymentRecord = {
         id: 'cxc_pay_' + Date.now(),
-        journal_id: insertedJournal?.id || null,
+        receipt_correlative: correlative,
         sale_id: selectedSale.id,
         correlative: selectedSale.correlative,
         amount: val,
         payment_method: abonoMethod,
-        reference: abonoRef || `ABONO-${Date.now().toString().slice(-5)}`,
-        notes: abonoNotes,
-        created_at: new Date().toISOString()
+        reference: refCode,
+        notes: abonoNotes || `Recibo Oficial ${correlative}`,
+        created_at: nowIso
       };
 
       await supabase.from('system_config').upsert(
@@ -365,17 +713,46 @@ export default function CxcTab() {
         { onConflict: 'key' }
       );
 
+      const newBal = Number(Math.max(0, selectedSale.saldoPendiente - val).toFixed(2));
       // 3. Si el saldo queda cubierto, actualizar estado de la venta a ACTIVA
-      if (selectedSale.saldoPendiente - val <= 0.01) {
+      if (newBal <= 0.01 && !String(selectedSale.id).startsWith('CXC-MAN')) {
         await supabase.from('sales').update({ status: 'ACTIVA' }).eq('id', selectedSale.id);
       }
 
+      // 4. Emitir y guardar Recibo Oficial REC-YYYY-NNNN
+      const receiptRecord: TreasuryReceiptRecord = {
+        id: `rec_${Date.now()}`,
+        correlative,
+        type: 'CXC_RECIBO',
+        entityName: custName,
+        totalAmount: val,
+        paymentMethod: abonoMethod,
+        reference: refCode,
+        notes: abonoNotes.trim() || undefined,
+        authorizedBy: 'Tesorería / Finanzas',
+        createdAt: nowIso,
+        appliedDocs: [
+          {
+            docId: selectedSale.id,
+            docLabel: selectedSale.correlative || selectedSale.id,
+            previousBalance: Number(selectedSale.saldoPendiente.toFixed(2)),
+            appliedAmount: val,
+            newBalance: newBal,
+            statusAfter: newBal <= 0.01 ? 'PAGADO' : 'PARCIAL',
+          },
+        ],
+      };
+      await saveTreasuryReceipt(receiptRecord);
+
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('nexway:bms-sync'));
+
       toast({
-        title: 'Abono Registrado con Éxito',
+        title: `Recibo ${correlative} Emitido ✓`,
         description: `Se abonaron $${val.toFixed(2)} al comprobante ${selectedSale.correlative}.`
       });
       setIsAbonoModalOpen(false);
       await loadData();
+      await handlePrintTreasuryReceipt(receiptRecord);
     } catch (e: any) {
       console.error(e);
       toast({ variant: 'destructive', title: 'Error al registrar abono', description: e.message || 'No se pudo guardar el abono.' });
@@ -710,6 +1087,42 @@ export default function CxcTab() {
         </Card>
       </div>
 
+      {/* Franja Interactiva de Antigüedad de Saldos (Aging estilo SAP) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        {[
+          { key: 'ALL', label: 'Toda la Cartera', amount: totalCartera, count: processedSales.filter(s => s.saldoPendiente > 0.01).length, tone: 'border-indigo-500/30 text-indigo-600 dark:text-indigo-400' },
+          { key: 'CURRENT', label: 'Al Día (Vigente)', amount: agingSummary.CURRENT.amount, count: agingSummary.CURRENT.count, tone: 'border-emerald-500/30 text-emerald-600 dark:text-emerald-400' },
+          { key: '1_30', label: 'Vencido 1–30d', amount: agingSummary['1_30'].amount, count: agingSummary['1_30'].count, tone: 'border-amber-500/30 text-amber-600 dark:text-amber-400' },
+          { key: '31_60', label: 'Vencido 31–60d', amount: agingSummary['31_60'].amount, count: agingSummary['31_60'].count, tone: 'border-orange-500/30 text-orange-600 dark:text-orange-400' },
+          { key: '61_90', label: 'Vencido 61–90d', amount: agingSummary['61_90'].amount, count: agingSummary['61_90'].count, tone: 'border-rose-500/30 text-rose-600 dark:text-rose-400' },
+          { key: '90_PLUS', label: 'Crítico +90d', amount: agingSummary['90_PLUS'].amount, count: agingSummary['90_PLUS'].count, tone: 'border-red-600/40 text-red-600 dark:text-red-400' },
+        ].map((bucket) => {
+          const active = agingFilter === bucket.key;
+          return (
+            <button
+              key={bucket.key}
+              type="button"
+              onClick={() => setAgingFilter(bucket.key as any)}
+              className={`text-left p-3 rounded-xl border transition-all ${
+                active
+                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-md'
+                  : `bg-card hover:bg-muted/40 ${bucket.tone}`
+              }`}
+            >
+              <div className={`text-[9.5px] font-black uppercase tracking-wider ${active ? 'text-indigo-100' : 'text-muted-foreground'}`}>
+                {bucket.label}
+              </div>
+              <div className={`text-sm font-mono font-black mt-0.5 ${active ? 'text-white' : ''}`}>
+                ${bucket.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </div>
+              <div className={`text-[10px] font-semibold ${active ? 'text-indigo-100' : 'text-muted-foreground'}`}>
+                {bucket.count} factura(s)
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Barra de Filtros y Búsqueda */}
       <Card className="border border-border shadow-sm rounded-2xl bg-card overflow-hidden">
         <CardHeader className="bg-muted/30 border-b border-border p-5 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
@@ -900,6 +1313,16 @@ export default function CxcTab() {
 
                 {activeClientSummary && (
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {activeClientSummary.pendingCount > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={openMultiPayModal}
+                        className="h-8 px-3.5 text-[11px] font-black rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 shadow-sm"
+                      >
+                        <Layers size={13} /> Cobrar Varias Facturas (Recibo Oficial)
+                      </Button>
+                    )}
                     {activeClientSummary.paidCount > 0 && (
                       <Button
                         type="button"
@@ -925,6 +1348,85 @@ export default function CxcTab() {
                   </div>
                 )}
               </div>
+
+              {/* Panel de Seguimiento de Cobranza (Nivel de Mora + Promesa de Pago + Recibos Emitidos) */}
+              {activeClientSummary && (
+                <div className="px-4 py-3 bg-muted/20 border-b border-border grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+                  <div className="lg:col-span-7 flex flex-wrap items-center gap-2">
+                    <Badge
+                      className={`text-[10px] font-black border-0 px-2.5 h-6 ${
+                        activeClientSummary.delinquencyLevel === 'AL_DIA'
+                          ? 'bg-emerald-600 text-white'
+                          : activeClientSummary.delinquencyLevel === 'NIVEL_1'
+                          ? 'bg-amber-500 text-white'
+                          : activeClientSummary.delinquencyLevel === 'NIVEL_2'
+                          ? 'bg-orange-600 text-white'
+                          : 'bg-rose-600 text-white'
+                      }`}
+                    >
+                      {activeClientSummary.delinquencyLevel === 'AL_DIA'
+                        ? 'Al Día'
+                        : activeClientSummary.delinquencyLevel === 'NIVEL_1'
+                        ? `Nivel 1 · Recordatorio (${activeClientSummary.maxDaysOverdue}d)`
+                        : activeClientSummary.delinquencyLevel === 'NIVEL_2'
+                        ? `Nivel 2 · Aviso Firme (${activeClientSummary.maxDaysOverdue}d)`
+                        : `Nivel 3 · Riesgo / Bloqueo (${activeClientSummary.maxDaysOverdue}d)`}
+                    </Badge>
+                    <Input
+                      type="date"
+                      value={promiseDateInput}
+                      onChange={(e) => setPromiseDateInput(e.target.value)}
+                      className="h-8 w-36 text-xs rounded-lg bg-background"
+                      title="Fecha de promesa de pago"
+                    />
+                    <Input
+                      placeholder="Nota de cobranza / promesa de pago..."
+                      value={promiseNoteInput}
+                      onChange={(e) => setPromiseNoteInput(e.target.value)}
+                      className="h-8 flex-1 min-w-[180px] text-xs rounded-lg bg-background"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={savingPromise}
+                      onClick={handleSavePromise}
+                      className="h-8 px-3 text-[11px] font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white"
+                    >
+                      {savingPromise ? <Loader2 size={12} className="animate-spin" /> : 'Guardar Promesa'}
+                    </Button>
+                    {activeClientSummary.followUp && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={handleClearPromise}
+                        className="h-8 px-2 text-[10px] font-bold text-muted-foreground"
+                      >
+                        Limpiar
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="lg:col-span-5 flex flex-wrap items-center justify-start lg:justify-end gap-1.5">
+                    <span className="text-[10px] font-black uppercase text-muted-foreground">
+                      Recibos Oficiales ({activeClientSummary.clientReceipts.length}):
+                    </span>
+                    {activeClientSummary.clientReceipts.slice(0, 3).map((rec) => (
+                      <Button
+                        key={rec.id}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handlePrintTreasuryReceipt(rec)}
+                        className="h-7 px-2 text-[10px] font-mono font-bold rounded-lg gap-1 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                        title={`Reimprimir ${rec.correlative} ($${rec.totalAmount.toFixed(2)})`}
+                      >
+                        <Receipt size={11} /> {rec.correlative} (${rec.totalAmount.toFixed(2)})
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -1366,6 +1868,205 @@ export default function CxcTab() {
             >
               {sendingEmailStatement ? <Loader2 size={13} className="animate-spin" /> : <Mail size={13} />}
               Enviar Ahora
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Profesional de Cobro Multi-Factura (FIFO o Selección Manual + Recibo Oficial REC) */}
+      <Dialog open={isMultiPayOpen} onOpenChange={setIsMultiPayOpen}>
+        <DialogContent className="max-w-2xl rounded-2xl border border-border bg-card">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black flex items-center gap-2">
+              <Layers size={18} className="text-emerald-600" />
+              Cobro Multi-Factura y Recibo Oficial (CXC)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Cliente: <strong>{activeClientSummary?.displayName}</strong> · Saldo total pendiente:{' '}
+              <strong className="font-mono text-rose-600">${Number(activeClientSummary?.pendingBalance || 0).toFixed(2)}</strong>
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-1 max-h-[68vh] overflow-y-auto pr-1">
+            {/* Selector de Modo: FIFO automático vs Selección Manual */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-muted/50 border border-border">
+              <button
+                type="button"
+                onClick={() => setMultiPayMode('FIFO')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                  multiPayMode === 'FIFO' ? 'bg-indigo-600 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                1. Automático FIFO (Más antigua → Nueva)
+              </button>
+              <button
+                type="button"
+                onClick={() => setMultiPayMode('MANUAL')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                  multiPayMode === 'MANUAL' ? 'bg-indigo-600 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                2. Selección Manual (Checkboxes)
+              </button>
+            </div>
+
+            {multiPayMode === 'FIFO' ? (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold">Monto Recibido del Cliente ($)</Label>
+                <div className="flex gap-2">
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={multiPayAmount}
+                    onChange={(e) => setMultiPayAmount(e.target.value)}
+                    className="h-11 text-lg font-mono font-black text-emerald-600 rounded-xl"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setMultiPayAmount(Number(activeClientSummary?.pendingBalance || 0).toFixed(2))}
+                    className="h-11 text-xs font-bold rounded-xl shrink-0"
+                  >
+                    Liquidar Todo
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold">Marca las facturas a liquidar en este Recibo:</Label>
+                <div className="border border-border rounded-xl divide-y divide-border max-h-44 overflow-y-auto">
+                  {(activeClientSummary?.openInvoices || []).map((inv: any) => {
+                    const checked = multiPaySelectedIds.includes(inv.id);
+                    return (
+                      <label
+                        key={inv.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-muted/30 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              if (e.target.checked) setMultiPaySelectedIds((p) => [...p, inv.id]);
+                              else setMultiPaySelectedIds((p) => p.filter((id) => id !== inv.id));
+                            }}
+                            className="h-4 w-4 rounded"
+                          />
+                          <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{inv.correlative}</span>
+                          <span className="text-[10px] text-muted-foreground">
+                            {new Date(inv.created_at).toLocaleDateString('es-SV')}
+                          </span>
+                        </div>
+                        <span className="font-mono font-black">${Number(inv.saldoPendiente).toFixed(2)}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Método, Banco y Referencia */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label className="text-[11px] font-bold uppercase text-muted-foreground">Forma de Pago</Label>
+                <Select value={multiPayMethod} onValueChange={setMultiPayMethod}>
+                  <SelectTrigger className="h-9 text-xs rounded-xl">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Transferencia">Transferencia Bancaria</SelectItem>
+                    <SelectItem value="Cheque">Cheque</SelectItem>
+                    <SelectItem value="Efectivo">Efectivo (Caja)</SelectItem>
+                    <SelectItem value="Tarjeta">Tarjeta POS</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-bold uppercase text-muted-foreground">Cuenta Destino</Label>
+                <Select value={multiPayBankId} onValueChange={setMultiPayBankId}>
+                  <SelectTrigger className="h-9 text-xs rounded-xl">
+                    <SelectValue placeholder="Caja / Banco..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Caja General / Sin asignar</SelectItem>
+                    {bankAccounts.map((b) => (
+                      <SelectItem key={b.id} value={b.id} className="text-xs">
+                        {b.bank_name} (${b.current_balance.toFixed(2)})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-bold uppercase text-muted-foreground">Referencia / N° Cheque</Label>
+                <Input
+                  placeholder="Ej. TRF-99812..."
+                  value={multiPayRef}
+                  onChange={(e) => setMultiPayRef(e.target.value)}
+                  className="h-9 text-xs rounded-xl"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold uppercase text-muted-foreground">Concepto / Observación (Opcional)</Label>
+              <Input
+                placeholder="Ej. Pago quincenal por transferencia..."
+                value={multiPayNotes}
+                onChange={(e) => setMultiPayNotes(e.target.value)}
+                className="h-9 text-xs rounded-xl"
+              />
+            </div>
+
+            {/* Vista Previa de Aplicación Exacta */}
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/[0.04] overflow-hidden">
+              <div className="px-3.5 py-2 bg-emerald-500/10 border-b border-emerald-500/20 flex items-center justify-between text-xs font-black text-emerald-700 dark:text-emerald-300">
+                <span>Vista Previa de Distribución ({multiPayAllocationPreview.length} factura(s))</span>
+                <span className="font-mono">
+                  Total a Recibir: $
+                  {multiPayAllocationPreview.reduce((s, d) => s + d.appliedAmount, 0).toFixed(2)}
+                </span>
+              </div>
+              <div className="divide-y divide-border/60 max-h-40 overflow-y-auto">
+                {multiPayAllocationPreview.map((d) => (
+                  <div key={d.docId} className="px-3.5 py-2 flex items-center justify-between text-xs">
+                    <div>
+                      <span className="font-mono font-bold text-foreground">{d.docLabel}</span>
+                      <span className="text-[10px] text-muted-foreground ml-2">
+                        Antes: ${d.previousBalance.toFixed(2)} ➔ Nuevo: ${d.newBalance.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-black text-emerald-600">+${d.appliedAmount.toFixed(2)}</span>
+                      <Badge className={`text-[9px] border-0 ${d.statusAfter === 'PAGADO' ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'}`}>
+                        {d.statusAfter === 'PAGADO' ? 'LIQUIDADA' : 'PARCIAL'}
+                      </Badge>
+                    </div>
+                  </div>
+                ))}
+                {multiPayAllocationPreview.length === 0 && (
+                  <div className="p-4 text-center text-xs text-muted-foreground">
+                    Ingresa un monto mayor a $0.00 o selecciona facturas arriba.
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setIsMultiPayOpen(false)} className="rounded-xl text-xs">
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={isSavingMultiPay || multiPayAllocationPreview.length === 0}
+              onClick={handleExecuteMultiPay}
+              className="rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+            >
+              {isSavingMultiPay ? <Loader2 size={13} className="animate-spin" /> : <Receipt size={13} />}
+              Aplicar Cobro y Emitir Recibo Oficial
             </Button>
           </DialogFooter>
         </DialogContent>

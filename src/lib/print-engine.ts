@@ -2525,3 +2525,210 @@ export function buildTransferGuideDocumentHtml(params: TransferGuidePrintParams)
 </body>
 </html>`;
 }
+
+export interface TreasuryReceiptPrintParams {
+  branding: PrintBranding;
+  type: 'CXC_RECIBO' | 'CXP_EGRESO';
+  correlative: string;
+  entityName: string;
+  entityNit?: string;
+  totalAmount: number;
+  paymentMethod: string;
+  bankAccountName?: string;
+  reference: string;
+  notes?: string;
+  authorizedBy?: string;
+  createdAt: string;
+  appliedDocs: Array<{
+    docLabel: string;
+    previousBalance: number;
+    appliedAmount: number;
+    newBalance: number;
+    statusAfter: 'PAGADO' | 'PARCIAL';
+  }>;
+}
+
+export function buildTreasuryReceiptHtml(params: TreasuryReceiptPrintParams): string {
+  const {
+    branding,
+    type,
+    correlative,
+    entityName,
+    entityNit,
+    totalAmount,
+    paymentMethod,
+    bankAccountName,
+    reference,
+    notes,
+    authorizedBy,
+    createdAt,
+    appliedDocs,
+  } = params;
+
+  const esc = (v: any) =>
+    String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const isReceipt = type === 'CXC_RECIBO';
+  const accent = isReceipt ? (branding.accentColor || '#059669') : (branding.accentColor || '#4f46e5');
+  const titleBadge = isReceipt ? 'RECIBO OFICIAL DE CAJA (CXC)' : 'COMPROBANTE DE EGRESO / PAGO (CXP)';
+  const partyLabel = isReceipt ? 'Recibimos de (Cliente)' : 'Pagado a la orden de (Proveedor)';
+  const formattedDate = (() => {
+    const d = new Date(createdAt);
+    return isNaN(d.getTime())
+      ? createdAt
+      : d.toLocaleString('es-SV', {
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+  })();
+
+  const rowsHtml = (appliedDocs || [])
+    .map(
+      (doc, idx) => `
+      <tr>
+        <td class="ctr">${idx + 1}</td>
+        <td class="mono"><strong>${esc(doc.docLabel)}</strong></td>
+        <td class="num mono">$${Number(doc.previousBalance || 0).toFixed(2)}</td>
+        <td class="num mono" style="font-weight:800;color:${isReceipt ? '#047857' : '#4338ca'};">$${Number(doc.appliedAmount || 0).toFixed(2)}</td>
+        <td class="num mono">$${Number(doc.newBalance || 0).toFixed(2)}</td>
+        <td class="ctr">
+          <span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:9px;font-weight:800;background:${
+            doc.statusAfter === 'PAGADO' ? '#dcfce7;color:#166534' : '#fef3c7;color:#92400e'
+          };">${doc.statusAfter === 'PAGADO' ? 'LIQUIDADA' : 'ABONO PARCIAL'}</span>
+        </td>
+      </tr>`
+    )
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>${esc(titleBadge)} ${esc(correlative)}</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; color: #0f172a; background: #fff; font-size: 11px; line-height: 1.45; }
+    .doc { max-width: 820px; margin: 0 auto; padding: 24px 28px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; border-bottom: 2px solid ${esc(accent)}; padding-bottom: 14px; margin-bottom: 16px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand img { max-height: 52px; max-width: 130px; object-fit: contain; }
+    .company-name { font-size: 17px; font-weight: 800; color: #0f172a; }
+    .company-sub { font-size: 10px; color: #475569; margin-top: 2px; }
+    .doc-box { text-align: right; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 14px; background: #f8fafc; min-width: 245px; }
+    .doc-badge { display: inline-block; background: ${esc(accent)}; color: #fff; font-size: 9px; font-weight: 800; letter-spacing: 0.06em; padding: 3px 8px; border-radius: 999px; margin-bottom: 5px; }
+    .doc-number { font-family: ui-monospace, Consolas, monospace; font-size: 15px; font-weight: 900; color: #0f172a; }
+    .doc-meta { font-size: 10px; color: #475569; margin-top: 2px; }
+    .amount-banner { display: flex; justify-content: space-between; align-items: center; background: #f8fafc; border: 1.5px solid ${esc(accent)}; border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; }
+    .amount-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.07em; color: #475569; font-weight: 800; }
+    .amount-value { font-family: ui-monospace, Consolas, monospace; font-size: 22px; font-weight: 900; color: ${esc(accent)}; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+    .info-card { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 13px; background: #fff; }
+    .info-card h4 { font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: ${esc(accent)}; border-bottom: 1px solid #f1f5f9; padding-bottom: 4px; margin-bottom: 6px; }
+    .info-row { font-size: 10.5px; color: #1e293b; margin-bottom: 3px; }
+    .info-row strong { color: #475569; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+    th { background: #f1f5f9; color: #334155; font-size: 9.5px; font-weight: 800; text-transform: uppercase; padding: 8px 9px; text-align: left; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; }
+    td { padding: 7px 9px; border-bottom: 1px solid #e2e8f0; color: #0f172a; font-size: 10.5px; }
+    .ctr { text-align: center; }
+    .num { text-align: right; }
+    .mono { font-family: ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .notes-box { border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 8px; padding: 9px 12px; margin-bottom: 18px; font-size: 10.5px; color: #334155; }
+    .sig-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 42px; }
+    .sig-box { border-top: 1px solid #475569; padding-top: 6px; text-align: center; font-size: 9.5px; color: #334155; }
+    .sig-sub { display: block; font-size: 8.5px; color: #64748b; margin-top: 2px; }
+    @media print {
+      body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .doc { padding: 10px 14px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="doc">
+    <div class="header">
+      <div class="brand">
+        ${branding.showLogo && branding.logoUrl ? `<img src="${esc(branding.logoUrl)}" alt="Logo" />` : ''}
+        <div>
+          <div class="company-name">${esc(branding.companyName)}</div>
+          ${branding.razonSocial ? `<div class="company-sub">${esc(branding.razonSocial)}</div>` : ''}
+          ${branding.address ? `<div class="company-sub">${esc(branding.address)}</div>` : ''}
+          ${branding.nit || branding.nrc ? `<div class="company-sub">NIT: ${esc(branding.nit || '-')} · NRC: ${esc(branding.nrc || '-')}</div>` : ''}
+        </div>
+      </div>
+      <div class="doc-box">
+        <div class="doc-badge">${esc(titleBadge)}</div>
+        <div class="doc-number">${esc(correlative)}</div>
+        <div class="doc-meta"><strong>Fecha y Hora:</strong> ${esc(formattedDate)}</div>
+        <div class="doc-meta"><strong>Documentos Aplicados:</strong> ${(appliedDocs || []).length}</div>
+      </div>
+    </div>
+
+    <div class="amount-banner">
+      <div>
+        <div class="amount-label">${esc(partyLabel)}</div>
+        <div style="font-size:15px;font-weight:800;color:#0f172a;margin-top:2px;">${esc(entityName)}</div>
+        ${entityNit ? `<div style="font-size:10px;color:#64748b;">NIT / Doc: ${esc(entityNit)}</div>` : ''}
+      </div>
+      <div style="text-align:right;">
+        <div class="amount-label">${isReceipt ? 'Monto Total Recibido' : 'Monto Total Desembolsado'}</div>
+        <div class="amount-value">$${Number(totalAmount || 0).toFixed(2)}</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="info-card">
+        <h4>Detalle de Pago / Tesorería</h4>
+        <div class="info-row"><strong>Forma de Pago:</strong> ${esc(paymentMethod)}</div>
+        <div class="info-row"><strong>Cuenta / Caja:</strong> ${esc(bankAccountName || (paymentMethod.toLowerCase().includes('efectivo') ? 'Caja General' : 'Cuenta Principal'))}</div>
+        <div class="info-row"><strong>Referencia / Cheque / ID:</strong> <span class="mono">${esc(reference || 'N/A')}</span></div>
+      </div>
+      <div class="info-card">
+        <h4>Auditoría y Contabilidad</h4>
+        <div class="info-row"><strong>Autorizado / Emitido por:</strong> ${esc(authorizedBy || 'Tesorería / Finanzas')}</div>
+        <div class="info-row"><strong>Asiento Contable:</strong> Partida Doble Automática</div>
+        <div class="info-row"><strong>Estado:</strong> Registrado y Conciliado ✓</div>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th class="ctr" style="width:32px;">#</th>
+          <th>Documento / Factura</th>
+          <th class="num">Saldo Anterior</th>
+          <th class="num">Monto Aplicado</th>
+          <th class="num">Saldo Nuevo</th>
+          <th class="ctr">Estado</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+
+    ${notes ? `<div class="notes-box"><strong>Concepto / Observaciones:</strong> ${esc(notes)}</div>` : ''}
+
+    <div class="sig-row">
+      <div class="sig-box">
+        <strong>Elaborado por</strong>
+        <span class="sig-sub">Tesorería / Finanzas</span>
+      </div>
+      <div class="sig-box">
+        <strong>Autorizado por</strong>
+        <span class="sig-sub">${esc(authorizedBy || 'Gerencia')}</span>
+      </div>
+      <div class="sig-box">
+        <strong>${isReceipt ? 'Entregado por (Cliente)' : 'Recibido Conforme (Proveedor)'}</strong>
+        <span class="sig-sub">${esc(entityName)}</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+}

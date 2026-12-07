@@ -21,12 +21,31 @@ import {
   Plus,
   ShieldCheck,
   Wallet,
-  RotateCcw
+  RotateCcw,
+  Layers,
+  Receipt,
+  Printer
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { loadManagerCreditPin } from '@/lib/credit-authorization';
+import {
+  buildTreasuryReceiptHtml,
+  loadPrintBranding,
+  printHtmlDocument,
+} from '@/lib/print-engine';
+import {
+  adjustBankAccountBalance,
+  generateNextTreasuryCorrelative,
+  loadBankAccountsForTreasury,
+  loadTreasuryReceipts,
+  postTreasuryDoubleEntry,
+  saveTreasuryReceipt,
+  type TreasuryAppliedDoc,
+  type TreasuryBankAccount,
+  type TreasuryReceiptRecord,
+} from '@/lib/treasury-documents';
 
 interface PaymentAuthEntry {
   authorized: boolean;
@@ -42,8 +61,19 @@ export default function CxpTab() {
   const [paymentsMap, setPaymentsMap] = useState<Record<string, any[]>>({});
   const [authMap, setAuthMap] = useState<Record<string, PaymentAuthEntry>>({});
   const [bankBalance, setBankBalance] = useState<number>(0);
+  const [bankAccounts, setBankAccounts] = useState<TreasuryBankAccount[]>([]);
+  const [egresosLog, setEgresosLog] = useState<TreasuryReceiptRecord[]>([]);
 
-  // Filtros
+  // Filtros, Aging y Vista por Proveedor / Pago en Lote
+  const [viewMode, setViewMode] = useState<'FACTURAS' | 'PROVEEDORES'>('FACTURAS');
+  const [agingFilter, setAgingFilter] = useState<'ALL' | 'FUTURE' | 'WEEK' | 'OVERDUE_30' | 'OVERDUE_30_PLUS'>('ALL');
+  const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
+  const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
+  const [batchBankId, setBatchBankId] = useState('none');
+  const [batchMethod, setBatchMethod] = useState('Transferencia');
+  const [batchRef, setBatchRef] = useState('');
+  const [batchNotes, setBatchNotes] = useState('');
+  const [isSavingBatch, setIsSavingBatch] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'TODOS' | 'POR_AUTORIZAR' | 'AUTORIZADAS' | 'VENCIDO' | 'PAGADO'>('TODOS');
 
@@ -72,13 +102,14 @@ export default function CxpTab() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [purchasesRes, supRes, bankRes, cfgRes] = await Promise.all([
+      const [purchasesRes, supRes, banksList, egresosList, cfgRes] = await Promise.all([
         supabase
           .from('purchases')
           .select('*, suppliers(name, phone, email)')
           .order('created_at', { ascending: false }),
         supabase.from('suppliers').select('id, name, phone, email').order('name'),
-        supabase.from('bank_accounts').select('balance').then(r => r, () => ({ data: [] as any[] })),
+        loadBankAccountsForTreasury(),
+        loadTreasuryReceipts('CXP_EGRESO'),
         supabase
           .from('system_config')
           .select('key, value')
@@ -86,7 +117,9 @@ export default function CxpTab() {
       ]);
 
       if (supRes.data) setSuppliersList(supRes.data);
-      const totalBank = (bankRes?.data || []).reduce((sum: number, b: any) => sum + (Number(b.balance) || 0), 0);
+      setBankAccounts(banksList || []);
+      setEgresosLog(egresosList || []);
+      const totalBank = (banksList || []).reduce((sum, b) => sum + (Number(b.current_balance) || 0), 0);
       setBankBalance(totalBank);
 
       const allPurchases = purchasesRes.data || [];
@@ -142,8 +175,16 @@ export default function CxpTab() {
     const createdAt = new Date(p.created_at || new Date());
     const days = Number(p.credit_days) || 30;
     const dueDate = new Date(createdAt.getTime() + days * 24 * 60 * 60 * 1000);
-    const isOverdue = saldoPendiente > 0.01 && new Date() > dueDate;
+    const daysUntilDue = Math.ceil((dueDate.getTime() - Date.now()) / (24 * 60 * 60 * 1000));
+    const isOverdue = saldoPendiente > 0.01 && daysUntilDue < 0;
     const isPaid = saldoPendiente <= 0.01 || p.payment_status === 'PAGADO';
+
+    let agingBucket: 'FUTURE' | 'WEEK' | 'OVERDUE_30' | 'OVERDUE_30_PLUS' | 'PAID' = 'FUTURE';
+    if (isPaid) agingBucket = 'PAID';
+    else if (daysUntilDue > 7) agingBucket = 'FUTURE';
+    else if (daysUntilDue >= 0) agingBucket = 'WEEK';
+    else if (daysUntilDue >= -30) agingBucket = 'OVERDUE_30';
+    else agingBucket = 'OVERDUE_30_PLUS';
 
     let computedStatus: 'PAGADO' | 'VENCIDO' | 'PENDIENTE' = 'PENDIENTE';
     if (isPaid) computedStatus = 'PAGADO';
@@ -159,11 +200,31 @@ export default function CxpTab() {
       totalPagado: isPaid ? totalCompra : totalPagado,
       saldoPendiente,
       dueDate,
+      daysUntilDue,
+      agingBucket,
       computedStatus
     };
   });
 
+  // Resumen de Antigüedad CXP
+  const cxpAgingSummary = React.useMemo(() => {
+    const res: Record<'FUTURE' | 'WEEK' | 'OVERDUE_30' | 'OVERDUE_30_PLUS', { count: number; amount: number }> = {
+      FUTURE: { count: 0, amount: 0 },
+      WEEK: { count: 0, amount: 0 },
+      OVERDUE_30: { count: 0, amount: 0 },
+      OVERDUE_30_PLUS: { count: 0, amount: 0 },
+    };
+    processedPurchases.forEach((p) => {
+      const bucket = p.agingBucket as keyof typeof res | 'PAID';
+      if (p.saldoPendiente <= 0.01 || bucket === 'PAID' || !res[bucket]) return;
+      res[bucket].count += 1;
+      res[bucket].amount += p.saldoPendiente;
+    });
+    return res;
+  }, [processedPurchases]);
+
   const filteredPurchases = processedPurchases.filter(p => {
+    if (agingFilter !== 'ALL' && p.agingBucket !== agingFilter) return false;
     const matchesSearch =
       p.docLabel.toLowerCase().includes(searchTerm.toLowerCase()) ||
       p.supplierLabel.toLowerCase().includes(searchTerm.toLowerCase());
@@ -175,6 +236,192 @@ export default function CxpTab() {
     if (statusFilter === 'AUTORIZADAS') return p.saldoPendiente > 0.01 && isAuth;
     return p.computedStatus === statusFilter;
   });
+
+  // Agrupación por Proveedor (Estilo Dynamics 365)
+  const supplierGroups = React.useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        supplier: string;
+        totalPending: number;
+        authorizedTotal: number;
+        authorizedIds: string[];
+        pendingCount: number;
+        overdueCount: number;
+        docs: any[];
+      }
+    >();
+    filteredPurchases.forEach((p) => {
+      if (p.saldoPendiente <= 0.01) return;
+      const key = p.supplierLabel.toLowerCase();
+      const entry = map.get(key) || {
+        supplier: p.supplierLabel,
+        totalPending: 0,
+        authorizedTotal: 0,
+        authorizedIds: [] as string[],
+        pendingCount: 0,
+        overdueCount: 0,
+        docs: [] as any[],
+      };
+      entry.totalPending += p.saldoPendiente;
+      entry.pendingCount += 1;
+      if (p.computedStatus === 'VENCIDO') entry.overdueCount += 1;
+      if (authMap[p.id]?.authorized) {
+        entry.authorizedTotal += p.saldoPendiente;
+        entry.authorizedIds.push(p.id);
+      }
+      entry.docs.push(p);
+      map.set(key, entry);
+    });
+    return Array.from(map.values()).sort((a, b) => b.totalPending - a.totalPending);
+  }, [filteredPurchases, authMap]);
+
+  const selectedBatchPurchases = React.useMemo(
+    () =>
+      processedPurchases.filter(
+        (p) => selectedBatchIds.includes(p.id) && p.saldoPendiente > 0.01 && Boolean(authMap[p.id]?.authorized)
+      ),
+    [processedPurchases, selectedBatchIds, authMap]
+  );
+
+  const selectedBatchTotal = selectedBatchPurchases.reduce((s, p) => s + p.saldoPendiente, 0);
+
+  const handlePrintEgresoReceipt = async (receipt: TreasuryReceiptRecord) => {
+    try {
+      const branding = await loadPrintBranding('purchases');
+      const html = buildTreasuryReceiptHtml({
+        branding,
+        type: receipt.type,
+        correlative: receipt.correlative,
+        entityName: receipt.entityName,
+        totalAmount: receipt.totalAmount,
+        paymentMethod: receipt.paymentMethod,
+        bankAccountName: receipt.bankAccountName,
+        reference: receipt.reference,
+        notes: receipt.notes,
+        authorizedBy: receipt.authorizedBy,
+        createdAt: receipt.createdAt,
+        appliedDocs: receipt.appliedDocs,
+      });
+      printHtmlDocument(html, `Egreso ${receipt.correlative}`);
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'No se pudo generar el Comprobante de Egreso PDF.' });
+    }
+  };
+
+  const openBatchPaymentForIds = (ids: string[]) => {
+    if (ids.length === 0) return;
+    setSelectedBatchIds(ids);
+    setBatchBankId(bankAccounts[0]?.id || 'none');
+    setBatchMethod('Transferencia');
+    setBatchRef('');
+    setBatchNotes('');
+    setIsBatchModalOpen(true);
+  };
+
+  const handleExecuteBatchPayment = async () => {
+    if (selectedBatchPurchases.length === 0) return;
+    setIsSavingBatch(true);
+    try {
+      const correlative = await generateNextTreasuryCorrelative('CXP_EGRESO');
+      const chosenBank = bankAccounts.find((b) => b.id === batchBankId);
+      const nowIso = new Date().toISOString();
+      const refCode = batchRef.trim() || correlative;
+
+      const { data: regRow } = await supabase
+        .from('system_config')
+        .select('value')
+        .eq('key', 'cxp_payments_registry')
+        .maybeSingle();
+      const existingPayments: any[] = Array.isArray(regRow?.value) ? regRow.value : [];
+      const newPayments: any[] = [];
+      const appliedDocs: TreasuryAppliedDoc[] = [];
+
+      for (const p of selectedBatchPurchases) {
+        const payVal = Number(p.saldoPendiente.toFixed(2));
+        newPayments.push({
+          id: `cxp_pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          receipt_correlative: correlative,
+          purchase_id: p.id,
+          amount: payVal,
+          payment_method: batchMethod,
+          bank_account_name: chosenBank?.bank_name || undefined,
+          reference: refCode,
+          notes: batchNotes.trim() || `Pago en Lote ${correlative}`,
+          created_at: nowIso,
+        });
+        appliedDocs.push({
+          docId: p.id,
+          docLabel: `${p.docLabel} (${p.supplierLabel})`,
+          previousBalance: payVal,
+          appliedAmount: payVal,
+          newBalance: 0,
+          statusAfter: 'PAGADO',
+        });
+        if (!String(p.id).startsWith('cxp_man_')) {
+          await supabase
+            .from('purchases')
+            .update({ payment_status: 'PAGADO', status: 'COMPLETADO' })
+            .eq('id', p.id);
+        }
+      }
+
+      await supabase.from('system_config').upsert(
+        { key: 'cxp_payments_registry', value: [...newPayments, ...existingPayments] },
+        { onConflict: 'key' }
+      );
+
+      const uniqueSuppliers = Array.from(new Set(selectedBatchPurchases.map((p) => p.supplierLabel)));
+      const entityLabel = uniqueSuppliers.length === 1 ? uniqueSuppliers[0] : `Lote Varios Proveedores (${uniqueSuppliers.length})`;
+      const docsSummary = selectedBatchPurchases.map((p) => p.docLabel).join(', ');
+
+      await postTreasuryDoubleEntry({
+        type: 'CXP_EGRESO',
+        correlative,
+        entityName: entityLabel,
+        totalAmount: Number(selectedBatchTotal.toFixed(2)),
+        paymentMethod: batchMethod,
+        bankAccountName: chosenBank?.bank_name,
+        docsSummary,
+      });
+
+      if (chosenBank && !batchMethod.toLowerCase().includes('efectivo')) {
+        await adjustBankAccountBalance(chosenBank.id, -Number(selectedBatchTotal.toFixed(2)));
+      }
+
+      const receiptRecord: TreasuryReceiptRecord = {
+        id: `egr_${Date.now()}`,
+        correlative,
+        type: 'CXP_EGRESO',
+        entityName: entityLabel,
+        totalAmount: Number(selectedBatchTotal.toFixed(2)),
+        paymentMethod: batchMethod,
+        bankAccountId: chosenBank?.id,
+        bankAccountName: chosenBank?.bank_name,
+        reference: refCode,
+        notes: batchNotes.trim() || undefined,
+        authorizedBy: 'Autorizado con PIN · Tesorería',
+        createdAt: nowIso,
+        appliedDocs,
+      };
+      await saveTreasuryReceipt(receiptRecord);
+
+      setSelectedBatchIds([]);
+      setIsBatchModalOpen(false);
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('nexway:bms-sync'));
+      await loadData();
+
+      toast({
+        title: `Comprobante ${correlative} Emitido ✓`,
+        description: `Se liquidaron ${appliedDocs.length} factura(s) por $${selectedBatchTotal.toFixed(2)}.`,
+      });
+      await handlePrintEgresoReceipt(receiptRecord);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error en Pago en Lote', description: err?.message || 'Intente nuevamente.' });
+    } finally {
+      setIsSavingBatch(false);
+    }
+  };
 
   // Métricas unificadas (CXP + Disponibilidad Bancaria + Autorización)
   const totalCxp = processedPurchases.reduce((acc, p) => acc + p.saldoPendiente, 0);
@@ -278,11 +525,18 @@ export default function CxpTab() {
 
     setIsSavingPayment(true);
     try {
-      // 1. Registrar egreso en public.journal
-      await supabase.from('journal').insert({
-        description: `Pago a Proveedor CXP [${selectedPurchase.docLabel}] - ${selectedPurchase.supplierLabel} (${paymentMethod})`,
-        type: 'Egreso',
-        amount: val
+      const correlative = await generateNextTreasuryCorrelative('CXP_EGRESO');
+      const nowIso = new Date().toISOString();
+      const refCode = paymentRef.trim() || correlative;
+
+      // 1. Asiento contable Partida Doble + Registro en public.journal
+      await postTreasuryDoubleEntry({
+        type: 'CXP_EGRESO',
+        correlative,
+        entityName: selectedPurchase.supplierLabel,
+        totalAmount: val,
+        paymentMethod,
+        docsSummary: selectedPurchase.docLabel,
       });
 
       // 2. Guardar pago en system_config (cxp_payments_registry)
@@ -295,12 +549,13 @@ export default function CxpTab() {
       const existingPayments: any[] = Array.isArray(regRow?.value) ? regRow.value : [];
       const newPayment = {
         id: 'cxp_pay_' + Date.now(),
+        receipt_correlative: correlative,
         purchase_id: selectedPurchase.id,
         amount: val,
         payment_method: paymentMethod,
-        reference: paymentRef || `PAGO-${Date.now().toString().slice(-5)}`,
-        notes: paymentNotes,
-        created_at: new Date().toISOString()
+        reference: refCode,
+        notes: paymentNotes || `Comprobante de Egreso ${correlative}`,
+        created_at: nowIso
       };
 
       await supabase.from('system_config').upsert(
@@ -310,17 +565,45 @@ export default function CxpTab() {
         { onConflict: 'key' }
       );
 
+      const newBal = Number(Math.max(0, selectedPurchase.saldoPendiente - val).toFixed(2));
       // 3. Si cubre el total y es una compra en public.purchases, marcar PAGADO
-      if (val >= selectedPurchase.saldoPendiente - 0.01 && !String(selectedPurchase.id).startsWith('cxp_man_')) {
+      if (newBal <= 0.01 && !String(selectedPurchase.id).startsWith('cxp_man_')) {
         await supabase
           .from('purchases')
           .update({ payment_status: 'PAGADO', status: 'COMPLETADO' })
           .eq('id', selectedPurchase.id);
       }
 
-      toast({ title: 'Pago a Proveedor Registrado', description: `Se procesaron $${val.toFixed(2)} correctamente.` });
+      // 4. Emitir Comprobante de Egreso EGR-YYYY-NNNN
+      const receiptRecord: TreasuryReceiptRecord = {
+        id: `egr_${Date.now()}`,
+        correlative,
+        type: 'CXP_EGRESO',
+        entityName: selectedPurchase.supplierLabel,
+        totalAmount: val,
+        paymentMethod,
+        reference: refCode,
+        notes: paymentNotes.trim() || undefined,
+        authorizedBy: 'Autorizado con PIN · Tesorería',
+        createdAt: nowIso,
+        appliedDocs: [
+          {
+            docId: selectedPurchase.id,
+            docLabel: selectedPurchase.docLabel,
+            previousBalance: Number(selectedPurchase.saldoPendiente.toFixed(2)),
+            appliedAmount: val,
+            newBalance: newBal,
+            statusAfter: newBal <= 0.01 ? 'PAGADO' : 'PARCIAL',
+          },
+        ],
+      };
+      await saveTreasuryReceipt(receiptRecord);
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('nexway:bms-sync'));
+
+      toast({ title: `Comprobante ${correlative} Emitido ✓`, description: `Se procesaron $${val.toFixed(2)} correctamente.` });
       setIsPaymentModalOpen(false);
       await loadData();
+      await handlePrintEgresoReceipt(receiptRecord);
     } catch (e: any) {
       console.error(e);
       toast({ variant: 'destructive', title: 'Error', description: 'No se pudo guardar el pago.' });
@@ -469,31 +752,114 @@ export default function CxpTab() {
         </Card>
       </div>
 
+      {/* Franja Interactiva de Antigüedad CXP (Estilo SAP / Dynamics) */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+        {[
+          { key: 'ALL', label: 'Todo Pendiente', amount: totalCxp, count: processedPurchases.filter(p => p.saldoPendiente > 0.01).length, tone: 'border-indigo-500/30 text-indigo-600 dark:text-indigo-400' },
+          { key: 'FUTURE', label: 'Por Vencer (>7d)', amount: cxpAgingSummary.FUTURE.amount, count: cxpAgingSummary.FUTURE.count, tone: 'border-emerald-500/30 text-emerald-600 dark:text-emerald-400' },
+          { key: 'WEEK', label: 'Vence esta semana', amount: cxpAgingSummary.WEEK.amount, count: cxpAgingSummary.WEEK.count, tone: 'border-amber-500/30 text-amber-600 dark:text-amber-400' },
+          { key: 'OVERDUE_30', label: 'Vencido 1–30d', amount: cxpAgingSummary.OVERDUE_30.amount, count: cxpAgingSummary.OVERDUE_30.count, tone: 'border-orange-500/30 text-orange-600 dark:text-orange-400' },
+          { key: 'OVERDUE_30_PLUS', label: 'Vencido +30d', amount: cxpAgingSummary.OVERDUE_30_PLUS.amount, count: cxpAgingSummary.OVERDUE_30_PLUS.count, tone: 'border-rose-600/40 text-rose-600 dark:text-rose-400' },
+        ].map((b) => {
+          const active = agingFilter === b.key;
+          return (
+            <button
+              key={b.key}
+              type="button"
+              onClick={() => setAgingFilter(b.key as any)}
+              className={`text-left p-3 rounded-xl border transition-all ${
+                active ? 'bg-indigo-600 text-white border-indigo-600 shadow-md' : `bg-card hover:bg-muted/40 ${b.tone}`
+              }`}
+            >
+              <div className={`text-[9.5px] font-black uppercase tracking-wider ${active ? 'text-indigo-100' : 'text-muted-foreground'}`}>
+                {b.label}
+              </div>
+              <div className={`text-sm font-mono font-black mt-0.5 ${active ? 'text-white' : ''}`}>
+                ${b.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </div>
+              <div className={`text-[10px] font-semibold ${active ? 'text-indigo-100' : 'text-muted-foreground'}`}>
+                {b.count} factura(s)
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Barra Flotante de Pago en Lote (Payment Run estilo Dynamics 365) */}
+      {selectedBatchPurchases.length > 0 && (
+        <div className="p-3.5 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+          <div className="text-xs">
+            <span className="font-black text-emerald-800 dark:text-emerald-300">
+              {selectedBatchPurchases.length} factura(s) autorizadas seleccionadas para Pago en Lote
+            </span>
+            <span className="ml-2 font-mono font-black text-foreground">
+              Total: ${selectedBatchTotal.toFixed(2)}
+            </span>
+            <span className="ml-2 text-[11px] text-muted-foreground">
+              (Banco después del lote: <strong className={bankBalance - selectedBatchTotal >= 0 ? 'text-emerald-600' : 'text-rose-600'}>${(bankBalance - selectedBatchTotal).toFixed(2)}</strong>)
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={() => setSelectedBatchIds([])} className="h-8 text-xs rounded-xl">
+              Limpiar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => openBatchPaymentForIds(selectedBatchPurchases.map((p) => p.id))}
+              className="h-8 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black rounded-xl gap-1.5"
+            >
+              <Layers size={13} /> Ejecutar Pago en Lote (EGR)
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Tabla CXP Unificada */}
       <Card className="border border-border shadow-sm rounded-2xl bg-card overflow-hidden">
         <CardHeader className="bg-muted/30 border-b border-border p-5 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
           <div>
             <CardTitle className="text-base font-black uppercase tracking-tight flex items-center gap-2 text-foreground">
               <ShieldCheck className="text-indigo-500" size={18} />
-              Flujo Único CXP: Autorización y Pago a Proveedores
+              Flujo Único CXP: Autorización (PIN) y Pago en Lote
             </CardTitle>
             <CardDescription className="text-muted-foreground text-xs">
-              Proceso directo en 2 pasos sobre la misma fila: <strong>1. Autorizar</strong> (control de liquidez) → <strong>2. Pagar / Abonar</strong>.
+              <strong>1. Autorizar con PIN</strong> → <strong>2. Pagar individual o en Lote</strong> con Comprobante de Egreso oficial (`EGR`).
             </CardDescription>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
-            <div className="relative flex-1 sm:w-60">
+          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+            <div className="inline-flex p-0.5 rounded-xl bg-muted border border-border">
+              <button
+                type="button"
+                onClick={() => setViewMode('FACTURAS')}
+                className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                  viewMode === 'FACTURAS' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground'
+                }`}
+              >
+                Por Factura
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('PROVEEDORES')}
+                className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                  viewMode === 'PROVEEDORES' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground'
+                }`}
+              >
+                Por Proveedor ({supplierGroups.length})
+              </button>
+            </div>
+            <div className="relative flex-1 sm:w-52">
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
-                placeholder="Buscar proveedor o documento..."
+                placeholder="Buscar proveedor o doc..."
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
                 className="pl-9 h-9 text-xs bg-background border-border rounded-xl"
               />
             </div>
             <Select value={statusFilter} onValueChange={(v: any) => setStatusFilter(v)}>
-              <SelectTrigger className="w-44 h-9 text-xs bg-background border-border rounded-xl font-semibold">
+              <SelectTrigger className="w-40 h-9 text-xs bg-background border-border rounded-xl font-semibold">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -513,14 +879,90 @@ export default function CxpTab() {
           </div>
         </CardHeader>
 
+        {/* Últimos Comprobantes de Egreso Emitidos (Reimpresión rápida) */}
+        {egresosLog.length > 0 && (
+          <div className="px-5 py-2.5 bg-indigo-500/[0.04] border-b border-border flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-black uppercase text-muted-foreground">
+              Últimos Comprobantes de Egreso:
+            </span>
+            {egresosLog.slice(0, 4).map((eg) => (
+              <Button
+                key={eg.id}
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => handlePrintEgresoReceipt(eg)}
+                className="h-7 px-2.5 text-[10px] font-mono font-bold rounded-lg gap-1 border-indigo-500/30 text-indigo-700 dark:text-indigo-300"
+              >
+                <Printer size={11} /> {eg.correlative} · {eg.entityName.slice(0, 18)} (${eg.totalAmount.toFixed(2)})
+              </Button>
+            ))}
+          </div>
+        )}
+
         <CardContent className="p-0">
           {loading ? (
             <div className="flex justify-center p-12"><Loader2 className="animate-spin text-amber-500" size={32} /></div>
+          ) : viewMode === 'PROVEEDORES' ? (
+            <div className="p-5 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {supplierGroups.length === 0 ? (
+                <div className="col-span-full py-10 text-center text-xs text-muted-foreground">
+                  No hay proveedores con saldo pendiente en este filtro.
+                </div>
+              ) : (
+                supplierGroups.map((sg) => (
+                  <div key={sg.supplier} className="p-4 rounded-2xl border border-border bg-background space-y-3 shadow-sm">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-black text-sm text-foreground truncate">{sg.supplier}</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {sg.pendingCount} factura(s) · {sg.overdueCount > 0 ? <strong className="text-rose-500">{sg.overdueCount} vencida(s)</strong> : 'Al día'}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="font-mono font-black text-base text-rose-600 dark:text-rose-400">
+                          ${sg.totalPending.toFixed(2)}
+                        </div>
+                        <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-bold">
+                          Autorizado: ${sg.authorizedTotal.toFixed(2)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 pt-1 border-t border-border/60">
+                      {sg.authorizedIds.length > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => openBatchPaymentForIds(sg.authorizedIds)}
+                          className="h-8 flex-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black rounded-xl gap-1"
+                        >
+                          <Layers size={12} /> Pagar {sg.authorizedIds.length} Autorizada(s)
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setSearchTerm(sg.supplier);
+                          setViewMode('FACTURAS');
+                        }}
+                        className="h-8 text-[11px] font-bold rounded-xl"
+                      >
+                        Ver Facturas
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="bg-muted/50 border-b border-border">
                   <tr className="text-left text-muted-foreground">
+                    <th className="p-4 w-10 text-center font-bold text-[10px] uppercase">Lote</th>
                     <th className="p-4 font-bold text-[10px] uppercase">Comprobante / Orden</th>
                     <th className="p-4 font-bold text-[10px] uppercase">Proveedor</th>
                     <th className="p-4 font-bold text-[10px] uppercase">Emisión / Vencimiento</th>
@@ -532,8 +974,27 @@ export default function CxpTab() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredPurchases.map(p => (
-                    <tr key={p.id} className="border-b border-border/60 hover:bg-muted/30 transition-colors">
+                  {filteredPurchases.map(p => {
+                    const isAuthForBatch = p.saldoPendiente > 0.01 && Boolean(authMap[p.id]?.authorized);
+                    const isCheckedBatch = selectedBatchIds.includes(p.id);
+                    return (
+                    <tr key={p.id} className={`border-b border-border/60 hover:bg-muted/30 transition-colors ${isCheckedBatch ? 'bg-emerald-500/[0.06]' : ''}`}>
+                      <td className="p-4 text-center">
+                        {isAuthForBatch ? (
+                          <input
+                            type="checkbox"
+                            checked={isCheckedBatch}
+                            onChange={(e) => {
+                              if (e.target.checked) setSelectedBatchIds((prev) => [...prev, p.id]);
+                              else setSelectedBatchIds((prev) => prev.filter((id) => id !== p.id));
+                            }}
+                            className="h-4 w-4 rounded cursor-pointer"
+                            title="Incluir en Pago en Lote"
+                          />
+                        ) : (
+                          <span className="text-[10px] text-muted-foreground/40">—</span>
+                        )}
+                      </td>
                       <td className="p-4 font-bold text-amber-600 dark:text-amber-400 font-mono text-xs">
                         {p.docLabel}
                       </td>
@@ -628,11 +1089,12 @@ export default function CxpTab() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
 
                   {filteredPurchases.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="text-center p-12 text-muted-foreground">
+                      <td colSpan={9} className="text-center p-12 text-muted-foreground">
                         <div className="max-w-md mx-auto space-y-3">
                           <Building2 className="mx-auto text-muted-foreground/40" size={32} />
                           <p className="text-xs font-semibold">
@@ -913,6 +1375,106 @@ export default function CxpTab() {
             >
               {verifyingAuthPin ? <Loader2 size={13} className="animate-spin" /> : <ShieldCheck size={13} />}
               Autorizar Pago
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal de Pago en Lote (Payment Run + Comprobante de Egreso EGR) */}
+      <Dialog open={isBatchModalOpen} onOpenChange={setIsBatchModalOpen}>
+        <DialogContent className="max-w-xl rounded-2xl border border-border bg-card">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black flex items-center gap-2">
+              <Layers size={18} className="text-emerald-600" />
+              Ejecutar Pago en Lote (Comprobante Oficial EGR)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Se liquidarán <strong>{selectedBatchPurchases.length} factura(s) autorizadas</strong> en una sola operación contable y bancaria.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-1 max-h-[65vh] overflow-y-auto">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label className="text-[11px] font-bold uppercase text-muted-foreground">Forma de Pago</Label>
+                <Select value={batchMethod} onValueChange={setBatchMethod}>
+                  <SelectTrigger className="h-9 text-xs rounded-xl"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Transferencia">Transferencia Bancaria</SelectItem>
+                    <SelectItem value="Cheque">Cheque Único</SelectItem>
+                    <SelectItem value="Efectivo">Efectivo</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-bold uppercase text-muted-foreground">Cuenta Bancaria de Salida</Label>
+                <Select value={batchBankId} onValueChange={setBatchBankId}>
+                  <SelectTrigger className="h-9 text-xs rounded-xl"><SelectValue placeholder="Seleccionar banco..." /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Caja / Sin cuenta específica</SelectItem>
+                    {bankAccounts.map((b) => (
+                      <SelectItem key={b.id} value={b.id} className="text-xs">
+                        {b.bank_name} (${b.current_balance.toFixed(2)})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-bold uppercase text-muted-foreground">Referencia / N° Cheque</Label>
+                <Input
+                  placeholder="Ej. CHQ-4012 / TRF-..."
+                  value={batchRef}
+                  onChange={(e) => setBatchRef(e.target.value)}
+                  className="h-9 text-xs rounded-xl"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold uppercase text-muted-foreground">Observaciones del Lote (Opcional)</Label>
+              <Input
+                placeholder="Ej. Pago semanal a proveedores autorizados..."
+                value={batchNotes}
+                onChange={(e) => setBatchNotes(e.target.value)}
+                className="h-9 text-xs rounded-xl"
+              />
+            </div>
+
+            <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/[0.04] overflow-hidden">
+              <div className="px-3.5 py-2 bg-indigo-500/10 border-b border-indigo-500/20 flex items-center justify-between text-xs font-black text-indigo-700 dark:text-indigo-300">
+                <span>Facturas incluidas ({selectedBatchPurchases.length})</span>
+                <span className="font-mono">Total Desembolso: ${selectedBatchTotal.toFixed(2)}</span>
+              </div>
+              <div className="divide-y divide-border/60 max-h-44 overflow-y-auto">
+                {selectedBatchPurchases.map((p) => (
+                  <div key={p.id} className="px-3.5 py-2 flex items-center justify-between text-xs">
+                    <div className="min-w-0">
+                      <span className="font-mono font-bold text-foreground">{p.docLabel}</span>
+                      <span className="text-[10px] text-muted-foreground ml-2">{p.supplierLabel}</span>
+                    </div>
+                    <span className="font-mono font-black text-rose-600 dark:text-rose-400">
+                      ${p.saldoPendiente.toFixed(2)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setIsBatchModalOpen(false)} className="rounded-xl text-xs">
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={isSavingBatch || selectedBatchPurchases.length === 0}
+              onClick={handleExecuteBatchPayment}
+              className="rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+            >
+              {isSavingBatch ? <Loader2 size={13} className="animate-spin" /> : <Receipt size={13} />}
+              Confirmar Pago y Emitir Comprobante EGR
             </Button>
           </DialogFooter>
         </DialogContent>
