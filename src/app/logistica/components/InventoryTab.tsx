@@ -69,6 +69,7 @@ import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useModuleConfig } from '@/supabase/use-module-config';
+import { loadLinkableSupplySkus, saveLinkableSupplySkus } from '@/lib/product-fraction-rules';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
 import { useRouter } from 'next/navigation';
@@ -162,6 +163,12 @@ export default function InventoryTab() {
   const [isActive, setIsActive] = useState<boolean>(true);
   const [isService, setIsService] = useState<boolean>(false);
   const [isExempt, setIsExempt] = useState<boolean>(false);
+  const [isLinkableSupply, setIsLinkableSupply] = useState<boolean>(false);
+  const [linkableSupplySkus, setLinkableSupplySkus] = useState<string[]>([]);
+
+  useEffect(() => {
+    loadLinkableSupplySkus().then(setLinkableSupplySkus).catch(() => {});
+  }, []);
   const [suppliersList, setSuppliersList] = useState<any[]>([]);
 
   const handleSelectPriceProduct = async (sku: string) => {
@@ -185,6 +192,7 @@ export default function InventoryTab() {
     setIsActive(prod.is_active ?? true);
     setIsService(prod.is_service ?? false);
     setIsExempt(prod.is_exempt ?? false);
+    setIsLinkableSupply(linkableSupplySkus.includes(prod.sku));
 
     // Cargar vinculación de proveedor si existe
     const { data: mapping } = await supabase
@@ -309,6 +317,19 @@ export default function InventoryTab() {
               onConflict: 'supplier_code'
             });
         } catch {}
+      }
+
+      // 2.5 Persistir bandera "Vincular como Insumo / Envase" en linkable_supply_skus
+      try {
+        const nextLinkable = isLinkableSupply
+          ? Array.from(new Set([...linkableSupplySkus, selectedPriceProduct.sku]))
+          : linkableSupplySkus.filter((s) => s !== selectedPriceProduct.sku);
+        await saveLinkableSupplySkus(nextLinkable);
+        setLinkableSupplySkus(nextLinkable);
+      } catch {}
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('nexway:inventory-updated'));
       }
 
       toast({ 
@@ -2214,6 +2235,23 @@ export default function InventoryTab() {
                           </div>
                         </div>
 
+                        <div className="p-3 rounded-xl border border-indigo-500/25 bg-indigo-500/[0.04] flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-foreground">
+                              Vincular como Insumo / Envase (Precio BMS)
+                            </div>
+                            <p className="text-[10.5px] text-muted-foreground">
+                              Actívalo si este producto es un bote, tapa o aditivo que se vinculará a otro producto en Fraccionamiento.
+                            </p>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={isLinkableSupply}
+                            onChange={(e) => setIsLinkableSupply(e.target.checked)}
+                            className="h-4 w-4 rounded border-input text-indigo-600 focus:ring-indigo-500 shrink-0 cursor-pointer"
+                          />
+                        </div>
+
                         <div className="border-t border-white/10 border-slate-100 dark:border-zinc-800 pt-4 mt-2">
                           <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 mb-4 flex items-center gap-2"><Warehouse size={14}/> Control de Inventario</h4>
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -2271,6 +2309,23 @@ export default function InventoryTab() {
                               </SelectContent>
                             </Select>
                           </div>
+                        </div>
+
+                        <div className="p-3 rounded-xl border border-indigo-500/25 bg-indigo-500/[0.04] flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-foreground">
+                              Vincular como Insumo / Envase (Precio BMS)
+                            </div>
+                            <p className="text-[10.5px] text-muted-foreground">
+                              Actívalo si este producto es un bote, tapa o aditivo que se vinculará a otro producto en Fraccionamiento.
+                            </p>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={isLinkableSupply}
+                            onChange={(e) => setIsLinkableSupply(e.target.checked)}
+                            className="h-4 w-4 rounded border-input text-indigo-600 focus:ring-indigo-500 shrink-0 cursor-pointer"
+                          />
                         </div>
 
                         <div className="border-t border-white/10 border-slate-100 dark:border-zinc-800 pt-4 mt-2">

@@ -6,6 +6,11 @@ export interface ProductComboItem {
   quantity: number;
   unitPrice: number; // Precio unitario dentro del combo (permite facturar parcial con total exacto)
   optional?: boolean;
+  baseName?: string;
+  fractionText?: string;
+  fractionFactor?: number;
+  fixedSupplies?: any;
+  suppliesCost?: number;
 }
 
 export interface ProductCombo {

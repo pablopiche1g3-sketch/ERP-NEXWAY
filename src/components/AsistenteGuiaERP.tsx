@@ -704,9 +704,20 @@ export function AsistenteGuiaERP() {
       loadPendingCreditNoteAlerts().then(setNcAlerts).catch(() => {});
       loadBmsCreditDueAlerts().then(setCreditDueAlerts).catch(() => {});
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') refreshAlerts();
+    };
     refreshAlerts();
     window.addEventListener('nexway:bms-refresh', refreshAlerts);
-    return () => window.removeEventListener('nexway:bms-refresh', refreshAlerts);
+    window.addEventListener('nexway:bms-sync', refreshAlerts);
+    window.addEventListener('focus', refreshAlerts);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('nexway:bms-refresh', refreshAlerts);
+      window.removeEventListener('nexway:bms-sync', refreshAlerts);
+      window.removeEventListener('focus', refreshAlerts);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [isOpen]);
 
   const pendingNcAlerts = useMemo(() => ncAlerts.filter(a => a.status === 'PENDIENTE'), [ncAlerts]);

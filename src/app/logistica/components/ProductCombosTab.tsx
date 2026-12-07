@@ -25,6 +25,11 @@ import {
   type ProductCombo,
   type ProductComboItem,
 } from '@/lib/product-combos';
+import {
+  loadProductFractionRules,
+  type ProductFractionOption,
+  type ProductFractionRule,
+} from '@/lib/product-fraction-rules';
 
 export default function ProductCombosTab() {
   const { toast } = useToast();
@@ -33,6 +38,7 @@ export default function ProductCombosTab() {
 
   const [combos, setCombos] = useState<ProductCombo[]>([]);
   const [inventory, setInventory] = useState<Array<{ sku: string; name: string; price: number }>>([]);
+  const [fractionRules, setFractionRules] = useState<Record<string, ProductFractionRule>>({});
   const [prodSearch, setProdSearch] = useState('');
 
   // Formulario de Combo
@@ -47,11 +53,13 @@ export default function ProductCombosTab() {
     const load = async () => {
       setLoading(true);
       try {
-        const [loadedCombos, invRes] = await Promise.all([
+        const [loadedCombos, invRes, loadedRules] = await Promise.all([
           loadProductCombos(),
           supabase.from('inventory').select('sku, name, price').order('name').limit(1000),
+          loadProductFractionRules(),
         ]);
         setCombos(loadedCombos);
+        setFractionRules(loadedRules || {});
         setInventory((invRes.data || []).map((i: any) => ({ sku: i.sku, name: i.name || i.sku, price: Number(i.price || 0) })));
       } finally {
         setLoading(false);
@@ -73,11 +81,47 @@ export default function ProductCombosTab() {
   );
 
   const handleAddComponent = (p: { sku: string; name: string; price: number }) => {
-    if (items.some(i => i.sku === p.sku)) {
-      setItems(prev => prev.map(i => (i.sku === p.sku ? { ...i, quantity: i.quantity + 1 } : i)));
+    if (items.some(i => i.sku === p.sku && !i.fractionText)) {
+      setItems(prev => prev.map(i => (i.sku === p.sku && !i.fractionText ? { ...i, quantity: i.quantity + 1 } : i)));
       return;
     }
     setItems(prev => [...prev, { sku: p.sku, name: p.name, quantity: 1, unitPrice: p.price }]);
+  };
+
+  const handleAddFractionComponent = (
+    p: { sku: string; name: string; price: number },
+    frac: ProductFractionOption
+  ) => {
+    const supCost = Number(frac.suppliesTotalCost || 0);
+    const calcPrice =
+      typeof frac.customSalePrice === 'number' && frac.customSalePrice > 0
+        ? frac.customSalePrice
+        : Number((p.price * frac.factor + supCost).toFixed(2));
+    const displayName = `${p.name} (${frac.label || frac.fractionText})`;
+    if (items.some(i => i.sku === p.sku && i.fractionText === frac.fractionText)) {
+      setItems(prev =>
+        prev.map(i =>
+          i.sku === p.sku && i.fractionText === frac.fractionText
+            ? { ...i, quantity: i.quantity + 1 }
+            : i
+        )
+      );
+      return;
+    }
+    setItems(prev => [
+      ...prev,
+      {
+        sku: p.sku,
+        name: displayName,
+        baseName: p.name,
+        quantity: 1,
+        unitPrice: calcPrice,
+        fractionText: frac.fractionText,
+        fractionFactor: frac.factor,
+        fixedSupplies: frac.fixedSupplies,
+        suppliesCost: supCost,
+      },
+    ]);
   };
 
   // Prorratea el precio objetivo del combo entre los ítems para que si se factura parcial el total sea exacto
@@ -216,21 +260,47 @@ export default function ProductCombosTab() {
                 className="pl-8 h-8 text-xs rounded-lg"
               />
             </div>
-            <div className="max-h-36 overflow-y-auto rounded-xl border border-border bg-background/60 divide-y divide-border/50">
-              {filteredProducts.map(p => (
-                <button
-                  key={p.sku}
-                  type="button"
-                  onClick={() => handleAddComponent(p)}
-                  className="w-full px-3 py-1.5 text-left text-xs hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 flex items-center justify-between gap-2"
-                >
-                  <span className="truncate">
-                    <strong className="font-mono text-indigo-600 dark:text-indigo-400 mr-1.5">{p.sku}</strong>
-                    {p.name}
-                  </span>
-                  <span className="font-mono font-bold text-emerald-600 shrink-0">+ ${p.price.toFixed(2)}</span>
-                </button>
-              ))}
+            <div className="max-h-48 overflow-y-auto rounded-xl border border-border bg-background/60 divide-y divide-border/50">
+              {filteredProducts.map(p => {
+                const rule = fractionRules[p.sku];
+                const enabledFracs = rule && rule.enabledForSale !== false ? (rule.enabledFractions || []) : [];
+                return (
+                  <div key={p.sku} className="px-3 py-1.5 hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20">
+                    <button
+                      type="button"
+                      onClick={() => handleAddComponent(p)}
+                      className="w-full text-left text-xs flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate">
+                        <strong className="font-mono text-indigo-600 dark:text-indigo-400 mr-1.5">{p.sku}</strong>
+                        {p.name}
+                      </span>
+                      <span className="font-mono font-bold text-emerald-600 shrink-0">+ ${p.price.toFixed(2)}</span>
+                    </button>
+                    {enabledFracs.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {enabledFracs.map((f) => {
+                          const fp =
+                            typeof f.customSalePrice === 'number' && f.customSalePrice > 0
+                              ? f.customSalePrice
+                              : Number((p.price * f.factor + Number(f.suppliesTotalCost || 0)).toFixed(2));
+                          return (
+                            <button
+                              key={`${p.sku}-${f.fractionText}`}
+                              type="button"
+                              onClick={() => handleAddFractionComponent(p, f)}
+                              className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/10 hover:bg-indigo-600 hover:text-white text-indigo-600 dark:text-indigo-300 border border-indigo-500/25 transition-colors"
+                              title={`Agregar fracción ${f.fractionText} al combo`}
+                            >
+                              + {f.fractionText} (${fp.toFixed(2)})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
 

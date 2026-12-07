@@ -318,7 +318,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       ] = await Promise.all([
         supabase.auth.getUser(),
         supabase.from('branches').select('id, name'),
-        supabase.from('inventory').select('sku, name, cost, price, reorder_point, min_stock, max_stock, is_service'),
+        supabase.from('inventory').select('sku, name, category, product_type, cost, price, reorder_point, min_stock, max_stock, is_service'),
         supabase.from('inventory_stock').select('sku, quantity'),
         supabase.from('suppliers').select('name').limit(1),
         supabase.from('supplier_orders').select('*').in('status', ['PENDIENTE', 'ENVIADA']).order('created_at', { ascending: false }).limit(25),
@@ -371,10 +371,33 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         }
       });
 
-      // Construir lista detallada de productos críticos / por pedir
+      // Construir lista detallada de productos críticos / por pedir (excluyendo servicios y códigos creados en producción interna)
+      const isManufacturedSku = (prod: any) => {
+        const skuUp = String(prod?.sku || '').trim().toUpperCase();
+        const catNorm = String(prod?.category || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const typeNorm = String(prod?.product_type || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        if (
+          skuUp.startsWith('PROD-') ||
+          skuUp.startsWith('MIX-') ||
+          skuUp.startsWith('FORM-') ||
+          skuUp.startsWith('REC-')
+        ) return true;
+        if (
+          catNorm.includes('produccion') ||
+          catNorm.includes('fabricado') ||
+          catNorm.includes('formula') ||
+          catNorm.includes('mezcla') ||
+          catNorm.includes('fraccionado') ||
+          typeNorm.includes('produccion') ||
+          typeNorm.includes('fabricado') ||
+          typeNorm.includes('formula')
+        ) return true;
+        return false;
+      };
+
       const criticalProductsList: CriticalProductItem[] = [];
       allInventory.forEach((prod: any) => {
-        if (!prod?.sku || prod.is_service) return;
+        if (!prod?.sku || prod.is_service || isManufacturedSku(prod)) return;
         const skuUpper = String(prod.sku).trim().toUpperCase();
         if (skusAlreadyOrdered.has(skuUpper)) return;
 
@@ -603,6 +626,8 @@ export function BmsProvider({ children }: { children: ReactNode }) {
     if (typeof window !== 'undefined') {
       window.addEventListener('bms-restock-updated', handleRefresh);
       window.addEventListener('branchChanged', handleRefresh);
+      window.addEventListener('nexway:bms-sync', handleRefresh);
+      window.addEventListener('nexway:inventory-updated', handleRefresh);
     }
     const interval = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
@@ -614,6 +639,8 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       if (typeof window !== 'undefined') {
         window.removeEventListener('bms-restock-updated', handleRefresh);
         window.removeEventListener('branchChanged', handleRefresh);
+        window.removeEventListener('nexway:bms-sync', handleRefresh);
+        window.removeEventListener('nexway:inventory-updated', handleRefresh);
       }
     };
   }, []);

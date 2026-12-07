@@ -26,6 +26,7 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
+import { loadManagerCreditPin } from '@/lib/credit-authorization';
 
 interface PaymentAuthEntry {
   authorized: boolean;
@@ -184,7 +185,11 @@ export default function CxpTab() {
   const authorizedCount = processedPurchases.filter(p => p.saldoPendiente > 0.01 && Boolean(authMap[p.id]?.authorized)).length;
   const remainingBankAfterAuth = bankBalance - totalAuthorized;
 
-  const handleToggleAuthorize = async (purchase: any) => {
+  const [pendingAuthPurchase, setPendingAuthPurchase] = useState<any | null>(null);
+  const [authPinInput, setAuthPinInput] = useState('');
+  const [verifyingAuthPin, setVerifyingAuthPin] = useState(false);
+
+  const commitAuthorizeToggle = async (purchase: any) => {
     const isCurrentlyAuth = Boolean(authMap[purchase.id]?.authorized);
     const nextAuthMap: Record<string, PaymentAuthEntry> = { ...authMap };
     if (isCurrentlyAuth) {
@@ -193,7 +198,7 @@ export default function CxpTab() {
       nextAuthMap[purchase.id] = {
         authorized: true,
         authorizedAt: new Date().toISOString(),
-        authorizedBy: 'Gerencia / Finanzas',
+        authorizedBy: 'Autorizado con PIN',
       };
     }
 
@@ -202,6 +207,7 @@ export default function CxpTab() {
       await supabase
         .from('system_config')
         .upsert({ key: 'cxp_payment_authorizations', value: nextAuthMap }, { onConflict: 'key' });
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('nexway:bms-sync'));
       toast({
         title: isCurrentlyAuth ? 'Autorización revocada' : '✓ Factura Autorizada para Pago',
         description: isCurrentlyAuth
@@ -210,6 +216,38 @@ export default function CxpTab() {
       });
     } catch {
       toast({ variant: 'destructive', title: 'Error', description: 'No se pudo guardar la autorización.' });
+    }
+  };
+
+  const handleToggleAuthorize = async (purchase: any) => {
+    const isCurrentlyAuth = Boolean(authMap[purchase.id]?.authorized);
+    if (!isCurrentlyAuth) {
+      setPendingAuthPurchase(purchase);
+      setAuthPinInput('');
+      return;
+    }
+    await commitAuthorizeToggle(purchase);
+  };
+
+  const handleConfirmAuthPin = async () => {
+    if (!pendingAuthPurchase) return;
+    setVerifyingAuthPin(true);
+    try {
+      const expectedPin = await loadManagerCreditPin();
+      if (authPinInput.trim() !== expectedPin) {
+        toast({
+          variant: 'destructive',
+          title: 'PIN Incorrecto',
+          description: 'Ingresa el PIN de seguridad correcto para autorizar este pago.',
+        });
+        return;
+      }
+      const target = pendingAuthPurchase;
+      setPendingAuthPurchase(null);
+      setAuthPinInput('');
+      await commitAuthorizeToggle(target);
+    } finally {
+      setVerifyingAuthPin(false);
     }
   };
 
@@ -834,6 +872,49 @@ export default function CxpTab() {
               </div>
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal PIN de Seguridad para Autorizar Pago CXP */}
+      <Dialog open={pendingAuthPurchase !== null} onOpenChange={(o) => { if (!o) { setPendingAuthPurchase(null); setAuthPinInput(''); } }}>
+        <DialogContent className="max-w-sm rounded-2xl border border-border bg-card">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-black flex items-center gap-2">
+              <ShieldCheck size={16} className="text-indigo-600" />
+              Confirmar Autorización con PIN
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Para autorizar el pago de <strong>{pendingAuthPurchase?.docLabel}</strong> (${Number(pendingAuthPurchase?.saldoPendiente || 0).toFixed(2)}) ingresa tu PIN de seguridad.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label className="text-[11px] font-bold uppercase text-muted-foreground">PIN de Seguridad *</Label>
+            <Input
+              type="password"
+              inputMode="numeric"
+              autoFocus
+              placeholder="••••"
+              value={authPinInput}
+              onChange={(e) => setAuthPinInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleConfirmAuthPin(); } }}
+              className="h-11 text-center font-mono text-lg tracking-widest rounded-xl"
+            />
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => { setPendingAuthPurchase(null); setAuthPinInput(''); }}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={verifyingAuthPin || !authPinInput.trim()}
+              onClick={handleConfirmAuthPin}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold gap-1.5"
+            >
+              {verifyingAuthPin ? <Loader2 size={13} className="animate-spin" /> : <ShieldCheck size={13} />}
+              Autorizar Pago
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

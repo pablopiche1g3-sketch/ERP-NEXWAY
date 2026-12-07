@@ -230,7 +230,7 @@ export default function FractionAndDischargesTab() {
   // Modo Fracciones Rápidas & Libres (1/4, 1/2, 3/8, 1/32, etc.)
   const [selectedFractionText, setSelectedFractionText] = useState<string>('1/4');
   const [customFractionInput, setCustomFractionInput] = useState<string>('1/4');
-  const [unitsToProduce, setUnitsToProduce] = useState<string>('4');
+  const [unitsToProduce, setUnitsToProduce] = useState<string>('1');
 
   const [destinationSku, setDestinationSku] = useState<string>('');
   const [targetUnit, setTargetUnit] = useState<string>('Cuarto de Galón');
@@ -616,7 +616,17 @@ export default function FractionAndDischargesTab() {
   };
 
   const inferBaseMeasure = (name: string, unit?: string): BaseMeasureType => {
-    const txt = `${name || ''} ${unit || ''}`.toLowerCase();
+    const u = String(unit || '').toLowerCase();
+    const txt = `${u} ${String(name || '').toLowerCase()}`;
+    if (u.includes('caneca') || u.includes('cubeta') || u.includes('5 gal')) return 'CANECA';
+    if (u.includes('1/4') || u.includes('cuarto')) return 'CUARTO';
+    if (u.includes('mililitro') || u === 'ml') return 'MILILITRO';
+    if (u.includes('litro')) return 'LITRO';
+    if (u.includes('onza') || u === 'oz') return 'ONZA';
+    if (u.includes('galon') || u.includes('galón') || u.includes('gal')) return 'GALON';
+    if (u.includes('unidad')) return 'UNIDAD';
+    if (txt.includes('caneca') || txt.includes('cubeta')) return 'CANECA';
+    if (txt.includes('litro')) return 'LITRO';
     if (txt.includes('yarda') || txt.includes(' yd')) return 'YARDA';
     if (txt.includes('pie') || txt.includes(' ft')) return 'PIE';
     if (txt.includes('metro') || txt.includes(' mt')) return 'METRO';
@@ -637,8 +647,7 @@ export default function FractionAndDischargesTab() {
       setSelectedFractionText(nextFracs[0].fractionText);
       setCustomFractionInput(nextFracs[0].fractionText);
       setTargetUnit(nextFracs[0].label);
-      const autoUnits = nextFracs[0].factor >= 1 ? 1 : Math.max(1, Math.floor(1 / nextFracs[0].factor));
-      setUnitsToProduce(String(autoUnits));
+      setUnitsToProduce('1');
     }
   };
 
@@ -662,8 +671,7 @@ export default function FractionAndDischargesTab() {
         setSelectedFractionText(firstFrac.fractionText);
         setCustomFractionInput(firstFrac.fractionText);
         setTargetUnit(firstFrac.label);
-        const autoUnits = firstFrac.factor >= 1 ? 1 : Math.max(1, Math.floor(1 / firstFrac.factor));
-        setUnitsToProduce(String(autoUnits));
+        setUnitsToProduce('1');
 
         // Cargar insumos fijos asignados a esta fracción o al producto padre
         const sup = firstFrac.fixedSupplies || existingRule.defaultSupplies;
@@ -711,8 +719,8 @@ export default function FractionAndDischargesTab() {
     setTargetUnit(matchingOpt?.label || parsed.label);
 
     if (parsed.isValid && parsed.factor > 0) {
-      const autoUnits = parsed.factor >= 1 ? 1 : Math.max(1, Math.floor(1 / parsed.factor));
-      setUnitsToProduce(String(autoUnits));
+      // Mantener siempre 1 envase/unidad por defecto al seleccionar una fracción (evita que 1/32 tome 32 envases)
+      setUnitsToProduce('1');
     }
 
     // Si esta fracción tiene insumos fijos o precio guardado en la regla, cargarlos automáticamente
@@ -2530,16 +2538,19 @@ export default function FractionAndDischargesTab() {
               <CardHeader className="bg-gradient-to-r from-muted/50 to-muted/20 border-b border-border/40 pb-3">
                 <CardTitle className="text-sm font-bold flex items-center justify-between">
                   <span className="flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-indigo-500" /> Resumen de Envasado & Costeo
+                    <Sparkles className="h-4 w-4 text-indigo-500" />
+                    {fractionFlow === 'VENTA' ? 'Resumen Rápido de Fracción' : 'Resumen de Consumo & Costeo'}
                   </span>
                   {canCalculate && (
                     <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-500 border-emerald-500/30 font-mono">
-                      Calculado en Vivo
+                      Por {netResultingUnits.toFixed(0)} ud(s)
                     </Badge>
                   )}
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Proyección física de inventario, consumo de envases y costo unitario real.
+                  {fractionFlow === 'VENTA'
+                    ? 'Vista resumida por unidad fraccionada. Los envases se descuentan 1 a 1 según la cantidad vendida.'
+                    : 'Proyección física de inventario, consumo de insumos y costo unitario real.'}
                 </CardDescription>
               </CardHeader>
 

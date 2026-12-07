@@ -148,7 +148,7 @@ function FinanzasContent() {
               onClick={() => setCxpSubView('cruce')}
               className="rounded-xl text-xs h-8 font-bold gap-1.5"
             >
-              <ArrowLeftRight size={14} /> Cruce Cliente ↔ Proveedor
+              <ArrowLeftRight size={14} /> Compensación Cliente / Proveedor
             </Button>
           </div>
           {cxpSubView === 'facturas' ? (

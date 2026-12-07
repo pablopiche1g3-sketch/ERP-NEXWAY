@@ -43,6 +43,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { loadManagerCreditPin } from '@/lib/credit-authorization';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
@@ -319,14 +320,12 @@ export default function CustomersTab() {
     }
   };
 
-  // Crear Cliente
-  const handleCreateCustomer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!form.name.trim()) {
-      toast({ variant: 'destructive', title: 'Campo Obligatorio', description: 'El nombre o razón social es requerido.' });
-      return;
-    }
+  // Control obligatorio de PIN de usuario al habilitar o cambiar límite de crédito (sin excepción de rol)
+  const [creditPinAction, setCreditPinAction] = useState<'create' | 'update' | null>(null);
+  const [creditPinInput, setCreditPinInput] = useState('');
+  const [verifyingCreditPin, setVerifyingCreditPin] = useState(false);
 
+  const executeCreateCustomer = async () => {
     try {
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       const validPriceListId = form.price_list_id && uuidRegex.test(form.price_list_id.trim()) ? form.price_list_id.trim() : null;
@@ -396,19 +395,13 @@ export default function CustomersTab() {
       });
 
       await loadCustomersData();
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('nexway:bms-sync'));
     } catch (err: any) {
       toast({ variant: "destructive", title: "Error al registrar", description: err.message });
     }
   };
 
-  // Actualizar Cliente
-  const handleUpdateCustomer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editForm.name.trim()) {
-      toast({ variant: 'destructive', title: 'Faltan campos', description: 'El nombre es obligatorio.' });
-      return;
-    }
-
+  const executeUpdateCustomer = async () => {
     try {
       setIsSavingEdit(true);
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -453,11 +446,74 @@ export default function CustomersTab() {
       setIsEditOpen(false);
       setEditingCustomer(null);
       await loadCustomersData();
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('nexway:bms-sync'));
     } catch (err: any) {
       toast({ variant: "destructive", title: "Error al actualizar", description: err.message });
     } finally {
       setIsSavingEdit(false);
     }
+  };
+
+  const handleConfirmCreditPin = async () => {
+    setVerifyingCreditPin(true);
+    try {
+      const expectedPin = await loadManagerCreditPin();
+      if (creditPinInput.trim() !== expectedPin) {
+        toast({
+          variant: 'destructive',
+          title: 'PIN Incorrecto',
+          description: 'Ingrese el PIN de seguridad válido para autorizar crédito al cliente.',
+        });
+        return;
+      }
+      const action = creditPinAction;
+      setCreditPinAction(null);
+      setCreditPinInput('');
+      if (action === 'create') {
+        await executeCreateCustomer();
+      } else if (action === 'update') {
+        await executeUpdateCustomer();
+      }
+    } finally {
+      setVerifyingCreditPin(false);
+    }
+  };
+
+  // Crear Cliente
+  const handleCreateCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.name.trim()) {
+      toast({ variant: 'destructive', title: 'Campo Obligatorio', description: 'El nombre o razón social es requerido.' });
+      return;
+    }
+    const wantsCredit = form.is_authorized_credit || (parseFloat(form.credit_limit) || 0) > 0;
+    if (wantsCredit) {
+      setCreditPinInput('');
+      setCreditPinAction('create');
+      return;
+    }
+    await executeCreateCustomer();
+  };
+
+  // Actualizar Cliente
+  const handleUpdateCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editForm.name.trim()) {
+      toast({ variant: 'destructive', title: 'Faltan campos', description: 'El nombre es obligatorio.' });
+      return;
+    }
+    const prevAuth = Boolean(editingCustomer?.is_authorized_credit);
+    const prevLimit = Number(editingCustomer?.credit_limit || 0);
+    const nextLimit = parseFloat(editForm.credit_limit) || 0;
+    const creditChanged =
+      editForm.is_authorized_credit !== prevAuth ||
+      Math.abs(nextLimit - prevLimit) > 0.01;
+    if (creditChanged && (editForm.is_authorized_credit || nextLimit > 0)) {
+      setCreditPinInput('');
+      setCreditPinAction('update');
+      return;
+    }
+    await executeUpdateCustomer();
   };
 
   // Eliminar Cliente
@@ -1717,6 +1773,49 @@ export default function CustomersTab() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal PIN Obligatorio para Habilitar o Modificar Crédito de Cliente */}
+      <Dialog open={creditPinAction !== null} onOpenChange={(o) => { if (!o) { setCreditPinAction(null); setCreditPinInput(''); } }}>
+        <DialogContent className="max-w-sm rounded-2xl border border-border bg-card">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-black flex items-center gap-2">
+              <Lock size={15} className="text-indigo-600" />
+              PIN Obligatorio de Autorización de Crédito
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Por seguridad, habilitar o modificar un límite de crédito requiere ingresar el PIN de usuario (aplica para todos los roles).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label className="text-[11px] font-bold uppercase text-muted-foreground">PIN de Seguridad *</Label>
+            <Input
+              type="password"
+              inputMode="numeric"
+              autoFocus
+              placeholder="••••"
+              value={creditPinInput}
+              onChange={(e) => setCreditPinInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleConfirmCreditPin(); } }}
+              className="h-11 text-center font-mono text-lg tracking-widest rounded-xl"
+            />
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => { setCreditPinAction(null); setCreditPinInput(''); }}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={verifyingCreditPin || !creditPinInput.trim()}
+              onClick={handleConfirmCreditPin}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold gap-1.5"
+            >
+              {verifyingCreditPin ? <Loader2 size={13} className="animate-spin" /> : <ShieldCheck size={13} />}
+              Confirmar y Guardar
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

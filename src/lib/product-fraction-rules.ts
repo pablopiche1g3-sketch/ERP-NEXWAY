@@ -2,6 +2,11 @@ import { supabase } from '@/supabase/client';
 
 export type BaseMeasureType =
   | 'GALON'
+  | 'CANECA'
+  | 'CUARTO'
+  | 'LITRO'
+  | 'MILILITRO'
+  | 'ONZA'
   | 'YARDA'
   | 'PIE'
   | 'METRO'
@@ -31,6 +36,66 @@ export const MEASURE_UNITS_CATALOG: Record<BaseMeasureType, MeasureUnitDef> = {
       { fractionText: '1/2', label: '1/2 Galón (64 oz)', factor: 0.5 },
       { fractionText: '1/4', label: '1/4 Galón (32 oz)', factor: 0.25 },
       { fractionText: '1/8', label: '1/8 Galón (16 oz)', factor: 0.125 },
+      { fractionText: '1/16', label: '1/16 Galón (8 oz)', factor: 0.0625 },
+      { fractionText: '1/32', label: '1/32 Galón (4 oz)', factor: 0.03125 },
+    ],
+  },
+  CANECA: {
+    id: 'CANECA',
+    label: 'Caneca / Cubeta (5 Gal)',
+    shortLabel: 'Caneca',
+    subUnitLabel: 'Gal',
+    subUnitsPerBase: 5,
+    defaultFractions: [
+      { fractionText: '1/5', label: '1 Galón (1/5 Caneca)', factor: 0.2 },
+      { fractionText: '1/2', label: '1/2 Caneca (2.5 Gal)', factor: 0.5 },
+      { fractionText: '1/10', label: '1/2 Galón (1/10 Caneca)', factor: 0.1 },
+    ],
+  },
+  CUARTO: {
+    id: 'CUARTO',
+    label: '1/4 Galón (Cuarto · 32 oz)',
+    shortLabel: '1/4 Gal',
+    subUnitLabel: 'oz',
+    subUnitsPerBase: 32,
+    defaultFractions: [
+      { fractionText: '1/2', label: '1/2 Cuarto (16 oz · 1/8 Gal)', factor: 0.5 },
+      { fractionText: '1/4', label: '1/4 Cuarto (8 oz · 1/16 Gal)', factor: 0.25 },
+      { fractionText: '1/8', label: '1/8 Cuarto (4 oz · 1/32 Gal)', factor: 0.125 },
+    ],
+  },
+  LITRO: {
+    id: 'LITRO',
+    label: 'Litro (1000 ml)',
+    shortLabel: 'L',
+    subUnitLabel: 'ml',
+    subUnitsPerBase: 1000,
+    defaultFractions: [
+      { fractionText: '1/2', label: '1/2 Litro (500 ml)', factor: 0.5 },
+      { fractionText: '1/4', label: '1/4 Litro (250 ml)', factor: 0.25 },
+      { fractionText: '1/8', label: '1/8 Litro (125 ml)', factor: 0.125 },
+    ],
+  },
+  MILILITRO: {
+    id: 'MILILITRO',
+    label: 'Mililitro (ml)',
+    shortLabel: 'ml',
+    subUnitLabel: 'ml',
+    subUnitsPerBase: 1,
+    defaultFractions: [
+      { fractionText: '1/2', label: '1/2 porción (ml)', factor: 0.5 },
+      { fractionText: '1/4', label: '1/4 porción (ml)', factor: 0.25 },
+    ],
+  },
+  ONZA: {
+    id: 'ONZA',
+    label: 'Onza (oz)',
+    shortLabel: 'oz',
+    subUnitLabel: 'ml',
+    subUnitsPerBase: 29.57,
+    defaultFractions: [
+      { fractionText: '1/2', label: '1/2 Onza', factor: 0.5 },
+      { fractionText: '1/4', label: '1/4 Onza', factor: 0.25 },
     ],
   },
   YARDA: {
@@ -468,4 +533,52 @@ export async function saveCustomFractions(
   }
 
   return cleanList;
+}
+
+const LINKABLE_SUPPLIES_KEY = 'linkable_supply_skus';
+const LINKABLE_SUPPLIES_LOCAL = 'nexway_linkable_supply_skus';
+
+export async function loadLinkableSupplySkus(): Promise<string[]> {
+  let local: string[] = [];
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(LINKABLE_SUPPLIES_LOCAL);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) local = parsed;
+      }
+    } catch {}
+  }
+  try {
+    const { data } = await supabase
+      .from('system_config')
+      .select('value')
+      .eq('key', LINKABLE_SUPPLIES_KEY)
+      .maybeSingle();
+    if (Array.isArray(data?.value)) {
+      const merged = Array.from(new Set([...local, ...data.value.map(String)]));
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(LINKABLE_SUPPLIES_LOCAL, JSON.stringify(merged));
+        } catch {}
+      }
+      return merged;
+    }
+  } catch {}
+  return local;
+}
+
+export async function saveLinkableSupplySkus(skus: string[]): Promise<string[]> {
+  const clean = Array.from(new Set(skus.map((s) => String(s).trim()).filter(Boolean)));
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(LINKABLE_SUPPLIES_LOCAL, JSON.stringify(clean));
+    } catch {}
+  }
+  try {
+    await supabase
+      .from('system_config')
+      .upsert({ key: LINKABLE_SUPPLIES_KEY, value: clean }, { onConflict: 'key' });
+  } catch {}
+  return clean;
 }

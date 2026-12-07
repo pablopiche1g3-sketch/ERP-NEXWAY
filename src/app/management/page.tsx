@@ -55,6 +55,7 @@ import {
 import PrintDesignerTab from './components/PrintDesignerTab';
 import ExecutiveQuickMetrics from './components/ExecutiveQuickMetrics';
 import DeepAnalyticsCrmBmsTab from './components/DeepAnalyticsCrmBmsTab';
+import BmsCommandCenterTab from './components/BmsCommandCenterTab';
 import ApprovalsAndAuditTab from './components/ApprovalsAndAuditTab';
 import PerformanceThemesTab from './components/PerformanceThemesTab';
 import UserAccessManagementTab from './components/UserAccessManagementTab';
@@ -1563,6 +1564,7 @@ export default function ManagementPage() {
               {activeGroup === 'bi' && (
                 <>
                   <TabsTrigger value="metrics" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Métricas Rápidas</TabsTrigger>
+                  <TabsTrigger value="bms-command" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Centro BMS</TabsTrigger>
                   <TabsTrigger value="analytics" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Análisis Profundo CRM/BMS</TabsTrigger>
                   <TabsTrigger value="approvals-audit" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Aprobaciones y Auditoría</TabsTrigger>
                 </>
@@ -1583,6 +1585,11 @@ export default function ManagementPage() {
               )}
             </TabsList>
           </div>
+
+          {/* pestaña: CENTRO DE COMANDO BMS */}
+          <TabsContent value="bms-command" className="m-0 p-0 outline-none">
+            <BmsCommandCenterTab />
+          </TabsContent>
 
           {/* pestaña: RENDIMIENTO Y TEMAS */}
           <TabsContent value="performance-themes" className="m-0 p-0 outline-none">

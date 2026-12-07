@@ -19,7 +19,8 @@ import {
   ChevronUp,
   RefreshCw,
   ShieldCheck,
-  UserCheck
+  UserCheck,
+  Calendar
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -604,10 +605,16 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
           {/* COLUMNA IZQUIERDA (5/12): RESUMEN DE PRE-FACTURA / CARRITO (IDÉNTICO A FACTURACIÓN) */}
           <div className="lg:col-span-5 space-y-3.5">
             <div className="bg-white/40 dark:bg-white/5 backdrop-blur-xl border border-white/50 dark:border-white/10 rounded-[13px] p-5 flex flex-col gap-3 shadow-sm dark:shadow-none">
-              <div className="flex justify-between items-start gap-2">
-                <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-white/30">
-                  Resumen de Pre-Factura / Cotización
-                </span>
+              <div className="flex flex-wrap justify-between items-center gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-white/30">
+                    Resumen de Pre-Factura / Cotización
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 border border-indigo-500/25 text-indigo-700 dark:text-indigo-300">
+                    <Calendar size={10} />
+                    {new Date().toLocaleDateString('es-SV', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
+                  </span>
+                </div>
                 <span className="bg-blue-500/10 dark:bg-[#5b5ef4]/20 text-blue-700 dark:text-[#7c7fff] border border-blue-200 dark:border-[#5b5ef4]/30 text-[10px] font-bold px-2.5 py-0.5 rounded-full">
                   {quoteNumber}
                 </span>
