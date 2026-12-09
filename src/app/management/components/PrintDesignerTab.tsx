@@ -103,6 +103,11 @@ export default function PrintDesignerTab() {
     purchases: getDefaultVisualTemplate('purchases'),
     quedan: getDefaultVisualTemplate('quedan'),
     credit_notes: getDefaultVisualTemplate('credit_notes'),
+    excluded_subject: getDefaultVisualTemplate('excluded_subject'),
+    remission_note: getDefaultVisualTemplate('remission_note'),
+    retention_receipt: getDefaultVisualTemplate('retention_receipt'),
+    export_invoice: getDefaultVisualTemplate('export_invoice'),
+    payroll_slip: getDefaultVisualTemplate('payroll_slip'),
   });
 
   // Configuración de Impresora Predeterminada e Impresión Rápida (Gerencia)
@@ -170,6 +175,11 @@ export default function PrintDesignerTab() {
           purchases: savedVisuals.purchases || getDefaultVisualTemplate('purchases', loadedBranding),
           quedan: savedVisuals.quedan || getDefaultVisualTemplate('quedan', loadedBranding),
           credit_notes: savedVisuals.credit_notes || getDefaultVisualTemplate('credit_notes', loadedBranding),
+          excluded_subject: savedVisuals.excluded_subject || getDefaultVisualTemplate('excluded_subject', loadedBranding),
+          remission_note: savedVisuals.remission_note || getDefaultVisualTemplate('remission_note', loadedBranding),
+          retention_receipt: savedVisuals.retention_receipt || getDefaultVisualTemplate('retention_receipt', loadedBranding),
+          export_invoice: savedVisuals.export_invoice || getDefaultVisualTemplate('export_invoice', loadedBranding),
+          payroll_slip: savedVisuals.payroll_slip || getDefaultVisualTemplate('payroll_slip', loadedBranding),
         };
         setTemplatesByArea(nextTemplates);
         setSelectedBlockId(nextTemplates.billing.blocks[0]?.id || '');
@@ -725,11 +735,16 @@ export default function PrintDesignerTab() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="billing" className="text-xs">Factura / DTE</SelectItem>
-                <SelectItem value="credit_notes" className="text-xs font-semibold text-rose-600 dark:text-rose-400">Nota de Crédito / Débito</SelectItem>
+                <SelectItem value="billing" className="text-xs">Factura / CCF (DTE-01 / 03)</SelectItem>
+                <SelectItem value="credit_notes" className="text-xs font-semibold text-rose-600 dark:text-rose-400">Nota de Crédito / Débito (DTE-05 / 06)</SelectItem>
+                <SelectItem value="excluded_subject" className="text-xs font-semibold text-amber-600 dark:text-amber-400">Sujeto Excluido (DTE-14)</SelectItem>
+                <SelectItem value="remission_note" className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">Nota de Remisión (DTE-04)</SelectItem>
+                <SelectItem value="retention_receipt" className="text-xs font-semibold text-teal-600 dark:text-teal-400">Comprobante Retención 1% (DTE-07)</SelectItem>
+                <SelectItem value="export_invoice" className="text-xs font-semibold text-sky-600 dark:text-sky-400">Factura de Exportación (DTE-11)</SelectItem>
                 <SelectItem value="quotations" className="text-xs">Cotización</SelectItem>
                 <SelectItem value="purchases" className="text-xs">Orden de Compra</SelectItem>
                 <SelectItem value="quedan" className="text-xs">Quedan / Recibo</SelectItem>
+                <SelectItem value="payroll_slip" className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">Boleta de Pago (Nómina)</SelectItem>
               </SelectContent>
             </Select>
           </div>

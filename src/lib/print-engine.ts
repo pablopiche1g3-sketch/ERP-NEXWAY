@@ -1,6 +1,7 @@
 import { supabase } from '@/supabase/client';
 import {
   renderVisualTemplateHtml,
+  type VisualDocArea,
   type VisualTemplateConfig,
 } from './print-visual-templates';
 
@@ -107,7 +108,7 @@ function esc(val: any): string {
 }
 
 export async function loadPrintBranding(
-  area: 'quotations' | 'billing' | 'purchases' | 'quedan' | 'credit_notes' = 'quotations'
+  area: VisualDocArea = 'quotations'
 ): Promise<PrintBranding> {
   try {
     const [compRes, printRes] = await Promise.all([
@@ -2315,6 +2316,10 @@ export interface TransferGuidePrintParams {
   transportista?: string;
   vehiculoPlaca?: string;
   observaciones?: string;
+  isFiscalDte04?: boolean;
+  numeroControl?: string;
+  codigoGeneracion?: string;
+  selloRecibido?: string;
   createdAt: string;
   despachadoAt?: string;
   recibidoAt?: string;
@@ -2322,6 +2327,7 @@ export interface TransferGuidePrintParams {
     sku: string;
     name: string;
     quantity: number;
+    unitPrice?: number;
     requestedQty?: number;
     receivedQty?: number;
   }>;
@@ -2341,11 +2347,51 @@ export function buildTransferGuideDocumentHtml(params: TransferGuidePrintParams)
     transportista,
     vehiculoPlaca,
     observaciones,
+    isFiscalDte04,
+    numeroControl,
+    codigoGeneracion,
+    selloRecibido,
     createdAt,
     despachadoAt,
     recibidoAt,
     items,
   } = params;
+
+  if (branding.visualTemplate?.enabled) {
+    const safeItemsVis = (items || []).map((it) => {
+      const up = Number(it.unitPrice || 0);
+      return {
+        qty: Number(it.quantity || 0),
+        description: it.name,
+        sku: it.sku,
+        unitPrice: up,
+        total: Number((Number(it.quantity || 0) * up).toFixed(2)),
+      };
+    });
+    const subtotalVis = safeItemsVis.reduce((s, i) => s + i.total, 0);
+    return renderVisualTemplateHtml(
+      branding.visualTemplate,
+      {
+        docTitle: isFiscalDte04 ? 'NOTA DE REMISIÓN ELECTRÓNICA (DTE-04)' : 'GUÍA DE REMISIÓN / TRASLADO',
+        docNumber: numeroControl || correlativo,
+        dateStr: new Date(createdAt || Date.now()).toLocaleDateString('es-SV'),
+        customerName: destinoNombre || 'Bodega Destino',
+        customerAddress: `Origen: ${origenNombre} → Destino: ${destinoNombre}`,
+        paymentMethod: `Traslado · ${transportista || 'Personal Interno'}${vehiculoPlaca ? ` · Placa ${vehiculoPlaca}` : ''}`,
+        observations: observaciones || `Estado: ${estado}`,
+        items: safeItemsVis,
+        subtotal: subtotalVis,
+        iva: 0,
+        total: subtotalVis,
+        selloMh: selloRecibido,
+        codGeneracion: codigoGeneracion,
+        qrData: codigoGeneracion
+          ? `https://admin.factura.gob.sv/consultaPublica?ambiente=00&codGen=${codigoGeneracion}`
+          : undefined,
+      },
+      branding
+    );
+  }
 
   const accent = branding.accentColor || '#1b365d';
   const safeItems = Array.isArray(items) ? items : [];
@@ -2456,8 +2502,10 @@ export function buildTransferGuideDocumentHtml(params: TransferGuidePrintParams)
         </div>
       </div>
       <div class="doc-box">
-        <div class="doc-badge">GUÍA DE REMISIÓN / TRASLADO</div>
-        <div class="doc-number">${esc(correlativo)}</div>
+        <div class="doc-badge">${isFiscalDte04 ? 'NOTA DE REMISIÓN ELECTRÓNICA (DTE-04)' : 'GUÍA DE REMISIÓN / TRASLADO'}</div>
+        <div class="doc-number">${esc(numeroControl || correlativo)}</div>
+        ${codigoGeneracion ? `<div class="doc-meta mono"><strong>Cód. Gen.:</strong> ${esc(codigoGeneracion)}</div>` : ''}
+        ${selloRecibido ? `<div class="doc-meta mono" style="color:#059669;"><strong>Sello MH:</strong> ${esc(selloRecibido)}</div>` : ''}
         <div class="doc-meta"><strong>Estado:</strong> ${esc(estado)} ${tipo ? `· ${esc(tipo)}` : ''}</div>
         <div class="doc-meta"><strong>Emitida:</strong> ${esc(fmtDate(createdAt))}</div>
       </div>
@@ -2727,6 +2775,753 @@ export function buildTreasuryReceiptHtml(params: TreasuryReceiptPrintParams): st
         <strong>${isReceipt ? 'Entregado por (Cliente)' : 'Recibido Conforme (Proveedor)'}</strong>
         <span class="sig-sub">${esc(entityName)}</span>
       </div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+
+// ============================================================================
+// FORMATOS FISCALES DTE EL SALVADOR ADICIONALES Y BOLETA DE PLANILLA
+// ============================================================================
+
+export interface ExcludedSubjectPrintParams {
+  branding: PrintBranding;
+  numeroControl: string;
+  codigoGeneracion?: string;
+  selloRecibido?: string | null;
+  dateIso: string;
+  subjectName: string;
+  subjectDocType?: 'DUI' | 'NIT';
+  subjectDocNumber: string;
+  subjectActivity?: string;
+  subjectAddress?: string;
+  subjectPhone?: string;
+  subjectEmail?: string;
+  paymentMethod: string;
+  applyRenta10: boolean;
+  notes?: string;
+  items: Array<{
+    sku?: string;
+    description: string;
+    quantity: number;
+    unitPrice: number;
+  }>;
+}
+
+export function buildExcludedSubjectDocumentHtml(params: ExcludedSubjectPrintParams): string {
+  const {
+    branding,
+    numeroControl,
+    codigoGeneracion,
+    selloRecibido,
+    dateIso,
+    subjectName,
+    subjectDocType = 'DUI',
+    subjectDocNumber,
+    subjectActivity,
+    subjectAddress,
+    subjectPhone,
+    subjectEmail,
+    paymentMethod,
+    applyRenta10,
+    notes,
+    items,
+  } = params;
+
+  const totalCompra = Number(
+    items.reduce((s, it) => s + (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0), 0).toFixed(2)
+  );
+  const reteRenta = applyRenta10 ? Number((totalCompra * 0.1).toFixed(2)) : 0;
+  const totalPagar = Number((totalCompra - reteRenta).toFixed(2));
+  const formattedDate = new Date(dateIso || Date.now()).toLocaleString('es-SV', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  if (branding.visualTemplate?.enabled) {
+    return renderVisualTemplateHtml(
+      branding.visualTemplate,
+      {
+        docTitle: 'FACTURA DE SUJETO EXCLUIDO (DTE-14)',
+        docNumber: numeroControl,
+        dateStr: formattedDate,
+        customerName: subjectName,
+        customerNit: `${subjectDocType}: ${subjectDocNumber}`,
+        customerAddress: subjectAddress || 'El Salvador',
+        paymentMethod,
+        observations:
+          notes ||
+          (applyRenta10
+            ? 'Retención de Impuesto sobre la Renta 10% aplicada conforme al Art. 156 Código Tributario.'
+            : 'Compra a Sujeto Excluido sin retención ISR.'),
+        items: items.map((it) => ({
+          qty: Number(it.quantity) || 0,
+          description: it.description,
+          sku: it.sku || '',
+          unitPrice: Number(it.unitPrice) || 0,
+          total: Number(((Number(it.quantity) || 0) * (Number(it.unitPrice) || 0)).toFixed(2)),
+        })),
+        subtotal: totalCompra,
+        iva: 0,
+        retention: reteRenta,
+        total: totalPagar,
+        selloMh: selloRecibido || undefined,
+        codGeneracion: codigoGeneracion,
+        qrData: codigoGeneracion
+          ? `https://admin.factura.gob.sv/consultaPublica?ambiente=00&codGen=${codigoGeneracion}`
+          : undefined,
+      },
+      branding
+    );
+  }
+
+  const accent = branding.accentColor || '#b45309';
+  const rowsHtml = items
+    .map((it, idx) => {
+      const qty = Number(it.quantity) || 0;
+      const up = Number(it.unitPrice) || 0;
+      const sub = qty * up;
+      return `
+        <tr>
+          <td class="ctr">${idx + 1}</td>
+          <td class="mono">${esc(it.sku || `FSE-${idx + 1}`)}</td>
+          <td><strong>${esc(it.description)}</strong></td>
+          <td class="ctr mono">${qty}</td>
+          <td class="num mono">$${up.toFixed(2)}</td>
+          <td class="num mono"><strong>$${sub.toFixed(2)}</strong></td>
+        </tr>`;
+    })
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Factura Sujeto Excluido ${esc(numeroControl)}</title>
+  <style>
+    @page { size: letter; margin: 12mm; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: 'Segoe UI', Inter, Arial, sans-serif; color: #0f172a; font-size: 11px; background: #fff; }
+    .doc { max-width: 780px; margin: 0 auto; padding: 14px 18px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 2.5px solid ${accent}; padding-bottom: 12px; margin-bottom: 14px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand img { max-height: 52px; max-width: 130px; object-fit: contain; }
+    .company-name { font-size: 17px; font-weight: 900; color: #0f172a; letter-spacing: -0.01em; }
+    .company-sub { font-size: 10px; color: #475569; margin-top: 2px; }
+    .doc-box { text-align: right; min-width: 245px; }
+    .doc-badge { display: inline-block; background: ${accent}; color: #fff; font-weight: 800; font-size: 9.5px; padding: 4px 10px; border-radius: 6px; letter-spacing: 0.05em; }
+    .doc-number { font-size: 13px; font-weight: 900; font-family: Consolas, monospace; margin-top: 5px; color: #0f172a; }
+    .doc-meta { font-size: 9.5px; color: #475569; margin-top: 2px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+    .info-card { border: 1px solid #cbd5e1; border-radius: 9px; padding: 10px 12px; background: #f8fafc; }
+    .info-card h4 { margin: 0 0 6px 0; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.06em; color: ${accent}; }
+    .info-row { font-size: 10.5px; margin-bottom: 3px; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+    th { background: ${accent}; color: #fff; font-size: 9.5px; font-weight: 800; text-transform: uppercase; padding: 8px 9px; text-align: left; }
+    td { padding: 7px 9px; border-bottom: 1px solid #e2e8f0; font-size: 10.5px; }
+    .ctr { text-align: center; }
+    .num { text-align: right; }
+    .mono { font-family: ui-monospace, Consolas, monospace; }
+    .totals-wrap { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-top: 8px; }
+    .notes-box { flex: 1; border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 8px; padding: 10px 12px; font-size: 10px; color: #334155; }
+    .totals-box { width: 265px; border: 1px solid #cbd5e1; border-radius: 9px; overflow: hidden; }
+    .t-row { display: flex; justify-content: space-between; padding: 7px 11px; border-bottom: 1px solid #e2e8f0; font-size: 10.5px; }
+    .t-row.grand { background: ${accent}; color: #fff; font-weight: 900; font-size: 13px; border-bottom: 0; }
+    .sig-row { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 42px; }
+    .sig-box { border-top: 1px solid #475569; padding-top: 6px; text-align: center; font-size: 10px; color: #334155; }
+    @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+  </style>
+</head>
+<body>
+  <div class="doc">
+    <div class="header">
+      <div class="brand">
+        ${branding.showLogo && branding.logoUrl ? `<img src="${esc(branding.logoUrl)}" alt="Logo" />` : ''}
+        <div>
+          <div class="company-name">${esc(branding.companyName)}</div>
+          ${branding.razonSocial ? `<div class="company-sub">${esc(branding.razonSocial)}</div>` : ''}
+          ${branding.address ? `<div class="company-sub">${esc(branding.address)}</div>` : ''}
+          <div class="company-sub">NIT: ${esc(branding.nit || '—')} · NRC: ${esc(branding.nrc || '—')}</div>
+        </div>
+      </div>
+      <div class="doc-box">
+        <div class="doc-badge">FACTURA DE SUJETO EXCLUIDO (DTE-14)</div>
+        <div class="doc-number">${esc(numeroControl)}</div>
+        <div class="doc-meta"><strong>Fecha:</strong> ${esc(formattedDate)}</div>
+        ${codigoGeneracion ? `<div class="doc-meta mono"><strong>UUID:</strong> ${esc(codigoGeneracion)}</div>` : ''}
+        ${selloRecibido ? `<div class="doc-meta mono" style="color:#059669;font-weight:700;"><strong>Sello MH:</strong> ${esc(selloRecibido)}</div>` : ''}
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="info-card">
+        <h4>Datos del Sujeto Excluido (Proveedor sin NRC)</h4>
+        <div class="info-row"><strong>Nombre:</strong> ${esc(subjectName)}</div>
+        <div class="info-row"><strong>${esc(subjectDocType)}:</strong> <span class="mono">${esc(subjectDocNumber)}</span></div>
+        ${subjectActivity ? `<div class="info-row"><strong>Actividad:</strong> ${esc(subjectActivity)}</div>` : ''}
+        <div class="info-row"><strong>Dirección:</strong> ${esc(subjectAddress || 'El Salvador')}</div>
+      </div>
+      <div class="info-card">
+        <h4>Condiciones Fiscales y Pago</h4>
+        <div class="info-row"><strong>Forma de Pago:</strong> ${esc(paymentMethod)}</div>
+        <div class="info-row"><strong>Retención Renta (10%):</strong> ${applyRenta10 ? 'APLICADA (Art. 156 CT)' : 'NO APLICA'}</div>
+        ${subjectPhone ? `<div class="info-row"><strong>Teléfono:</strong> ${esc(subjectPhone)}</div>` : ''}
+        ${subjectEmail ? `<div class="info-row"><strong>Correo:</strong> ${esc(subjectEmail)}</div>` : ''}
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th class="ctr" style="width:32px;">#</th>
+          <th style="width:90px;">Código</th>
+          <th>Descripción del Bien o Servicio</th>
+          <th class="ctr" style="width:65px;">Cant.</th>
+          <th class="num" style="width:90px;">Precio Uni.</th>
+          <th class="num" style="width:95px;">Compra</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+
+    <div class="totals-wrap">
+      <div class="notes-box">
+        <strong>Observaciones / Base Legal:</strong><br/>
+        ${esc(notes || 'Documento tributario electrónico emitido por compra de bienes o servicios a Sujeto Excluido del IVA.')}
+      </div>
+      <div class="totals-box">
+        <div class="t-row"><span>Total Compra:</span><span class="mono">$${totalCompra.toFixed(2)}</span></div>
+        <div class="t-row" style="color:#b45309;font-weight:700;"><span>(-) Retención ISR 10%:</span><span class="mono">-$${reteRenta.toFixed(2)}</span></div>
+        <div class="t-row grand"><span>TOTAL A PAGAR:</span><span class="mono">$${totalPagar.toFixed(2)}</span></div>
+      </div>
+    </div>
+
+    <div class="sig-row">
+      <div class="sig-box">
+        <strong>Firma del Emisor / Empresa</strong><br/>
+        <span style="color:#64748b;font-size:9px;">${esc(branding.companyName)}</span>
+      </div>
+      <div class="sig-box">
+        <strong>Firma del Sujeto Excluido (Recibido Conforme)</strong><br/>
+        <span style="color:#64748b;font-size:9px;">${esc(subjectName)} · ${esc(subjectDocType)} ${esc(subjectDocNumber)}</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+export interface RetentionReceiptPrintParams {
+  branding: PrintBranding;
+  numeroControl: string;
+  codigoGeneracion?: string;
+  selloRecibido?: string | null;
+  dateIso: string;
+  supplierName: string;
+  supplierNit: string;
+  supplierNrc: string;
+  supplierEmail?: string;
+  notes?: string;
+  retainedDocs: Array<{
+    docNumber: string;
+    docDate: string;
+    montoSujetoGrav: number;
+    ivaRetenido: number;
+    description: string;
+  }>;
+}
+
+export function buildRetentionReceiptDocumentHtml(params: RetentionReceiptPrintParams): string {
+  const {
+    branding,
+    numeroControl,
+    codigoGeneracion,
+    selloRecibido,
+    dateIso,
+    supplierName,
+    supplierNit,
+    supplierNrc,
+    supplierEmail,
+    notes,
+    retainedDocs,
+  } = params;
+
+  const totalBase = Number(
+    retainedDocs.reduce((s, d) => s + (Number(d.montoSujetoGrav) || 0), 0).toFixed(2)
+  );
+  const totalRetained = Number(
+    retainedDocs.reduce((s, d) => s + (Number(d.ivaRetenido) || 0), 0).toFixed(2)
+  );
+  const formattedDate = new Date(dateIso || Date.now()).toLocaleString('es-SV', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  if (branding.visualTemplate?.enabled) {
+    return renderVisualTemplateHtml(
+      branding.visualTemplate,
+      {
+        docTitle: 'COMPROBANTE DE RETENCIÓN 1% IVA (DTE-07)',
+        docNumber: numeroControl,
+        dateStr: formattedDate,
+        customerName: supplierName,
+        customerNit: supplierNit,
+        customerNrc: supplierNrc,
+        paymentMethod: 'Retención IVA 1% (Código MH 22)',
+        observations: notes || 'Comprobante oficial de retención del 1% de IVA.',
+        items: retainedDocs.map((d) => ({
+          qty: 1,
+          sku: d.docNumber,
+          description: `${d.description} (Base gravada $${Number(d.montoSujetoGrav).toFixed(2)})`,
+          unitPrice: Number(d.ivaRetenido) || 0,
+          total: Number(d.ivaRetenido) || 0,
+        })),
+        subtotal: totalBase,
+        iva: 0,
+        retention: totalRetained,
+        total: totalRetained,
+        selloMh: selloRecibido || undefined,
+        codGeneracion: codigoGeneracion,
+      },
+      branding
+    );
+  }
+
+  const accent = branding.accentColor || '#0f766e';
+  const rowsHtml = retainedDocs
+    .map(
+      (d, idx) => `
+      <tr>
+        <td class="ctr">${idx + 1}</td>
+        <td class="mono"><strong>${esc(d.docNumber)}</strong></td>
+        <td class="ctr">${esc(d.docDate)}</td>
+        <td>${esc(d.description)}</td>
+        <td class="num mono">$${Number(d.montoSujetoGrav || 0).toFixed(2)}</td>
+        <td class="num mono" style="color:${accent};font-weight:800;">$${Number(d.ivaRetenido || 0).toFixed(2)}</td>
+      </tr>`
+    )
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Comprobante de Retención 1% ${esc(numeroControl)}</title>
+  <style>
+    @page { size: letter; margin: 12mm; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: 'Segoe UI', Inter, Arial, sans-serif; color: #0f172a; font-size: 11px; background: #fff; }
+    .doc { max-width: 780px; margin: 0 auto; padding: 14px 18px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 2.5px solid ${accent}; padding-bottom: 12px; margin-bottom: 14px; }
+    .company-name { font-size: 17px; font-weight: 900; }
+    .company-sub { font-size: 10px; color: #475569; margin-top: 2px; }
+    .doc-box { text-align: right; min-width: 250px; }
+    .doc-badge { display: inline-block; background: ${accent}; color: #fff; font-weight: 800; font-size: 9.5px; padding: 4px 10px; border-radius: 6px; }
+    .doc-number { font-size: 13px; font-weight: 900; font-family: Consolas, monospace; margin-top: 5px; }
+    .doc-meta { font-size: 9.5px; color: #475569; margin-top: 2px; }
+    .info-card { border: 1px solid #cbd5e1; border-radius: 9px; padding: 10px 12px; background: #f8fafc; margin-bottom: 14px; }
+    .info-card h4 { margin: 0 0 6px 0; font-size: 9.5px; text-transform: uppercase; color: ${accent}; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+    th { background: ${accent}; color: #fff; font-size: 9.5px; font-weight: 800; text-transform: uppercase; padding: 8px 9px; text-align: left; }
+    td { padding: 7px 9px; border-bottom: 1px solid #e2e8f0; font-size: 10.5px; }
+    .ctr { text-align: center; } .num { text-align: right; } .mono { font-family: ui-monospace, Consolas, monospace; }
+    .summary { margin-left: auto; width: 290px; border: 1px solid #cbd5e1; border-radius: 9px; overflow: hidden; }
+    .s-row { display: flex; justify-content: space-between; padding: 7px 11px; border-bottom: 1px solid #e2e8f0; }
+    .s-row.grand { background: ${accent}; color: #fff; font-weight: 900; font-size: 12.5px; border-bottom: 0; }
+    .sig-row { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 44px; }
+    .sig-box { border-top: 1px solid #475569; padding-top: 6px; text-align: center; font-size: 10px; }
+    @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+  </style>
+</head>
+<body>
+  <div class="doc">
+    <div class="header">
+      <div>
+        <div class="company-name">${esc(branding.companyName)}</div>
+        <div class="company-sub">${esc(branding.address || 'El Salvador')}</div>
+        <div class="company-sub">NIT: ${esc(branding.nit || '—')} · NRC: ${esc(branding.nrc || '—')}</div>
+      </div>
+      <div class="doc-box">
+        <div class="doc-badge">COMPROBANTE DE RETENCIÓN 1% (DTE-07)</div>
+        <div class="doc-number">${esc(numeroControl)}</div>
+        <div class="doc-meta"><strong>Fecha:</strong> ${esc(formattedDate)}</div>
+        ${codigoGeneracion ? `<div class="doc-meta mono"><strong>UUID:</strong> ${esc(codigoGeneracion)}</div>` : ''}
+        ${selloRecibido ? `<div class="doc-meta mono" style="color:#059669;font-weight:700;"><strong>Sello MH:</strong> ${esc(selloRecibido)}</div>` : ''}
+      </div>
+    </div>
+
+    <div class="info-card">
+      <h4>Proveedor Sujeto de Retención</h4>
+      <div><strong>Razón Social:</strong> ${esc(supplierName)} &nbsp;|&nbsp; <strong>NIT:</strong> <span class="mono">${esc(supplierNit)}</span> &nbsp;|&nbsp; <strong>NRC:</strong> <span class="mono">${esc(supplierNrc)}</span></div>
+      ${supplierEmail ? `<div style="margin-top:3px;color:#475569;"><strong>Correo DTE:</strong> ${esc(supplierEmail)}</div>` : ''}
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th class="ctr" style="width:32px;">#</th>
+          <th>No. Documento / CCF</th>
+          <th class="ctr">Fecha Doc.</th>
+          <th>Descripción</th>
+          <th class="num">Monto Sujeto</th>
+          <th class="num">IVA Retenido (1%)</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+
+    <div class="summary">
+      <div class="s-row"><span>Total Sujeto a Retención:</span><span class="mono">$${totalBase.toFixed(2)}</span></div>
+      <div class="s-row grand"><span>TOTAL IVA RETENIDO (1%):</span><span class="mono">$${totalRetained.toFixed(2)}</span></div>
+    </div>
+
+    ${notes ? `<p style="font-size:10px;color:#475569;margin-top:12px;"><strong>Observaciones:</strong> ${esc(notes)}</p>` : ''}
+
+    <div class="sig-row">
+      <div class="sig-box"><strong>Agente de Retención</strong><br/>${esc(branding.companyName)}</div>
+      <div class="sig-box"><strong>Recibido Conforme (Proveedor)</strong><br/>${esc(supplierName)}</div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+export interface ExportInvoicePrintParams {
+  branding: PrintBranding;
+  numeroControl: string;
+  codigoGeneracion?: string;
+  selloRecibido?: string | null;
+  dateIso: string;
+  customerName: string;
+  customerDoc?: string;
+  countryName?: string;
+  customerAddress?: string;
+  incoterms?: string;
+  paymentMethod: string;
+  notes?: string;
+  items: Array<{
+    sku?: string;
+    description: string;
+    quantity: number;
+    unitPrice: number;
+  }>;
+}
+
+export function buildExportInvoiceDocumentHtml(params: ExportInvoicePrintParams): string {
+  const {
+    branding,
+    numeroControl,
+    codigoGeneracion,
+    selloRecibido,
+    dateIso,
+    customerName,
+    customerDoc,
+    countryName = 'ESTADOS UNIDOS',
+    customerAddress,
+    incoterms = 'EXW - En fábrica',
+    paymentMethod,
+    notes,
+    items,
+  } = params;
+
+  const total = Number(
+    items.reduce((s, it) => s + (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0), 0).toFixed(2)
+  );
+  const formattedDate = new Date(dateIso || Date.now()).toLocaleString('es-SV', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+
+  if (branding.visualTemplate?.enabled) {
+    return renderVisualTemplateHtml(
+      branding.visualTemplate,
+      {
+        docTitle: 'FACTURA DE EXPORTACIÓN (DTE-11)',
+        docNumber: numeroControl,
+        dateStr: formattedDate,
+        customerName,
+        customerNit: customerDoc || 'EXTRANJERO',
+        customerAddress: `${customerAddress || ''} (${countryName})`,
+        paymentMethod: `${paymentMethod} · ${incoterms}`,
+        observations: notes || 'Operación de exportación gravada con tasa 0% IVA (Código C3).',
+        items: items.map((it) => ({
+          qty: Number(it.quantity) || 0,
+          sku: it.sku || '',
+          description: it.description,
+          unitPrice: Number(it.unitPrice) || 0,
+          total: Number(((Number(it.quantity) || 0) * (Number(it.unitPrice) || 0)).toFixed(2)),
+        })),
+        subtotal: total,
+        iva: 0,
+        total,
+        selloMh: selloRecibido || undefined,
+        codGeneracion: codigoGeneracion,
+      },
+      branding
+    );
+  }
+
+  const accent = branding.accentColor || '#0369a1';
+  const rowsHtml = items
+    .map(
+      (it, idx) => `
+      <tr>
+        <td class="ctr">${idx + 1}</td>
+        <td class="mono">${esc(it.sku || `EXP-${idx + 1}`)}</td>
+        <td><strong>${esc(it.description)}</strong></td>
+        <td class="ctr mono">${Number(it.quantity) || 0}</td>
+        <td class="num mono">$${Number(it.unitPrice || 0).toFixed(2)}</td>
+        <td class="num mono"><strong>$${((Number(it.quantity) || 0) * (Number(it.unitPrice) || 0)).toFixed(2)}</strong></td>
+      </tr>`
+    )
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Factura de Exportación ${esc(numeroControl)}</title>
+  <style>
+    @page { size: letter; margin: 12mm; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: 'Segoe UI', Inter, Arial, sans-serif; color: #0f172a; font-size: 11px; background: #fff; }
+    .doc { max-width: 780px; margin: 0 auto; padding: 14px 18px; }
+    .header { display: flex; justify-content: space-between; border-bottom: 2.5px solid ${accent}; padding-bottom: 12px; margin-bottom: 14px; }
+    .doc-badge { display: inline-block; background: ${accent}; color: #fff; font-weight: 800; font-size: 9.5px; padding: 4px 10px; border-radius: 6px; }
+    .doc-number { font-size: 13px; font-weight: 900; font-family: Consolas, monospace; margin-top: 5px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+    .info-card { border: 1px solid #cbd5e1; border-radius: 9px; padding: 10px 12px; background: #f8fafc; }
+    .info-card h4 { margin: 0 0 6px 0; font-size: 9.5px; text-transform: uppercase; color: ${accent}; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+    th { background: ${accent}; color: #fff; font-size: 9.5px; padding: 8px 9px; text-align: left; }
+    td { padding: 7px 9px; border-bottom: 1px solid #e2e8f0; }
+    .ctr { text-align: center; } .num { text-align: right; } .mono { font-family: ui-monospace, Consolas, monospace; }
+    .summary { margin-left: auto; width: 265px; border: 1px solid #cbd5e1; border-radius: 9px; overflow: hidden; }
+    .s-row { display: flex; justify-content: space-between; padding: 7px 11px; border-bottom: 1px solid #e2e8f0; }
+    .s-row.grand { background: ${accent}; color: #fff; font-weight: 900; font-size: 13px; border-bottom: 0; }
+    @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+  </style>
+</head>
+<body>
+  <div class="doc">
+    <div class="header">
+      <div>
+        <div style="font-size:17px;font-weight:900;">${esc(branding.companyName)}</div>
+        <div style="font-size:10px;color:#475569;">${esc(branding.address || 'El Salvador')} · NIT: ${esc(branding.nit || '—')}</div>
+      </div>
+      <div style="text-align:right;">
+        <div class="doc-badge">FACTURA DE EXPORTACIÓN (DTE-11 · 0% IVA)</div>
+        <div class="doc-number">${esc(numeroControl)}</div>
+        <div style="font-size:9.5px;color:#475569;">Fecha: ${esc(formattedDate)}</div>
+        ${codigoGeneracion ? `<div class="mono" style="font-size:9px;color:#475569;">UUID: ${esc(codigoGeneracion)}</div>` : ''}
+        ${selloRecibido ? `<div class="mono" style="font-size:9px;color:#059669;font-weight:700;">Sello MH: ${esc(selloRecibido)}</div>` : ''}
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="info-card">
+        <h4>Receptor / Importador</h4>
+        <div><strong>${esc(customerName)}</strong></div>
+        <div>Doc / Tax ID: <span class="mono">${esc(customerDoc || '—')}</span></div>
+        <div>País Destino: <strong>${esc(countryName)}</strong></div>
+        <div>Dirección: ${esc(customerAddress || '—')}</div>
+      </div>
+      <div class="info-card">
+        <h4>Condiciones de Exportación</h4>
+        <div>Incoterm: <strong>${esc(incoterms)}</strong></div>
+        <div>Forma de Pago: ${esc(paymentMethod)}</div>
+        <div>Régimen Tributario: Exportación 0% IVA (C3)</div>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th class="ctr" style="width:32px;">#</th>
+          <th style="width:90px;">Código</th>
+          <th>Descripción</th>
+          <th class="ctr" style="width:65px;">Cant.</th>
+          <th class="num" style="width:90px;">Precio USD</th>
+          <th class="num" style="width:95px;">Total USD</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+
+    <div class="summary">
+      <div class="s-row"><span>Exportación Gravada (0% IVA):</span><span class="mono">$${total.toFixed(2)}</span></div>
+      <div class="s-row grand"><span>TOTAL EXPORTACIÓN USD:</span><span class="mono">$${total.toFixed(2)}</span></div>
+    </div>
+    ${notes ? `<p style="font-size:10px;color:#475569;margin-top:12px;"><strong>Observaciones:</strong> ${esc(notes)}</p>` : ''}
+  </div>
+</body>
+</html>`;
+}
+
+export interface PayrollSlipPrintParams {
+  branding: PrintBranding;
+  periodLabel: string;
+  slipNumber: string;
+  employeeName: string;
+  employeeEmail: string;
+  employeeRole: string;
+  baseSalary: number;
+  bonusTotal: number;
+  isss: number;
+  afp: number;
+  renta: number;
+  loanDeduction: number;
+  netPaid: number;
+}
+
+export function buildPayrollSlipDocumentHtml(params: PayrollSlipPrintParams): string {
+  const {
+    branding,
+    periodLabel,
+    slipNumber,
+    employeeName,
+    employeeEmail,
+    employeeRole,
+    baseSalary,
+    bonusTotal,
+    isss,
+    afp,
+    renta,
+    loanDeduction,
+    netPaid,
+  } = params;
+
+  const totalIngresos = Number((baseSalary + bonusTotal).toFixed(2));
+  const totalDeducciones = Number((isss + afp + renta + loanDeduction).toFixed(2));
+  const dateStr = new Date().toLocaleDateString('es-SV');
+
+  if (branding.visualTemplate?.enabled) {
+    return renderVisualTemplateHtml(
+      branding.visualTemplate,
+      {
+        docTitle: 'BOLETA DE PAGO DE PLANILLA',
+        docNumber: slipNumber,
+        dateStr,
+        customerName: `${employeeName} (${employeeRole})`,
+        customerAddress: employeeEmail,
+        paymentMethod: `Período: ${periodLabel}`,
+        observations: 'Comprobante de pago salarial conforme al Código de Trabajo de El Salvador.',
+        items: [
+          { qty: 1, sku: 'ING-01', description: 'Salario Base Devengado', unitPrice: baseSalary, total: baseSalary },
+          ...(bonusTotal > 0 ? [{ qty: 1, sku: 'ING-02', description: 'Bonificaciones / Comisiones', unitPrice: bonusTotal, total: bonusTotal }] : []),
+          { qty: 1, sku: 'DED-ISSS', description: 'Cotización ISSS (3%)', unitPrice: -isss, total: -isss },
+          { qty: 1, sku: 'DED-AFP', description: 'Cotización AFP (7.25%)', unitPrice: -afp, total: -afp },
+          { qty: 1, sku: 'DED-ISR', description: 'Retención Renta (ISR)', unitPrice: -renta, total: -renta },
+          ...(loanDeduction > 0 ? [{ qty: 1, sku: 'DED-PREST', description: 'Cuota Préstamo / Anticipo', unitPrice: -loanDeduction, total: -loanDeduction }] : []),
+        ],
+        subtotal: totalIngresos,
+        iva: 0,
+        retention: totalDeducciones,
+        total: netPaid,
+      },
+      branding
+    );
+  }
+
+  const accent = branding.accentColor || '#065f46';
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Boleta de Pago ${esc(slipNumber)} — ${esc(employeeName)}</title>
+  <style>
+    @page { size: letter; margin: 14mm; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: 'Segoe UI', Inter, Arial, sans-serif; color: #0f172a; font-size: 11px; background: #fff; }
+    .doc { max-width: 740px; margin: 0 auto; padding: 16px 20px; border: 1px solid #cbd5e1; border-radius: 12px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2.5px solid ${accent}; padding-bottom: 10px; margin-bottom: 14px; }
+    .doc-badge { display: inline-block; background: ${accent}; color: #fff; font-weight: 800; font-size: 9.5px; padding: 4px 10px; border-radius: 6px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+    .box { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; background: #f8fafc; }
+    .box h4 { margin: 0 0 6px 0; font-size: 9.5px; text-transform: uppercase; color: ${accent}; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+    th { background: #f1f5f9; color: #334155; font-size: 9.5px; text-transform: uppercase; padding: 7px 10px; text-align: left; border-bottom: 1.5px solid #cbd5e1; }
+    td { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; }
+    .num { text-align: right; font-family: ui-monospace, Consolas, monospace; }
+    .net-banner { display: flex; justify-content: space-between; align-items: center; background: ${accent}; color: #fff; padding: 12px 16px; border-radius: 9px; margin-bottom: 24px; }
+    .sig-row { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 38px; }
+    .sig-box { border-top: 1px solid #475569; padding-top: 6px; text-align: center; font-size: 10px; }
+    @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+  </style>
+</head>
+<body>
+  <div class="doc">
+    <div class="header">
+      <div>
+        <div style="font-size:16px;font-weight:900;">${esc(branding.companyName)}</div>
+        <div style="font-size:10px;color:#475569;">${esc(branding.address || 'El Salvador')} · NIT: ${esc(branding.nit || '—')}</div>
+      </div>
+      <div style="text-align:right;">
+        <div class="doc-badge">BOLETA DE PAGO DE PLANILLA</div>
+        <div style="font-family:Consolas,monospace;font-weight:800;font-size:12px;margin-top:4px;">${esc(slipNumber)}</div>
+        <div style="font-size:9.5px;color:#475569;">Período: ${esc(periodLabel)} · Emisión: ${esc(dateStr)}</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="box">
+        <h4>Colaborador</h4>
+        <div><strong>${esc(employeeName)}</strong></div>
+        <div style="color:#475569;font-size:10px;">${esc(employeeEmail)}</div>
+      </div>
+      <div class="box">
+        <h4>Cargo / Referencia</h4>
+        <div>Cargo: <strong style="text-transform:uppercase;">${esc(employeeRole)}</strong></div>
+        <div>Moneda: <strong>Dólares (USD)</strong></div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div>
+        <table>
+          <thead><tr><th>Ingresos Devengados</th><th class="num">Monto</th></tr></thead>
+          <tbody>
+            <tr><td>Salario Base</td><td class="num">$${baseSalary.toFixed(2)}</td></tr>
+            <tr><td>Bonificaciones / Comisiones</td><td class="num">$${bonusTotal.toFixed(2)}</td></tr>
+            <tr style="font-weight:800;background:#f8fafc;"><td>Total Ingresos</td><td class="num">$${totalIngresos.toFixed(2)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <table>
+          <thead><tr><th>Deducciones de Ley y Varios</th><th class="num">Monto</th></tr></thead>
+          <tbody>
+            <tr><td>ISSS (3% tope $30)</td><td class="num" style="color:#be123c;">-$${isss.toFixed(2)}</td></tr>
+            <tr><td>AFP (7.25%)</td><td class="num" style="color:#be123c;">-$${afp.toFixed(2)}</td></tr>
+            <tr><td>Retención Renta (ISR)</td><td class="num" style="color:#be123c;">-$${renta.toFixed(2)}</td></tr>
+            <tr><td>Préstamos / Anticipos</td><td class="num" style="color:#b45309;">-$${loanDeduction.toFixed(2)}</td></tr>
+            <tr style="font-weight:800;background:#f8fafc;"><td>Total Deducciones</td><td class="num" style="color:#be123c;">-$${totalDeducciones.toFixed(2)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="net-banner">
+      <div>
+        <div style="font-size:10px;text-transform:uppercase;opacity:0.85;">Líquido a Recibir</div>
+        <div style="font-size:12px;font-weight:600;">Recibí conforme el valor neto correspondiente al período ${esc(periodLabel)}</div>
+      </div>
+      <div style="font-size:22px;font-weight:900;font-family:Consolas,monospace;">$${netPaid.toFixed(2)}</div>
+    </div>
+
+    <div class="sig-row">
+      <div class="sig-box"><strong>Firma y Sello Empleador</strong><br/>${esc(branding.companyName)}</div>
+      <div class="sig-box"><strong>Firma del Colaborador (Recibido)</strong><br/>${esc(employeeName)}</div>
     </div>
   </div>
 </body>

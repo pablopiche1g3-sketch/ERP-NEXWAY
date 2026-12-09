@@ -21,8 +21,11 @@ import {
 export const DTE_SCHEMA_VERSIONS: Record<DteTipoDocumento, number> = {
   '01': 1,
   '03': 3,
+  '04': 3,
   '05': 3,
   '06': 3,
+  '07': 1,
+  '11': 1,
   '14': 1,
 };
 
@@ -66,6 +69,25 @@ export interface BuildDteV2Input {
   receiver?: DteV2ReceiverInput | null;
   paymentMethod?: string;
   ivaRete1?: number;
+  applyRenta10?: boolean; // Para DTE-14 Sujeto Excluido (default true)
+  bienTitulo?: string; // Para DTE-04 Nota de Remisión ('01' Depósito, '04' Consignación, '05' Traslado)
+  exportMeta?: {
+    codPais?: string;
+    nombrePais?: string;
+    codIncoterms?: string;
+    descIncoterms?: string;
+    recintoFiscal?: string;
+    regimen?: string;
+  };
+  retentionDocs?: Array<{
+    tipoDte: string;
+    tipoDoc: 1 | 2;
+    numDocumento: string;
+    fechaEmision: string;
+    montoSujetoGrav: number;
+    ivaRetenido: number;
+    descripcion: string;
+  }>;
   relatedDocs?: DteV2RelatedDocInput[];
   tipoModelo?: 1 | 2; // 1=Previo, 2=Diferido (Contingencia)
   tipoOperacion?: 1 | 2; // 1=Normal, 2=Contingencia
@@ -187,6 +209,274 @@ export function buildDteV2Document(input: BuildDteV2Input) {
       ? input.items
       : [{ sku: 'ITEM-01', name: 'Producto / Servicio', quantity: 1, unitPrice: 11.3 }];
 
+  // Caso especial: Nota de Remisión Electrónica (DTE-04)
+  if (tipoDte === '04') {
+    let totalGravada = 0;
+    const cuerpoDocumento = safeItems.map((it, idx) => {
+      const qty = Number(it.quantity) || 1;
+      const precioUni = r2(Number(it.unitPrice) || 0);
+      const ventaGravada = r2(qty * precioUni);
+      totalGravada = r2(totalGravada + ventaGravada);
+      return {
+        numItem: idx + 1,
+        tipoItem: it.tipoItem || 1,
+        numeroDocumento: null,
+        codigo: it.sku || `SKU-${idx + 1}`,
+        codTributo: null,
+        descripcion: (it.name || 'Mercadería en Traslado').trim().slice(0, 1000),
+        cantidad: qty,
+        uniMedida: it.uniMedida || 59,
+        precioUni,
+        montoDescu: 0,
+        ventaNoSuj: 0,
+        ventaExenta: 0,
+        ventaGravada,
+        tributos: ['20'],
+      };
+    });
+
+    const ivaEst = r2(totalGravada * 0.13);
+    const montoTotalOperacion = r2(totalGravada + ivaEst);
+
+    return {
+      identificacion: {
+        version,
+        ambiente,
+        tipoDte,
+        numeroControl,
+        codigoGeneracion,
+        tipoModelo: input.tipoModelo || 1,
+        tipoOperacion: input.tipoOperacion || 1,
+        tipoContingencia: input.tipoContingencia ?? null,
+        motivoContin: input.motivoContin ?? null,
+        fecEmi,
+        horEmi,
+        tipoMoneda: 'USD',
+      },
+      documentoRelacionado: input.relatedDocs?.length ? input.relatedDocs : null,
+      emisor: emisorBase,
+      receptor: {
+        tipoDocumento: cleanFiscalDigits(r.nit) ? '36' : '13',
+        numDocumento: cleanFiscalDigits(r.nit) || cleanFiscalDigits(r.dui) || emisorBase.nit,
+        nrc: cleanFiscalDigits(r.nrc) || emisorBase.nrc,
+        nombre: (r.name || emisorBase.nombreComercial || 'Sucursal Destino').trim(),
+        codActividad: cleanFiscalDigits(r.codActividad) || emisorBase.codActividad,
+        descActividad: (r.descActividad || r.giro || emisorBase.descActividad).trim(),
+        nombreComercial: (r.name || emisorBase.nombreComercial).trim(),
+        direccion: {
+          departamento: rDept,
+          municipio: rMuni,
+          complemento: (r.address || 'San Salvador, El Salvador').trim(),
+        },
+        telefono: cleanFiscalDigits(r.phone) || emisorBase.telefono,
+        correo: (r.email || emisorBase.correo).trim(),
+        bienTitulo: input.bienTitulo || '05',
+      },
+      ventaTercero: null,
+      cuerpoDocumento,
+      resumen: {
+        totalNoSuj: 0,
+        totalExenta: 0,
+        totalGravada,
+        subTotalVentas: totalGravada,
+        descuNoSuj: 0,
+        descuExenta: 0,
+        descuGravada: 0,
+        porcentajeDescuento: 0,
+        totalDescu: 0,
+        tributos: [{ codigo: '20', descripcion: 'Impuesto al Valor Agregado 13%', valor: ivaEst }],
+        subTotal: totalGravada,
+        montoTotalOperacion,
+        totalLetras: amountWords(montoTotalOperacion),
+      },
+      extension: {
+        nombEntrega: null,
+        docuEntrega: null,
+        nombRecibe: null,
+        docuRecibe: null,
+        observaciones: input.observaciones || 'Traslado de mercadería entre bodegas / entrega',
+      },
+      apendice: null,
+    };
+  }
+
+  // Caso especial: Comprobante de Retención Electrónico (DTE-07 — 1% IVA)
+  if (tipoDte === '07') {
+    const docs =
+      input.retentionDocs && input.retentionDocs.length > 0
+        ? input.retentionDocs
+        : safeItems.map((it, idx) => {
+            const base = r2((Number(it.quantity) || 1) * (Number(it.unitPrice) || 0));
+            return {
+              tipoDte: '03',
+              tipoDoc: 2 as const,
+              numDocumento: it.sku || `DOC-${idx + 1}`,
+              fechaEmision: fecEmi,
+              montoSujetoGrav: base,
+              ivaRetenido: r2(base * 0.01),
+              descripcion: it.name || 'Retención IVA 1%',
+            };
+          });
+
+    let totalSujetoRetencion = 0;
+    let totalIVAretenido = 0;
+    const cuerpoDocumento = docs.map((d, idx) => {
+      const montoSujetoGrav = r2(Number(d.montoSujetoGrav) || 0);
+      const ivaRetenido = r2(Number(d.ivaRetenido) || montoSujetoGrav * 0.01);
+      totalSujetoRetencion = r2(totalSujetoRetencion + montoSujetoGrav);
+      totalIVAretenido = r2(totalIVAretenido + ivaRetenido);
+      return {
+        numItem: idx + 1,
+        tipoDte: d.tipoDte || '03',
+        tipoDoc: d.tipoDoc || 2,
+        numDocumento: d.numDocumento,
+        fechaEmision: d.fechaEmision || fecEmi,
+        montoSujetoGrav,
+        codigoRetencionMH: '22', // 22 = Retención IVA 1%
+        ivaRetenido,
+        descripcion: (d.descripcion || 'Retención 1% IVA').trim().slice(0, 1000),
+      };
+    });
+
+    return {
+      identificacion: {
+        version,
+        ambiente,
+        tipoDte,
+        numeroControl,
+        codigoGeneracion,
+        tipoModelo: input.tipoModelo || 1,
+        tipoOperacion: input.tipoOperacion || 1,
+        tipoContingencia: input.tipoContingencia ?? null,
+        motivoContin: input.motivoContin ?? null,
+        fecEmi,
+        horEmi,
+        tipoMoneda: 'USD',
+      },
+      emisor: emisorBase,
+      receptor: {
+        tipoDocumento: '36',
+        numDocumento: cleanFiscalDigits(r.nit) || '06142803901121',
+        nrc: cleanFiscalDigits(r.nrc) || '1234567',
+        nombre: (r.name || 'Proveedor Sujeto de Retención').trim(),
+        codActividad: cleanFiscalDigits(r.codActividad) || '46900',
+        descActividad: (r.descActividad || r.giro || 'Actividades comerciales').trim(),
+        nombreComercial: (r.name || 'Proveedor').trim(),
+        direccion: {
+          departamento: rDept,
+          municipio: rMuni,
+          complemento: (r.address || 'San Salvador').trim(),
+        },
+        telefono: cleanFiscalDigits(r.phone) || '22000000',
+        correo: (r.email || 'proveedor@correo.sv').trim(),
+      },
+      cuerpoDocumento,
+      resumen: {
+        totalSujetoRetencion,
+        totalIVAretenido,
+        totalIVAretenidoLetras: amountWords(totalIVAretenido),
+      },
+      extension: {
+        nombEntrega: null,
+        docuEntrega: null,
+        nombRecibe: null,
+        docuRecibe: null,
+        observaciones: input.observaciones || null,
+      },
+      apendice: null,
+    };
+  }
+
+  // Caso especial: Factura de Exportación Electrónica (DTE-11 — 0% IVA)
+  if (tipoDte === '11') {
+    let totalGravada = 0;
+    const cuerpoDocumento = safeItems.map((it, idx) => {
+      const qty = Number(it.quantity) || 1;
+      const precioUni = r2(Number(it.unitPrice) || 0);
+      const ventaGravada = r2(qty * precioUni);
+      totalGravada = r2(totalGravada + ventaGravada);
+      return {
+        numItem: idx + 1,
+        cantidad: qty,
+        codigo: it.sku || `SKU-${idx + 1}`,
+        uniMedida: it.uniMedida || 59,
+        descripcion: (it.name || 'Mercadería de Exportación').trim().slice(0, 1000),
+        precioUni,
+        montoDescu: 0,
+        ventaGravada,
+        tributos: ['C3'], // C3 = Exportaciones 0% IVA
+        noGravado: 0,
+      };
+    });
+
+    const exp = input.exportMeta || {};
+    return {
+      identificacion: {
+        version,
+        ambiente,
+        tipoDte,
+        numeroControl,
+        codigoGeneracion,
+        tipoModelo: input.tipoModelo || 1,
+        tipoOperacion: input.tipoOperacion || 1,
+        tipoContingencia: input.tipoContingencia ?? null,
+        motivoContin: input.motivoContin ?? null,
+        fecEmi,
+        horEmi,
+        tipoMoneda: 'USD',
+      },
+      emisor: {
+        ...emisorBase,
+        tipoItemExpor: 1,
+        recintoFiscal: exp.recintoFiscal || null,
+        regimen: exp.regimen || null,
+      },
+      receptor: {
+        nombre: (r.name || 'Foreign Buyer / Cliente Exterior').trim(),
+        tipoDocumento: '37', // 37 = Otro documento extranjero
+        numDocumento: (r.nit || r.dui || 'EXT-00001').toString().trim(),
+        nombreComercial: (r.name || 'Foreign Buyer').trim(),
+        codPais: exp.codPais || '9483',
+        nombrePais: exp.nombrePais || 'ESTADOS UNIDOS',
+        complemento: (r.address || 'International Address').trim(),
+        tipoPersona: 2,
+        descActividad: (r.descActividad || r.giro || 'Comercio internacional').trim(),
+        telefono: cleanFiscalDigits(r.phone) || '00000000',
+        correo: (r.email || 'export@client.com').trim(),
+      },
+      otrosDocumentos: null,
+      ventaTercero: null,
+      cuerpoDocumento,
+      resumen: {
+        totalGravada,
+        descuento: 0,
+        porcentajeDescuento: 0,
+        totalDescu: 0,
+        seguro: 0,
+        flete: 0,
+        montoTotalOperacion: totalGravada,
+        totalNoGravado: 0,
+        totalPagar: totalGravada,
+        totalLetras: amountWords(totalGravada),
+        condicionOperacion: 1,
+        pagos: [
+          {
+            codigo: mapPaymentMethod(input.paymentMethod),
+            montoPago: totalGravada,
+            referencia: null,
+            plazo: null,
+            periodo: null,
+          },
+        ],
+        codIncoterms: exp.codIncoterms || '01',
+        descIncoterms: exp.descIncoterms || 'EXW - En fábrica',
+        numPagoElectronico: null,
+        observaciones: input.observaciones || null,
+      },
+      apendice: null,
+    };
+  }
+
   // Caso especial: Factura de Sujeto Excluido (DTE-14)
   if (tipoDte === '14') {
     let totalCompra = 0;
@@ -208,7 +498,7 @@ export function buildDteV2Document(input: BuildDteV2Input) {
       };
     });
 
-    const reteRenta = r2(totalCompra * 0.1);
+    const reteRenta = input.applyRenta10 === false ? 0 : r2(totalCompra * 0.1);
     const totalPagar = r2(totalCompra - reteRenta);
 
     return {
@@ -628,7 +918,7 @@ const BaseDteSchema = z.object({
   identificacion: z.object({
     version: z.number().int().positive(),
     ambiente: z.enum(['00', '01']),
-    tipoDte: z.enum(['01', '03', '05', '06', '14']),
+    tipoDte: z.enum(['01', '03', '04', '05', '06', '07', '11', '14']),
     numeroControl: z.string().min(20),
     codigoGeneracion: z.string().min(32),
     fecEmi: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),

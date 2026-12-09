@@ -57,6 +57,7 @@ import {
   loadPrintBranding,
   printHtmlDocument,
 } from '@/lib/print-engine';
+import { buildDteV2Document } from '@/lib/dte/schemas-v2';
 import { logAuditEvent } from '@/lib/audit-trail';
 import { useBms, logNexbotEvent } from '@/contexts/BmsContext';
 
@@ -1095,11 +1096,11 @@ export default function TransfersTab() {
     }
   };
 
-  // Imprimir Guía de Remisión oficial con logo/marca de la empresa
+  // Imprimir Guía de Remisión oficial con logo/marca de la empresa (o plantilla personalizada del Diseñador)
   const handlePrintTransferGuide = async (transfer: TransferCircuitRecord) => {
     setPrintingGuideId(transfer.id);
     try {
-      const branding = await loadPrintBranding('billing');
+      const branding = await loadPrintBranding('remission_note');
       const html = buildTransferGuideDocumentHtml({
         branding,
         correlativo: transfer.correlativo,
@@ -1124,6 +1125,99 @@ export default function TransfersTab() {
         variant: 'destructive',
         title: 'Error al generar Guía de Remisión',
         description: err?.message || 'No se pudo abrir la vista de impresión.',
+      });
+    } finally {
+      setPrintingGuideId(null);
+    }
+  };
+
+  // Emitir Nota de Remisión Electrónica Fiscal (DTE-04) ante Hacienda e imprimir PDF oficial
+  const handleEmitFiscalRemissionDte04 = async (transfer: TransferCircuitRecord) => {
+    setPrintingGuideId(transfer.id);
+    try {
+      const { data: compRes } = await supabase
+        .from('system_config')
+        .select('value')
+        .eq('key', 'company_profile')
+        .maybeSingle();
+      const comp = (compRes?.value || {}) as any;
+
+      const dteJson = buildDteV2Document({
+        tipoDte: '04',
+        correlative: transfer.correlativo,
+        ambiente: '00',
+        tenant: {
+          companyName: comp.razonSocial || comp.company_name || 'EMPRESA EMISORA',
+          commercialName: comp.nombreComercial || comp.commercial_name || 'ERP NEXWAY',
+          nit: comp.nit || '',
+          nrc: comp.nrc || '',
+          codActividad: comp.codActividad || comp.cod_actividad || '46630',
+          descActividad: comp.actividadEconomica || comp.giro || 'Comercio general',
+          address: comp.address || 'San Salvador, El Salvador',
+          phone: comp.phone || '22000000',
+          email: comp.email || 'facturacion@empresa.sv',
+          codEstableMH: 'M001',
+          codPuntoVentaMH: 'P001',
+        },
+        bienTitulo: '05',
+        receiver: {
+          name: transfer.destino_nombre || 'Bodega Destino',
+          address: transfer.destino_nombre || 'Sucursal Destino',
+        },
+        items: (transfer.items || []).map((it) => {
+          const prod = products.find((p) => p.sku === it.sku);
+          return {
+            sku: it.sku,
+            name: it.name,
+            quantity: Number(it.quantity) || 1,
+            unitPrice: Number(prod?.cost || prod?.price || 1),
+          };
+        }),
+        observaciones: `Traslado ${transfer.correlativo}: ${transfer.origen_nombre} → ${transfer.destino_nombre}. Motorista: ${transfer.transportista || 'Interno'} ${transfer.vehiculo_placa || ''}`.trim(),
+      });
+
+      const txRes = await fetch('/api/hacienda/transmit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dteJson }),
+      });
+      const txData = await txRes.json().catch(() => ({}));
+
+      const branding = await loadPrintBranding('remission_note');
+      const html = buildTransferGuideDocumentHtml({
+        branding,
+        correlativo: transfer.correlativo,
+        estado: transfer.estado,
+        tipo: transfer.tipo,
+        origenNombre: transfer.origen_nombre,
+        destinoNombre: transfer.destino_nombre,
+        solicitadoPor: transfer.solicitado_por,
+        despachadoPor: transfer.despachado_por,
+        recibidoPor: transfer.recibido_por,
+        transportista: transfer.transportista,
+        vehiculoPlaca: transfer.vehiculo_placa,
+        observaciones: transfer.observaciones,
+        isFiscalDte04: true,
+        numeroControl: dteJson.identificacion.numeroControl,
+        codigoGeneracion: dteJson.identificacion.codigoGeneracion,
+        selloRecibido: txData?.selloRecibido || undefined,
+        createdAt: transfer.created_at,
+        despachadoAt: transfer.despachado_at,
+        recibidoAt: transfer.recibido_at,
+        items: transfer.items,
+      });
+      printHtmlDocument(html, `DTE-04 Nota Remisión ${dteJson.identificacion.numeroControl}`);
+      toast({
+        title: 'Nota de Remisión Electrónica (DTE-04) generada ✓',
+        description: txData?.selloRecibido
+          ? `Sello MH: ${txData.selloRecibido}`
+          : `Control: ${dteJson.identificacion.numeroControl}`,
+      });
+    } catch (err: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Error generando DTE-04',
+        description: err?.message || 'No se pudo emitir la Nota de Remisión Electrónica.',
       });
     } finally {
       setPrintingGuideId(null);
@@ -2874,6 +2968,20 @@ export default function TransfersTab() {
                   className="h-9 text-xs rounded-xl"
                 >
                   Cerrar
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => handleEmitFiscalRemissionDte04(viewingTransfer)}
+                  disabled={printingGuideId === viewingTransfer.id}
+                  className="h-9 px-3.5 text-xs font-bold border-indigo-500/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10 rounded-xl gap-1.5"
+                >
+                  {printingGuideId === viewingTransfer.id ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5" />
+                  )}
+                  Emitir DTE-04 (MH)
                 </Button>
                 <Button
                   type="button"

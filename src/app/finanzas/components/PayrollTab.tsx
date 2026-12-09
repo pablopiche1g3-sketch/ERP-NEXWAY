@@ -7,6 +7,11 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/supabase/client';
 import { isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
+import {
+  buildPayrollSlipDocumentHtml,
+  loadPrintBranding,
+  printHtmlDocument,
+} from '@/lib/print-engine';
 import { useToast } from '@/hooks/use-toast';
 import { 
   Banknote, 
@@ -20,7 +25,8 @@ import {
   CheckCircle2, 
   Calculator, 
   Send,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Printer
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -392,12 +398,35 @@ export default function PayrollTab() {
                       <th className="p-3.5 font-bold text-[10px] uppercase text-right">Cuota Préstamo</th>
                       <th className="p-3.5 font-bold text-[10px] uppercase text-right">Bono (+)</th>
                       <th className="p-3.5 font-bold text-[10px] uppercase text-right">Salario Neto ($)</th>
+                      <th className="p-3.5 font-bold text-[10px] uppercase text-right">Boleta</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {employees.map(emp => {
+                    {employees.map((emp, idx) => {
                       const base = baseSalaries[emp.id] || 0;
                       const calc = calculatePayrollRow(emp.id, base);
+                      const handlePrintSlip = async () => {
+                        const branding = await loadPrintBranding('payroll_slip');
+                        const now = new Date();
+                        const periodLabel = now.toLocaleDateString('es-SV', { month: 'long', year: 'numeric' });
+                        const slipNumber = `NOM-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}-${String(idx + 1).padStart(3, '0')}`;
+                        const html = buildPayrollSlipDocumentHtml({
+                          branding,
+                          periodLabel,
+                          slipNumber,
+                          employeeName: emp.full_name || emp.permissions?.full_name || emp.email?.split('@')[0] || 'Colaborador',
+                          employeeEmail: emp.email || '',
+                          employeeRole: emp.role || 'Empleado',
+                          baseSalary: Number(base) || 0,
+                          bonusTotal: calc.bonusTotal,
+                          isss: calc.isss,
+                          afp: calc.afp,
+                          renta: calc.renta,
+                          loanDeduction: calc.loanDeduction,
+                          netPaid: calc.netPaid,
+                        });
+                        printHtmlDocument(html, `Boleta ${slipNumber}`);
+                      };
                       return (
                         <tr key={emp.id} className="border-b border-slate-100 dark:border-white/5 hover:bg-slate-50 dark:hover:bg-white/5">
                           <td className="p-3.5 font-bold text-slate-800 dark:text-slate-200">{emp.email}</td>
@@ -426,6 +455,19 @@ export default function PayrollTab() {
                           </td>
                           <td className="p-3.5 text-right font-black text-emerald-600 dark:text-emerald-400 text-base">
                             ${calc.netPaid.toFixed(2)}
+                          </td>
+                          <td className="p-3.5 text-right">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={handlePrintSlip}
+                              className="h-8 px-2.5 text-[11px] font-bold rounded-lg gap-1"
+                              title="Imprimir Boleta de Pago PDF"
+                            >
+                              <Printer size={13} className="text-emerald-600" />
+                              Boleta
+                            </Button>
                           </td>
                         </tr>
                       );

@@ -27,6 +27,15 @@ const GmailClient = dynamic(() => import('@/components/shared/GmailClient'), {
   ),
 });
 
+const FiscalSpecialDocsTab = dynamic(() => import('./components/FiscalSpecialDocsTab'), {
+  ssr: false,
+  loading: () => (
+    <div className="py-16 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+      <Loader2 className="h-4 w-4 animate-spin text-amber-500" /> Cargando DTE Especiales...
+    </div>
+  ),
+});
+
 function ComprasContent() {
   const searchParams = useSearchParams();
   const queryTab = searchParams.get('tab');
@@ -84,6 +93,12 @@ function ComprasContent() {
               >
                 Bandeja Gmail
               </TabsTrigger>
+              <TabsTrigger
+                value="especiales"
+                className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-amber-600 data-[state=active]:text-white transition-all"
+              >
+                Otros DTE (FSE / Ret.)
+              </TabsTrigger>
             </TabsList>
             <ModeToggle />
           </div>
@@ -105,6 +120,9 @@ function ComprasContent() {
         </TabsContent>
         <TabsContent value="gmail" className="m-0 p-0 outline-none w-full">
           <GmailClient context="compras" onImportDteToPurchase={handleImportDteFromGmail} />
+        </TabsContent>
+        <TabsContent value="especiales" className="m-0 outline-none w-full">
+          <FiscalSpecialDocsTab />
         </TabsContent>
       </Tabs>
     </div>

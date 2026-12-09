@@ -1,6 +1,6 @@
 export type DteTransmissionMode = 'simulator' | 'mh_test' | 'mh_prod';
 export type DteAmbiente = '00' | '01';
-export type DteTipoDocumento = '01' | '03' | '05' | '06' | '14';
+export type DteTipoDocumento = '01' | '03' | '04' | '05' | '06' | '07' | '11' | '14';
 export type DteVaultEnv = 'test' | 'prod';
 
 export const MH_ENDPOINTS = {

@@ -1,4 +1,14 @@
-export type VisualDocArea = 'billing' | 'quotations' | 'purchases' | 'quedan' | 'credit_notes';
+export type VisualDocArea =
+  | 'billing'
+  | 'quotations'
+  | 'purchases'
+  | 'quedan'
+  | 'credit_notes'
+  | 'excluded_subject'
+  | 'remission_note'
+  | 'retention_receipt'
+  | 'export_invoice'
+  | 'payroll_slip';
 
 export type VisualPaperSize = 'letter' | 'a4' | '80mm' | '58mm';
 
@@ -105,6 +115,11 @@ export const AREA_LABELS: Record<VisualDocArea, string> = {
   purchases: 'Orden de Compra',
   quedan: 'Quedan / Recibo',
   credit_notes: 'Nota de Crédito / Débito',
+  excluded_subject: 'Sujeto Excluido (DTE-14)',
+  remission_note: 'Nota de Remisión (DTE-04)',
+  retention_receipt: 'Comprobante Retención 1% (DTE-07)',
+  export_invoice: 'Factura de Exportación (DTE-11)',
+  payroll_slip: 'Boleta de Pago (Nómina)',
 };
 
 function esc(val: any): string {
@@ -123,6 +138,16 @@ export function getDefaultVisualTemplate(
     branding?.accentColor ||
     (area === 'credit_notes'
       ? '#be123c'
+      : area === 'excluded_subject'
+      ? '#b45309'
+      : area === 'remission_note'
+      ? '#4338ca'
+      : area === 'retention_receipt'
+      ? '#0f766e'
+      : area === 'export_invoice'
+      ? '#0369a1'
+      : area === 'payroll_slip'
+      ? '#065f46'
       : area === 'quotations'
       ? '#1e3a8a'
       : area === 'purchases'
@@ -136,7 +161,17 @@ export function getDefaultVisualTemplate(
       : area === 'purchases'
       ? 'ORDEN DE COMPRA'
       : area === 'credit_notes'
-      ? 'NOTA DE CRÉDITO'
+      ? 'NOTA DE CRÉDITO / DÉBITO'
+      : area === 'excluded_subject'
+      ? 'FACTURA SUJETO EXCLUIDO'
+      : area === 'remission_note'
+      ? 'NOTA DE REMISIÓN'
+      : area === 'retention_receipt'
+      ? 'COMPROBANTE RETENCIÓN 1%'
+      : area === 'export_invoice'
+      ? 'FACTURA DE EXPORTACIÓN'
+      : area === 'payroll_slip'
+      ? 'BOLETA DE PAGO NÓMINA'
       : 'QUEDAN';
 
   return {
@@ -318,6 +353,130 @@ export function getDefaultVisualTemplate(
 }
 
 export function getSampleRenderData(area: VisualDocArea): VisualRenderData {
+  if (area === 'excluded_subject') {
+    return {
+      docTitle: 'FACTURA DE SUJETO EXCLUIDO (DTE-14)',
+      docNumber: 'DTE-14-M001P001-000000000000024',
+      dateStr: new Date().toLocaleDateString('es-SV'),
+      customerName: 'Carlos Alberto Méndez (Servicios Técnicos)',
+      customerNit: '04128934-5',
+      customerAddress: 'Mejicanos, San Salvador',
+      paymentMethod: 'Efectivo / Transferencia',
+      isCredit: false,
+      isCcf: false,
+      observations: 'Compra a sujeto excluido con Retención ISR 10% aplicada conforme a ley.',
+      items: [
+        { qty: 1, description: 'Servicio de mantenimiento eléctrico preventivo en bodega', sku: 'SRV-ELEC', unitPrice: 150.0, total: 150.0 },
+        { qty: 2, description: 'Transporte local de carga liviana', sku: 'SRV-FLET', unitPrice: 35.0, total: 70.0 },
+      ],
+      subtotal: 220.0,
+      iva: 0,
+      retention: 22.0,
+      total: 198.0,
+      qrData: 'https://admin.factura.gob.sv/consultaPublica?ambiente=00&codGen=DEMO-FSE-14',
+      selloMh: '2026FSE149876543210DEMO',
+      codGeneracion: 'F1E2D3C4-B5A6-4890-ABCD-123456789014',
+    };
+  }
+  if (area === 'remission_note') {
+    return {
+      docTitle: 'NOTA DE REMISIÓN ELECTRÓNICA (DTE-04)',
+      docNumber: 'DTE-04-M001P001-000000000000018',
+      dateStr: new Date().toLocaleDateString('es-SV'),
+      customerName: 'Sucursal Norte — Bodega Destino',
+      customerNit: '0614-220518-104-2',
+      customerNrc: '248910-5',
+      customerAddress: 'Bulevar Constitución, San Salvador',
+      paymentMethod: 'Traslado entre Bodegas (Título 05)',
+      isCredit: false,
+      isCcf: true,
+      observations: 'Mercadería en tránsito — No constituye factura de venta. Motorista: Juan Pérez · Placa P-948210.',
+      items: [
+        { qty: 10, description: 'Galón de Producto Base Blanco', sku: 'PROD-001', unitPrice: 18.0, total: 180.0 },
+        { qty: 20, description: 'Brocha Profesional 2"', sku: 'BRO-2P', unitPrice: 2.5, total: 50.0 },
+      ],
+      subtotal: 230.0,
+      iva: 29.9,
+      total: 259.9,
+      qrData: 'https://admin.factura.gob.sv/consultaPublica?ambiente=00&codGen=DEMO-NRE-04',
+      selloMh: '2026NRE049876543210DEMO',
+      codGeneracion: 'D4E5F6A7-B8C9-4890-ABCD-123456789004',
+    };
+  }
+  if (area === 'retention_receipt') {
+    return {
+      docTitle: 'COMPROBANTE DE RETENCIÓN 1% IVA (DTE-07)',
+      docNumber: 'DTE-07-M001P001-000000000000011',
+      dateStr: new Date().toLocaleDateString('es-SV'),
+      customerName: 'Distribuidora Comercial Aliada S.A. de C.V.',
+      customerNit: '0614-150899-102-8',
+      customerNrc: '198432-1',
+      customerAddress: 'Antiguo Cuscatlán, La Libertad',
+      paymentMethod: 'Retención 1% IVA (Código MH 22)',
+      isCredit: false,
+      isCcf: true,
+      observations: 'Retención del 1% IVA aplicada a CCF DTE-03-M001P001-000000000000845.',
+      items: [
+        { qty: 1, description: 'CCF #000845 · Monto sujeto gravado $1,250.00 (1% Retenido)', sku: 'RET-1%', unitPrice: 12.5, total: 12.5 },
+      ],
+      subtotal: 1250.0,
+      iva: 0,
+      retention: 12.5,
+      total: 12.5,
+      qrData: 'https://admin.factura.gob.sv/consultaPublica?ambiente=00&codGen=DEMO-CRE-07',
+      selloMh: '2026CRE079876543210DEMO',
+      codGeneracion: 'C7D8E9F0-A1B2-4890-ABCD-123456789007',
+    };
+  }
+  if (area === 'export_invoice') {
+    return {
+      docTitle: 'FACTURA DE EXPORTACIÓN (DTE-11)',
+      docNumber: 'DTE-11-M001P001-000000000000005',
+      dateStr: new Date().toLocaleDateString('es-SV'),
+      customerName: 'Central America Imports LLC',
+      customerNit: 'EXT-US-994812',
+      customerAddress: 'Miami, FL — ESTADOS UNIDOS',
+      paymentMethod: 'Transferencia Internacional · Incoterm EXW',
+      isCredit: false,
+      isCcf: false,
+      observations: 'Exportación gravada con 0% IVA (Código C3). País destino: Estados Unidos.',
+      items: [
+        { qty: 50, description: 'Lote Comercial Exportación Estándar', sku: 'EXP-100', unitPrice: 45.0, total: 2250.0 },
+      ],
+      subtotal: 2250.0,
+      iva: 0,
+      total: 2250.0,
+      qrData: 'https://admin.factura.gob.sv/consultaPublica?ambiente=00&codGen=DEMO-FEX-11',
+      selloMh: '2026FEX119876543210DEMO',
+      codGeneracion: 'E1F2A3B4-C5D6-4890-ABCD-123456789011',
+    };
+  }
+  if (area === 'payroll_slip') {
+    return {
+      docTitle: 'BOLETA DE PAGO DE PLANILLA',
+      docNumber: 'NOM-2026-12-001',
+      dateStr: new Date().toLocaleDateString('es-SV'),
+      customerName: 'María José López · Vendedora',
+      customerNit: '04912345-6',
+      customerAddress: 'Sucursal Principal',
+      paymentMethod: 'Depósito Bancario — Quincena / Mes',
+      isCredit: false,
+      isCcf: false,
+      observations: 'Comprobante de pago salarial conforme a Código de Trabajo de El Salvador.',
+      items: [
+        { qty: 1, description: 'Salario Base Devengado', sku: 'ING-BASE', unitPrice: 650.0, total: 650.0 },
+        { qty: 1, description: 'Bono / Comisión del Período', sku: 'ING-BONO', unitPrice: 75.0, total: 75.0 },
+        { qty: 1, description: 'Deducción ISSS (3%)', sku: 'DED-ISSS', unitPrice: -19.5, total: -19.5 },
+        { qty: 1, description: 'Deducción AFP (7.25%)', sku: 'DED-AFP', unitPrice: -47.13, total: -47.13 },
+        { qty: 1, description: 'Retención Renta (ISR)', sku: 'DED-ISR', unitPrice: -24.75, total: -24.75 },
+      ],
+      subtotal: 725.0,
+      iva: 0,
+      retention: 91.38,
+      total: 633.62,
+    };
+  }
+
   return {
     docTitle: AREA_LABELS[area].toUpperCase(),
     docNumber:
@@ -331,7 +490,7 @@ export function getSampleRenderData(area: VisualDocArea): VisualRenderData {
         ? 'NC-2026-0018'
         : 'QDN-2026-019',
     dateStr: new Date().toLocaleDateString('es-SV'),
-    customerName: area === 'purchases' ? 'Distribuidora Química Industrial S.A.' : 'Constructora El Progreso S.A. de C.V.',
+    customerName: area === 'purchases' ? 'Distribuidora Industrial S.A.' : 'Constructora El Progreso S.A. de C.V.',
     customerNit: '0614-220518-104-2',
     customerNrc: '248910-5',
     customerAddress: 'Col. Escalón, San Salvador',
@@ -343,8 +502,8 @@ export function getSampleRenderData(area: VisualDocArea): VisualRenderData {
         ? 'Motivo: Devolución de mercancías. Documento relacionado: CF-20261203-7752.'
         : 'Entrega inmediata en bodega central. Precios expresados en USD.',
     items: [
-      { qty: 2, description: 'Pintura Látex Premium Blanco Galón', sku: 'PINT-BL-1G', unitPrice: 24.5, total: 49.0 },
-      { qty: 4, description: 'Brocha Profesional 3 pulgadas', sku: 'BRO-3P', unitPrice: 3.75, total: 15.0 },
+      { qty: 2, description: 'Producto Comercial Estándar Galón', sku: 'PROD-BL-1G', unitPrice: 24.5, total: 49.0 },
+      { qty: 4, description: 'Accesorio Profesional 3 pulgadas', sku: 'ACC-3P', unitPrice: 3.75, total: 15.0 },
       { qty: 1, description: 'Sellador Acrílico Cubeta 5 Galones', sku: 'SEL-5G', unitPrice: 68.0, total: 68.0 },
     ],
     subtotal: 116.81,
