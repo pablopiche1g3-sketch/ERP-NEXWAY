@@ -6,7 +6,7 @@ const PREFIX = 'v1';
 
 /**
  * Indicates whether a dedicated DTE_VAULT_SECRET env var is configured.
- * In production, administrators should always configure DTE_VAULT_SECRET in Vercel/server env.
+ * In production, administrators should always configure DTE_VAULT_SECRET in Firebase App Hosting (Secret Manager).
  */
 export function isDedicatedVaultKeyConfigured(): boolean {
   return Boolean(process.env.DTE_VAULT_SECRET && process.env.DTE_VAULT_SECRET.trim().length >= 16);

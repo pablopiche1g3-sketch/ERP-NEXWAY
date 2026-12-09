@@ -135,7 +135,7 @@ const modules = [
     ],
     tips: [
       'Por seguridad, el Asistente de Certificación nunca puede ejecutarse en MH Producción (01).',
-      'En Vercel/producción configura la variable de entorno DTE_VAULT_SECRET para la llave maestra dedicada de la bóveda.'
+      'En Firebase App Hosting configura el secreto DTE_VAULT_SECRET (Secret Manager + apphosting.yaml) para usar una llave maestra dedicada en la bóveda.'
     ]
   },
   {

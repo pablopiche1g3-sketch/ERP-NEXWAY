@@ -708,7 +708,8 @@ export default function HaciendaSandboxPanel() {
                 <span>
                   Recomendación de producción: define la variable de entorno{' '}
                   <code className="font-mono font-semibold">DTE_VAULT_SECRET</code> (mínimo 16
-                  caracteres) en Vercel para llave maestra dedicada de la bóveda AES-256-GCM.
+                  caracteres) en Firebase App Hosting (Secret Manager / apphosting.yaml) para llave
+                  maestra dedicada de la bóveda AES-256-GCM.
                 </span>
               </div>
             )}
