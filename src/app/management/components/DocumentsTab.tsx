@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -207,6 +208,7 @@ export default function DocumentsTab() {
   const router = useRouter();
   const { toast } = useToast();
   const { user } = useUser();
+  const { cloudStorageEnabled, validateStorageUpload } = useTenantPlan();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -300,6 +302,14 @@ export default function DocumentsTab() {
 
   const handleUploadFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
+    if (!cloudStorageEnabled) {
+      toast({
+        variant: 'destructive',
+        title: 'Almacenamiento en Nube desactivado',
+        description: 'Disponible en Plan Full o activando el Plus de Almacenamiento en la Nube.',
+      });
+      return;
+    }
     setUploading(true);
     const empresaId = getEmpresaId();
     const userId = user?.id || null;
@@ -309,6 +319,16 @@ export default function DocumentsTab() {
 
     try {
       const files = Array.from(fileList);
+      const totalBytes = files.reduce((s, f) => s + f.size, 0);
+      const quotaRes = await validateStorageUpload(totalBytes);
+      if (!quotaRes.ok) {
+        toast({
+          variant: 'destructive',
+          title: 'Cuota de almacenamiento',
+          description: quotaRes.error || 'No tienes suficiente espacio disponible en tu plan.',
+        });
+        return;
+      }
       for (const file of files) {
         if (file.size > MAX_INLINE_FILE_BYTES) {
           skippedHeavy++;

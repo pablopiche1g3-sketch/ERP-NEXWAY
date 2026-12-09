@@ -453,8 +453,27 @@ export async function loadDteTransmissions(): Promise<DteTransmissionRecord[]> {
 
 export async function appendDteTransmission(record: DteTransmissionRecord): Promise<DteTransmissionRecord[]> {
   const existing = await loadDteTransmissions();
-  const filtered = existing.filter((r) => r.id !== record.id);
-  const updated = [record, ...filtered].slice(0, 100);
+  // Si el plan tiene cloud_storage_enabled = false, guardamos solo metadatos livianos (sello y código de generación)
+  // sin almacenar copias pesadas de JSON/JWS en nube (el correo DTE sigue operando normalmente).
+  const cloudStorageDisabled =
+    typeof window !== 'undefined' &&
+    window.localStorage.getItem('nexway_cloud_storage_enabled') === 'false';
+  const storedRecord: DteTransmissionRecord = cloudStorageDisabled
+    ? {
+        ...record,
+        signedJws: null,
+        dteJson: {
+          identificacion: record.dteJson?.identificacion || {
+            numeroControl: record.numeroControl,
+            codigoGeneracion: record.codigoGeneracion,
+          },
+          _storageNote: 'Respaldo JSON en nube desactivado por Plan Comercial (envío por correo activo).',
+        },
+      }
+    : record;
+
+  const filtered = existing.filter((r) => r.id !== storedRecord.id);
+  const updated = [storedRecord, ...filtered].slice(0, 100);
   await supabase.from('system_config').upsert(
     {
       key: HACIENDA_TRANSMISSIONS_KEY,

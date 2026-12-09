@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useRef } from 'react';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { 
   Building2, 
   ArrowLeft, 
@@ -92,6 +93,7 @@ interface ProjectDocument {
 export default function InstitutionalModulePage() {
   const router = useRouter();
   const { toast } = useToast();
+  const { cloudStorageEnabled, validateStorageUpload } = useTenantPlan();
   
   // Supabase Data States
   const [projects, setProjects] = useState<any[]>([]);
@@ -387,9 +389,26 @@ export default function InstitutionalModulePage() {
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!cloudStorageEnabled) {
+      toast({
+        variant: "destructive",
+        title: "Almacenamiento en Nube desactivado",
+        description: "Adjuntar archivos pesados está disponible en Plan Full o con Plus Almacenamiento.",
+      });
+      return;
+    }
+    const quotaRes = await validateStorageUpload(file.size);
+    if (!quotaRes.ok) {
+      toast({
+        variant: "destructive",
+        title: "Cuota de almacenamiento",
+        description: quotaRes.error || "Espacio insuficiente en tu plan.",
+      });
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (event) => {
       setDocFile({

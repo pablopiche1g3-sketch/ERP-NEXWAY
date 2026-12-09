@@ -131,8 +131,20 @@ export default function WarehousesAndRegistersTab() {
     if (!newBranchName.trim()) return;
     setSavingBranch(true);
     try {
-      const { error } = await supabase.from('branches').insert({ name: newBranchName.trim() });
-      if (error) throw error;
+      const { data: sess } = await supabase.auth.getSession();
+      const token = sess?.session?.access_token || '';
+      const res = await fetch('/api/branches/create', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ name: newBranchName.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || 'No se pudo crear la sucursal.');
+      }
       toast({ title: 'Sucursal Creada', description: `"${newBranchName.trim()}" registrada.` });
       setNewBranchName('');
       await loadAll();

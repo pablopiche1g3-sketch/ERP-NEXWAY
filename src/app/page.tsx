@@ -52,6 +52,7 @@ import { useRouter } from 'next/navigation';
 import { AsistenteGuiaERP } from '@/components/AsistenteGuiaERP';
 import { PwaInstallButton } from '@/components/PwaInstallButton';
 import { useBms } from '@/contexts/BmsContext';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 
 interface ModuleConfig {
   id: string;
@@ -67,6 +68,7 @@ export default function Home() {
   const router = useRouter();
   const { toast } = useToast();
   const { user, role } = useUser();
+  const { isModuleAllowed } = useTenantPlan();
   const { uiStyle } = useUiStyle();
   const isEnterprise = uiStyle === 'empresarial';
   const { tasks: bmsTasks } = useBms();
@@ -265,12 +267,14 @@ export default function Home() {
   const isUserAdmin = userRole === 'admin' || userRole === 'gerencia';
 
   const filteredModules = modulesList.filter(module => {
+    if (!isModuleAllowed(module.id)) return false;
     if (isUserAdmin) return true;
     const allowed = ROLE_PERMISSIONS[userRole] || ROLE_PERMISSIONS['pedidos'];
     return allowed.includes(module.id);
   });
 
   const hasAccess = (moduleId: string) => {
+    if (!isModuleAllowed(moduleId)) return false;
     if (isUserAdmin) return true;
     const allowed = ROLE_PERMISSIONS[userRole] || ROLE_PERMISSIONS['pedidos'];
     return allowed.includes(moduleId);

@@ -38,6 +38,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { supabase } from '@/supabase/client';
@@ -89,6 +90,7 @@ const SCALE_PX_PER_MM = 2.65; // ~572px wide for Letter (215.9mm), crisp fit in 
 
 export default function PrintDesignerTab() {
   const { toast } = useToast();
+  const { cloudStorageEnabled, validateStorageUpload } = useTenantPlan();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -332,14 +334,31 @@ export default function PrintDesignerTab() {
     });
   };
 
-  const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!cloudStorageEnabled) {
+      toast({
+        variant: 'destructive',
+        title: 'Almacenamiento en Nube desactivado',
+        description: 'La subida de imágenes/logos en la nube está disponible en Plan Full o con Plus Almacenamiento.',
+      });
+      return;
+    }
     if (file.size > 1_500_000) {
       toast({
         variant: 'destructive',
         title: 'Imagen muy pesada',
         description: 'Usa una imagen PNG/JPG menor a 1.5 MB para que imprima rápido.',
+      });
+      return;
+    }
+    const quotaRes = await validateStorageUpload(file.size);
+    if (!quotaRes.ok) {
+      toast({
+        variant: 'destructive',
+        title: 'Límite de almacenamiento',
+        description: quotaRes.error || 'Espacio insuficiente en tu plan.',
       });
       return;
     }

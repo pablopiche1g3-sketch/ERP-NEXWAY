@@ -15,9 +15,11 @@ import {
   ChevronLeft,
   Sparkles,
   Package,
-  LogOut
+  LogOut,
+  Crown
 } from 'lucide-react';
 import { useUser, getTenantName, ROLE_PERMISSIONS } from '@/supabase/use-user';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { Button } from '@/components/ui/button';
 import { useUiStyle } from '@/components/theme-provider';
 import { supabase } from '@/supabase/client';
@@ -38,6 +40,7 @@ interface SidebarProps {
 export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   const pathname = usePathname();
   const { user, role, isAdmin, permissions } = useUser();
+  const { isModuleAllowed, isSuperAdmin } = useTenantPlan();
   const { uiStyle } = useUiStyle();
   const isEnterprise = uiStyle === 'empresarial';
   const activeTenant = getTenantName();
@@ -101,9 +104,12 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
     { id: 'management', title: 'Gerencia', path: '/management', icon: <ShieldCheck size={18} className="text-violet-500 dark:text-violet-400 drop-shadow-[0_0_6px_rgba(167,139,250,0.65)]" /> },
   ];
 
-  // Permissions checking helper
+  // Permissions checking helper (Plan Feature Flags + Role Permissions)
   const filteredMenuItems = menuItems.filter(item => {
-    // If admin or gerencia, show everything
+    // Primero: respetar estrictamente los módulos activados en el Plan de la empresa
+    if (!isModuleAllowed(item.id)) return false;
+
+    // If admin or gerencia, show everything enabled by plan
     if (isAdmin || role === 'gerencia') return true;
     
     // Strict restriction for Cajero
@@ -323,6 +329,26 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
           );
         })}
       </nav>
+
+      {/* Acceso discreto exclusivo de Super Admin (solo visible si SUPER_ADMIN_EMAILS lo autoriza en servidor) */}
+      {isSuperAdmin && (
+        <div className={isCollapsed ? 'px-2 pb-2' : 'px-3 pb-2'}>
+          <Link
+            href="/superadmin"
+            title="Panel Super Admin (Plataforma)"
+            className={`flex items-center rounded-xl text-xs font-bold transition-all border ${
+              isCollapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2'
+            } ${
+              pathname.startsWith('/superadmin')
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                : 'border-amber-500/20 bg-amber-500/5 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15'
+            }`}
+          >
+            <Crown size={15} className="text-amber-500 shrink-0" />
+            {!isCollapsed && <span className="truncate">Super Admin</span>}
+          </Link>
+        </div>
+      )}
 
       {/* Profile Card / Sign Out */}
       {isCollapsed ? (

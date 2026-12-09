@@ -253,9 +253,14 @@ export function NexBotFlotante() {
         .sort((a: any, b: any) => a.stock - b.stock)
         .slice(0, 15);
 
+      const { data: sess } = await supabase.auth.getSession();
+      const accessToken = sess?.session?.access_token || '';
       const response = await fetch('/api/chat-asistente', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
         body: JSON.stringify({
           messages: updatedMessages,
           currentModule: currentModule,

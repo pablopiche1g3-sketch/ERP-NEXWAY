@@ -31,6 +31,8 @@ import {
   addPendingCreditNoteAlert,
   loadPendingCreditNoteAlerts,
 } from '@/lib/credit-note-alerts';
+import { supabase } from '@/supabase/client';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import type {
   AccountingJournalProposal,
   AccountingNcAlertProposal,
@@ -108,6 +110,7 @@ export function AccountingAiAssistant({
   onJournalPosted,
 }: AccountingAiAssistantProps) {
   const { toast } = useToast();
+  const { aiEnabled, plan, usage } = useTenantPlan();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -149,10 +152,15 @@ export function AccountingAiAssistant({
         .map(m => ({ role: m.role, text: m.text }));
 
       const liveNcAlerts = await loadPendingCreditNoteAlerts().catch(() => []);
+      const { data: sess } = await supabase.auth.getSession();
+      const accessToken = sess?.session?.access_token || '';
 
       const res = await fetch('/api/accounting/ai-assistant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
         body: JSON.stringify({
           message: trimmed,
           history: historyPayload,
@@ -263,6 +271,21 @@ export function AccountingAiAssistant({
     );
   };
 
+  if (!aiEnabled) {
+    return (
+      <div
+        title="Asistente Contable IA disponible en Plan Full o con Plus IA"
+        className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-muted-foreground/30 bg-muted/40 px-3 h-10 text-xs font-semibold text-muted-foreground"
+      >
+        <Sparkles size={13} className="opacity-60" />
+        <span>Asistente IA</span>
+        <Badge variant="outline" className="text-[9px] px-1.5 py-0 h-4">
+          Plan Full / Plus IA
+        </Badge>
+      </div>
+    );
+  }
+
   return (
     <>
       <Button
@@ -273,7 +296,7 @@ export function AccountingAiAssistant({
         <Sparkles size={14} />
         <span>{open ? 'Ocultar Guía IA' : 'Asistente Contable IA'}</span>
         <Badge className="bg-white/20 text-white border-0 text-[9px] px-1.5 py-0 h-4 font-black ml-0.5">
-          Guía
+          {usage.ai_requests_count}/{plan.ai_monthly_limit}
         </Badge>
       </Button>
 

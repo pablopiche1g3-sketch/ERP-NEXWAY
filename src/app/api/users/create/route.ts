@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { assertResourceLimitServer } from '@/lib/tenant-plan-server';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -240,7 +241,7 @@ export async function GET() {
   }
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
     if (!supabaseAdmin) {
@@ -313,6 +314,14 @@ export async function POST(request: Request) {
         );
       }
     } else {
+      const limitCheck = await assertResourceLimitServer(request, 'users');
+      if (!limitCheck.allowed) {
+        return NextResponse.json(
+          { error: limitCheck.message, code: limitCheck.code },
+          { status: 403 }
+        );
+      }
+
       const effectivePassword =
         password && password.toString().trim().length >= 6
           ? password.toString().trim()

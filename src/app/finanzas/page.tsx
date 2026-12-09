@@ -31,8 +31,10 @@ import {
 import { ModeToggle } from '@/components/mode-toggle';
 import { supabase } from '@/supabase/client';
 import { loadBankAccountsForTreasury } from '@/lib/treasury-documents';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 
 function FinanzasContent() {
+  const { payrollEnabled } = useTenantPlan();
   const searchParams = useSearchParams();
   const queryTab = searchParams?.get('tab');
   const [activeTab, setActiveTab] = useState(queryTab || 'cxc');
@@ -230,12 +232,14 @@ function FinanzasContent() {
           >
             <TrendingUp size={14} /> 5. Flujo de Caja (Cash Flow)
           </TabsTrigger>
-          <TabsTrigger
-            value="payroll"
-            className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-          >
-            <Users size={14} /> 6. Nómina, Bonos & Anticipos
-          </TabsTrigger>
+          {payrollEnabled && (
+            <TabsTrigger
+              value="payroll"
+              className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
+            >
+              <Users size={14} /> 6. Nómina, Bonos & Anticipos
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="cxc" className="space-y-4 outline-none">

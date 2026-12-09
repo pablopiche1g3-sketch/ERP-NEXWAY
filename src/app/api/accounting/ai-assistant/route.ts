@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { assertAndConsumeAiQuotaServer } from '@/lib/tenant-plan-server';
 
 export interface AccountingProposalLine {
   account_code: string;
@@ -342,6 +343,19 @@ export async function POST(req: NextRequest) {
   let message = '';
   let context: AccountingContextPayload = {};
   try {
+    const quotaCheck = await assertAndConsumeAiQuotaServer(req);
+    if (!quotaCheck.allowed) {
+      return NextResponse.json(
+        {
+          error: quotaCheck.message,
+          code: quotaCheck.code,
+          reply: `🔒 ${quotaCheck.message}`,
+          proposal: null,
+        },
+        { status: 403 }
+      );
+    }
+
     const body = await req.json();
     message = String(body?.message || '').trim();
     const history = Array.isArray(body?.history) ? body.history.slice(-6) : [];

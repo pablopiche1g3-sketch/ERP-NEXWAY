@@ -3,6 +3,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import * as XLSX from 'xlsx';
 import zlib from 'zlib';
 import type { CrmPromotion } from '@/lib/crm-promotions';
+import { assertAndConsumeAiQuotaServer } from '@/lib/tenant-plan-server';
 
 /**
  * Extrae texto limpio de un archivo Word (.docx) leyendo word/document.xml
@@ -191,6 +192,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: 'No se pudo extraer texto legible del documento. Usa un archivo .xlsx, .csv, .docx o pega el texto de las promociones.' },
         { status: 400 }
+      );
+    }
+
+    const quotaCheck = await assertAndConsumeAiQuotaServer(req);
+    if (!quotaCheck.allowed) {
+      return NextResponse.json(
+        { error: quotaCheck.message, code: quotaCheck.code },
+        { status: 403 }
       );
     }
 
