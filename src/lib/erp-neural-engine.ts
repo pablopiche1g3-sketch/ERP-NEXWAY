@@ -92,8 +92,13 @@ function runChurnNeuralNetwork(x: [number, number, number, number]): number {
   return Number((sigmoid(zOut) * 100).toFixed(1));
 }
 
-export function computeCustomerChurnScores(sales: any[]): NeuralChurnPrediction[] {
+export function computeCustomerChurnScores(
+  sales: any[],
+  cxcPaidBySale: Record<string, number> = {},
+  followUpsMap: Record<string, { promiseDate?: string; note?: string; level?: string }> = {}
+): NeuralChurnPrediction[] {
   const now = Date.now();
+  const todayIso = new Date().toISOString().slice(0, 10);
   const byCustomer = new Map<
     string,
     { dates: number[]; amounts: number[]; pendingCredit: number }
@@ -112,8 +117,12 @@ export function computeCustomerChurnScores(sales: any[]): NeuralChurnPrediction[
     const entry = byCustomer.get(name) || { dates: [], amounts: [], pendingCredit: 0 };
     entry.dates.push(ts);
     entry.amounts.push(total);
-    if (status === 'PENDIENTE') {
-      entry.pendingCredit += total;
+    const pm = String(s.payment_method || '').toLowerCase();
+    const isCreditSale = status === 'PENDIENTE' || pm.includes('credito') || pm.includes('crédito');
+    if (isCreditSale && status !== 'PAGADO') {
+      const paid = Number(cxcPaidBySale[s.id] || 0);
+      const netBal = Math.max(0, total - paid);
+      if (netBal > 0.01) entry.pendingCredit += netBal;
     }
     byCustomer.set(name, entry);
   }
@@ -151,8 +160,12 @@ export function computeCustomerChurnScores(sales: any[]): NeuralChurnPrediction[
     const recentCount = paired.filter((p) => (now - p.t) / 86400000 <= 45).length;
     const recencyPenalty = clamp01(1 - recentCount / 3);
 
-    // Feature 4: Exposición crediticia pendiente
-    const creditExposure = clamp01(data.pendingCredit / Math.max(100, totalSpent));
+    // Feature 4: Exposición crediticia neta real + penalización por promesa de pago vencida
+    const fu = followUpsMap[customerName.toLowerCase()];
+    const hasBrokenPromise = Boolean(fu?.promiseDate && fu.promiseDate < todayIso && data.pendingCredit > 0.01);
+    const creditExposure = clamp01(
+      data.pendingCredit / Math.max(100, totalSpent) + (hasBrokenPromise ? 0.35 : 0)
+    );
 
     const churnProbability = runChurnNeuralNetwork([
       inactivityRatio,
@@ -165,7 +178,9 @@ export function computeCustomerChurnScores(sales: any[]): NeuralChurnPrediction[
       churnProbability >= 68 ? 'CRITICO' : churnProbability >= 45 ? 'ALERTA' : 'ESTABLE';
 
     let dominantReason = 'Comportamiento de compra saludable';
-    if (inactivityRatio >= 0.55) {
+    if (hasBrokenPromise) {
+      dominantReason = `Promesa de pago vencida (${fu?.promiseDate}) con saldo neto $${data.pendingCredit.toFixed(2)}`;
+    } else if (inactivityRatio >= 0.55) {
       dominantReason = `${Math.round(daysSinceLast)} días sin comprar (su ritmo normal es cada ${Math.round(avgFrequencyDays)}d)`;
     } else if (creditExposure >= 0.45) {
       dominantReason = 'Saldo pendiente en crédito podría estar frenando recompras';
@@ -422,14 +437,19 @@ export interface CreditDefaultRiskPrediction {
   totalPending: number;
   creditLimit: number;
   utilizationPct: number;
+  brokenPromise?: boolean;
+  promiseDate?: string;
   reason: string;
 }
 
 export function computeCreditDefaultRiskScores(
   sales: any[],
-  customers: any[] = []
+  customers: any[] = [],
+  cxcPaidBySale: Record<string, number> = {},
+  followUpsMap: Record<string, { promiseDate?: string; note?: string; level?: string }> = {}
 ): CreditDefaultRiskPrediction[] {
   const now = Date.now();
+  const todayIso = new Date().toISOString().slice(0, 10);
   const custMap = new Map<string, any>();
   for (const c of customers || []) {
     if (c?.name) custMap.set(String(c.name).trim().toLowerCase(), c);
@@ -445,12 +465,18 @@ export function computeCreditDefaultRiskScores(
     const name = String(s.customer_name || s.customer || '').trim();
     if (!name || name.toLowerCase() === 'consumidor final') continue;
 
+    // Restar abonos reales (Recibos REC / cxc_payments_registry)
+    const grossTotal = Number(s.total || 0);
+    const paidAmt = Number(cxcPaidBySale[s.id] || 0);
+    const netBalance = Math.max(0, grossTotal - paidAmt);
+    if (netBalance <= 0.01) continue;
+
     const cust = custMap.get(name.toLowerCase());
     const termDays = Number(cust?.credit_days || 30);
     const ageDays = Math.max(0, (now - new Date(s.created_at || s.timestamp || 0).getTime()) / 86400000);
     const cur = byCust.get(name) || { open: 0, overdue: 0, pendingAmt: 0, maxAge: 0 };
     cur.open += 1;
-    cur.pendingAmt += Number(s.total || 0);
+    cur.pendingAmt += netBalance;
     if (ageDays > termDays) cur.overdue += 1;
     if (ageDays > cur.maxAge) cur.maxAge = ageDays;
     byCust.set(name, cur);
@@ -462,18 +488,23 @@ export function computeCreditDefaultRiskScores(
     const limit = Number(cust?.credit_limit || 0);
     const termDays = Number(cust?.credit_days || 30);
     const utilizationPct = limit > 0 ? Math.min(200, (d.pendingAmt / limit) * 100) : d.pendingAmt > 0 ? 100 : 0;
+    const fu = followUpsMap[customerName.toLowerCase()];
+    const brokenPromise = Boolean(fu?.promiseDate && fu.promiseDate < todayIso);
 
-    // Red neuronal compacta (3 entradas -> sigmoide) para probabilidad de mora
+    // Red neuronal compacta (4 entradas -> sigmoide) para probabilidad de mora real
     const fOverdue = clamp01(d.overdue / Math.max(1, d.open));
     const fAge = clamp01(d.maxAge / (termDays * 2));
     const fUtil = clamp01(utilizationPct / 120);
-    const z = 2.4 * fOverdue + 1.9 * fAge + 1.2 * fUtil - 2.2;
+    const fPromise = brokenPromise ? 1 : 0;
+    const z = 2.4 * fOverdue + 1.9 * fAge + 1.2 * fUtil + 0.95 * fPromise - 2.2;
     const defaultRiskPct = Number((sigmoid(z) * 100).toFixed(1));
     const riskLevel: CreditDefaultRiskPrediction['riskLevel'] =
       defaultRiskPct >= 65 ? 'ALTO' : defaultRiskPct >= 38 ? 'MEDIO' : 'BAJO';
 
     let reason = 'Cartera dentro del plazo acordado';
-    if (d.overdue > 0) {
+    if (brokenPromise) {
+      reason = `Promesa de pago incumplida (${fu?.promiseDate}) · Saldo neto $${d.pendingAmt.toFixed(2)}`;
+    } else if (d.overdue > 0) {
       reason = `${d.overdue} factura(s) vencida(s), antigüedad máx. ${Math.round(d.maxAge)} días`;
     } else if (utilizationPct >= 85 && limit > 0) {
       reason = `Uso de cupo en ${utilizationPct.toFixed(0)}% (cerca del límite)`;
@@ -488,11 +519,139 @@ export function computeCreditDefaultRiskScores(
       totalPending: Number(d.pendingAmt.toFixed(2)),
       creditLimit: limit,
       utilizationPct: Number(utilizationPct.toFixed(1)),
+      brokenPromise,
+      promiseDate: fu?.promiseDate,
       reason,
     });
   }
 
   return list.sort((a, b) => b.defaultRiskPct - a.defaultRiskPct);
+}
+
+export interface NeuralTreasuryForecast {
+  bankBalance: number;
+  netCxcTotal: number;
+  netCxpTotal: number;
+  authorizedCxpTotal: number;
+  expectedCxcIn7d: number;
+  expectedCxcIn30d: number;
+  expectedCxpOut7d: number;
+  expectedCxpOut30d: number;
+  projectedCash7d: number;
+  projectedCash30d: number;
+  brokenPromisesCount: number;
+  liquidityStatus: 'SALUDABLE' | 'AJUSTADA' | 'RIESGO_CAJA';
+}
+
+export function computeNeuralTreasuryForecast(params: {
+  bankBalance: number;
+  sales: any[];
+  purchases: any[];
+  cxcPaidBySale: Record<string, number>;
+  cxpPaidByPurchase: Record<string, number>;
+  cxpAuthMap: Record<string, any>;
+  followUpsMap: Record<string, { promiseDate?: string; note?: string; level?: string }>;
+  forecastSales7d: number;
+  forecastSales30d: number;
+}): NeuralTreasuryForecast {
+  const {
+    bankBalance,
+    sales,
+    purchases,
+    cxcPaidBySale,
+    cxpPaidByPurchase,
+    cxpAuthMap,
+    followUpsMap,
+    forecastSales7d,
+    forecastSales30d,
+  } = params;
+  const now = Date.now();
+  const dayMs = 86400000;
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  // Proporción histórica de ventas de contado (para proyectar flujo de caja directo de nuevas ventas)
+  let totalValid = 0;
+  let cashValid = 0;
+  let netCxcTotal = 0;
+  let expectedCxcIn7d = 0;
+  let expectedCxcIn30d = 0;
+
+  for (const s of sales || []) {
+    const st = String(s.status || '').toUpperCase();
+    if (st.includes('ANUL') || st.includes('CANCEL')) continue;
+    const total = Number(s.total || 0);
+    totalValid += total;
+    const pm = String(s.payment_method || '').toLowerCase();
+    const isCredit = pm.includes('credito') || pm.includes('crédito') || st === 'PENDIENTE';
+    if (!isCredit) {
+      cashValid += total;
+      continue;
+    }
+    if (st === 'PAGADO') continue;
+    const bal = Math.max(0, total - Number(cxcPaidBySale[s.id] || 0));
+    if (bal <= 0.01) continue;
+    netCxcTotal += bal;
+
+    const ageDays = Math.max(0, (now - new Date(s.created_at || now).getTime()) / dayMs);
+    const daysOverdue = ageDays - 30;
+    // Probabilidad ponderada de recuperación según tramo de Aging (SAP/Odoo heuristic)
+    const recoveryProb =
+      daysOverdue <= 0 ? 0.92 : daysOverdue <= 30 ? 0.78 : daysOverdue <= 60 ? 0.58 : daysOverdue <= 90 ? 0.35 : 0.18;
+    if (daysOverdue >= -7) expectedCxcIn7d += bal * recoveryProb * 0.6;
+    expectedCxcIn30d += bal * recoveryProb;
+  }
+
+  let netCxpTotal = 0;
+  let authorizedCxpTotal = 0;
+  let expectedCxpOut7d = 0;
+  let expectedCxpOut30d = 0;
+
+  for (const p of purchases || []) {
+    if (String(p.payment_status || '').toUpperCase() === 'PAGADO') continue;
+    const pm = String(p.payment_method || '').toLowerCase();
+    const st = String(p.status || '').toUpperCase();
+    const pst = String(p.payment_status || '').toUpperCase();
+    if (!pm.includes('credito') && !pm.includes('crédito') && st !== 'PENDIENTE' && pst !== 'PENDIENTE') continue;
+    const bal = Math.max(0, Number(p.total || 0) - Number(cxpPaidByPurchase[p.id] || 0));
+    if (bal <= 0.01) continue;
+    netCxpTotal += bal;
+    const isAuth = Boolean(cxpAuthMap[p.id]?.authorized);
+    if (isAuth) authorizedCxpTotal += bal;
+    const termDays = Number(p.credit_days || 30);
+    const dueMs = new Date(p.created_at || now).getTime() + termDays * dayMs;
+    if (isAuth || dueMs <= now + 7 * dayMs) expectedCxpOut7d += bal;
+    if (isAuth || dueMs <= now + 30 * dayMs) expectedCxpOut30d += bal;
+  }
+
+  const cashShare = totalValid > 0 ? clamp01(cashValid / totalValid) : 0.7;
+  const projectedCash7d = Number(
+    (bankBalance + forecastSales7d * cashShare + expectedCxcIn7d - expectedCxpOut7d).toFixed(2)
+  );
+  const projectedCash30d = Number(
+    (bankBalance + forecastSales30d * cashShare + expectedCxcIn30d - expectedCxpOut30d).toFixed(2)
+  );
+
+  const brokenPromisesCount = Object.values(followUpsMap || {}).filter(
+    (f) => f?.promiseDate && f.promiseDate < todayIso
+  ).length;
+
+  const liquidityStatus: NeuralTreasuryForecast['liquidityStatus'] =
+    projectedCash7d < 0 ? 'RIESGO_CAJA' : projectedCash7d < expectedCxpOut7d * 0.5 ? 'AJUSTADA' : 'SALUDABLE';
+
+  return {
+    bankBalance: Number(bankBalance.toFixed(2)),
+    netCxcTotal: Number(netCxcTotal.toFixed(2)),
+    netCxpTotal: Number(netCxpTotal.toFixed(2)),
+    authorizedCxpTotal: Number(authorizedCxpTotal.toFixed(2)),
+    expectedCxcIn7d: Number(expectedCxcIn7d.toFixed(2)),
+    expectedCxcIn30d: Number(expectedCxcIn30d.toFixed(2)),
+    expectedCxpOut7d: Number(expectedCxpOut7d.toFixed(2)),
+    expectedCxpOut30d: Number(expectedCxpOut30d.toFixed(2)),
+    projectedCash7d,
+    projectedCash30d,
+    brokenPromisesCount,
+    liquidityStatus,
+  };
 }
 
 export interface AbcProductItem {

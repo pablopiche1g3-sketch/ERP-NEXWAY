@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useMemo, ReactNode } from 'react';
 import { supabase } from '@/supabase/client';
+import { loadLinkableSupplySkus, loadProductFractionRules } from '@/lib/product-fraction-rules';
 
 export const logNexbotEvent = async (modulo: string, tipo_evento: string, payload: any, descripcion: string) => {
   try {
@@ -469,9 +470,31 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         if (row?.sku) soldSkuSet.add(row.sku);
       });
 
+      const [linkableSkus, fractionRulesMap] = await Promise.all([
+        loadLinkableSupplySkus().catch(() => []),
+        loadProductFractionRules().catch(() => ({} as Record<string, any>)),
+      ]);
+      const linkedSupplySet = new Set<string>(linkableSkus.map((s) => String(s).trim().toUpperCase()));
+      Object.values(fractionRulesMap || {}).forEach((rule: any) => {
+        if (rule?.defaultSupplies?.packageSku) linkedSupplySet.add(String(rule.defaultSupplies.packageSku).trim().toUpperCase());
+        if (rule?.defaultSupplies?.capSku) linkedSupplySet.add(String(rule.defaultSupplies.capSku).trim().toUpperCase());
+        if (rule?.defaultSupplies?.extraSku) linkedSupplySet.add(String(rule.defaultSupplies.extraSku).trim().toUpperCase());
+        (rule?.enabledFractions || []).forEach((f: any) => {
+          if (f?.fixedSupplies?.packageSku) linkedSupplySet.add(String(f.fixedSupplies.packageSku).trim().toUpperCase());
+          if (f?.fixedSupplies?.capSku) linkedSupplySet.add(String(f.fixedSupplies.capSku).trim().toUpperCase());
+          if (f?.fixedSupplies?.extraSku) linkedSupplySet.add(String(f.fixedSupplies.extraSku).trim().toUpperCase());
+        });
+      });
+
       const stagnantProductsList: StagnantProductItem[] = [];
       allInventory.forEach((p: any) => {
-        if (!p?.sku) return;
+        if (!p?.sku || p.is_service) return;
+        const skuUp = String(p.sku).trim().toUpperCase();
+        if (linkedSupplySet.has(skuUp) || isManufacturedSku(p)) return;
+        const catNorm = String(p.category || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const typeNorm = String(p.product_type || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        if (catNorm.includes('insumo') || catNorm.includes('envase') || typeNorm.includes('insumo') || typeNorm.includes('envase')) return;
+
         const stockVal = skuStockMap[p.sku] || 0;
         if (stockVal >= 1 && !soldSkuSet.has(p.sku)) {
           const unitPrice = parseFloat(p.price) || 0;

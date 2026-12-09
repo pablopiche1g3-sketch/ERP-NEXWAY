@@ -305,7 +305,13 @@ export async function POST(request: Request) {
       if (password && password.toString().trim().length >= 6) {
         updatePayload.password = password.toString().trim();
       }
-      await supabaseAdmin.auth.admin.updateUserById(targetUserId, updatePayload);
+      const { error: updateAuthErr } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, updatePayload);
+      if (updateAuthErr) {
+        return NextResponse.json(
+          { error: `No se pudo actualizar la contraseña/datos en Auth: ${updateAuthErr.message}` },
+          { status: 400 }
+        );
+      }
     } else {
       const effectivePassword =
         password && password.toString().trim().length >= 6

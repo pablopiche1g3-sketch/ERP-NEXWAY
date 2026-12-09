@@ -1584,6 +1584,60 @@ export default function ManagementPage() {
                 </>
               )}
             </TabsList>
+
+            {/* Guía rápida de 1 línea: ¿Para qué sirve esta sección de Gerencia? */}
+            {(() => {
+              const TAB_PURPOSE: Record<string, { title: string; desc: string }> = {
+                metrics: {
+                  title: 'Métricas Rápidas',
+                  desc: 'Resumen inmediato de ventas del día, márgenes y foco comercial para revisión rápida.',
+                },
+                'bms-command': {
+                  title: 'Centro de Comando BMS',
+                  desc: 'Torre de control unificada: coordina Abastecimiento, Traslados entre Tiendas, Créditos CXC/CXP y Notas de Crédito.',
+                },
+                analytics: {
+                  title: 'Análisis Profundo CRM / BMS y Red Neuronal',
+                  desc: 'Pronósticos de ventas, rotación por bodega, riesgo de abandono de clientes y predicción de liquidez.',
+                },
+                'approvals-audit': {
+                  title: 'Aprobaciones y Auditoría',
+                  desc: 'Bitácora de acciones sensibles (cortes, autorizaciones de crédito/PIN y cambios de precios).',
+                },
+                company: {
+                  title: 'Perfil de Empresa & Nube',
+                  desc: 'Datos fiscales (NIT, NRC, giro, dirección) para facturas DTE y respaldo en la nube.',
+                },
+                branches: {
+                  title: 'Sucursales, Bodegas y Cajas',
+                  desc: 'Administra tus tiendas, bodegas de inventario y cajas POS habilitadas.',
+                },
+                'print-designer': {
+                  title: 'Diseñador de Impresión',
+                  desc: 'Personaliza logo, colores y formatos de facturas, cotizaciones, recibos y guías.',
+                },
+                documental: {
+                  title: 'Bóveda Documental',
+                  desc: 'Archivo central de DTE JSON, PDFs emitidos y respaldos tributarios.',
+                },
+                gmail: {
+                  title: 'Auditoría Gmail',
+                  desc: 'Revisión y sincronización de correos con DTE recibidos de proveedores.',
+                },
+                permissions: {
+                  title: 'Control de Usuarios, PIN y Accesos',
+                  desc: 'Crea usuarios, cambia contraseñas y configura el PIN de seguridad usado en POS, Créditos y Finanzas.',
+                },
+              };
+              const info = TAB_PURPOSE[currentTab];
+              if (!info) return null;
+              return (
+                <div className="px-3.5 py-2 rounded-xl border border-border/70 bg-muted/30 text-[11px] text-muted-foreground flex flex-wrap items-center gap-1.5">
+                  <strong className="text-foreground">{info.title}:</strong>
+                  <span>{info.desc}</span>
+                </div>
+              );
+            })()}
           </div>
 
           {/* pestaña: CENTRO DE COMANDO BMS */}

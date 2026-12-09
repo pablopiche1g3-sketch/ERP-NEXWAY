@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { saveManagerCreditPin } from '@/lib/credit-authorization';
 import { 
   Users, 
   UserPlus, 
@@ -31,7 +32,9 @@ import {
   Trash2,
   Building2,
   Store,
-  TrendingUp
+  TrendingUp,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 
 export interface ModuleDefinition {
@@ -201,6 +204,7 @@ export default function UserAccessManagementTab() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [pinCode, setPinCode] = useState('1234');
   const [role, setRole] = useState('cajero');
   const [branchId, setBranchId] = useState<string>('__none');
@@ -422,10 +426,24 @@ export default function UserAccessManagementTab() {
       ? email.toLowerCase().trim()
       : `${email.toLowerCase().trim().replace(/\s+/g, '.')}@nexway.local`;
 
+    const cleanPin = pinCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanPin.length < 4) {
+      toast({ variant: 'destructive', title: 'PIN Inválido', description: 'El PIN de seguridad debe tener al menos 4 dígitos numéricos.' });
+      return;
+    }
+
+    const cleanPassword = password.trim();
+    if (cleanPassword.length > 0 && cleanPassword.length < 6) {
+      toast({ variant: 'destructive', title: 'Contraseña muy corta', description: 'La contraseña debe tener al menos 6 caracteres.' });
+      return;
+    }
+
     const resolvedBranchId = branchId && branchId !== '__none' ? branchId : null;
     const resolvedStationId = stationId && stationId !== '__none' ? stationId : null;
 
     let savedId = editingUserId || 'usr_' + Date.now();
+    let apiSucceeded = false;
+    let passwordUpdatedDirectly = false;
 
     try {
       const res = await fetch('/api/users/create', {
@@ -435,11 +453,11 @@ export default function UserAccessManagementTab() {
           email: formattedEmail,
           username: formattedEmail.split('@')[0],
           full_name: fullName.trim(),
-          password: password && password.trim().length >= 6 ? password.trim() : undefined,
+          password: cleanPassword.length >= 6 ? cleanPassword : undefined,
           role,
           branch_id: resolvedBranchId,
           station_id: resolvedStationId,
-          pin_code: pinCode || '1234',
+          pin_code: cleanPin,
           status: 'ACTIVO',
           allowed_modules: selectedModules,
           allowed_tabs: selectedTabs,
@@ -448,13 +466,25 @@ export default function UserAccessManagementTab() {
       const json = await res.json();
       if (res.ok && json?.user?.id) {
         savedId = json.user.id;
+        apiSucceeded = true;
       } else if (!res.ok && json?.error) {
-        toast({ variant: 'destructive', title: 'Advertencia', description: json.error });
+        console.warn('Fallback directo tras aviso de /api/users/create:', json.error);
       }
     } catch (e) {
       console.error('Error invocando /api/users/create:', e);
     }
 
+    // Respaldo garantizado: si el usuario edita su PROPIA contraseña, actualizar directamente vía Supabase Auth
+    try {
+      const { data: currentAuth } = await supabase.auth.getUser();
+      const myEmail = (currentAuth?.user?.email || '').toLowerCase().trim();
+      if (cleanPassword.length >= 6 && myEmail && myEmail === formattedEmail) {
+        const { error: selfPassErr } = await supabase.auth.updateUser({ password: cleanPassword });
+        if (!selfPassErr) passwordUpdatedDirectly = true;
+      }
+    } catch {}
+
+    // Respaldo garantizado en Supabase (profiles + system_config.app_users_registry) para que el PIN nunca se pierda al recargar
     const newUser: AppUser = {
       id: savedId,
       username: formattedEmail.split('@')[0],
@@ -463,13 +493,81 @@ export default function UserAccessManagementTab() {
       role: role,
       branch_id: resolvedBranchId,
       station_id: resolvedStationId,
-      pin_code: pinCode || '1234',
+      pin_code: cleanPin,
       status: 'active',
       allowed_modules: selectedModules,
       allowed_tabs: selectedTabs,
       last_device: 'Computadora Registrada',
       last_login: new Date().toISOString()
     };
+
+    try {
+      const { data: existingProf } = await supabase
+        .from('profiles')
+        .select('id, permissions')
+        .eq('email', formattedEmail)
+        .maybeSingle();
+
+      if (existingProf?.id) {
+        savedId = existingProf.id;
+        newUser.id = existingProf.id;
+        const prevPerms = existingProf.permissions && typeof existingProf.permissions === 'object' ? existingProf.permissions : {};
+        await supabase
+          .from('profiles')
+          .update({
+            role,
+            branch_id: resolvedBranchId,
+            permissions: {
+              ...prevPerms,
+              full_name: fullName.trim(),
+              pin_code: cleanPin,
+              status: 'ACTIVO',
+              modules: selectedModules,
+              tabs: selectedTabs,
+              branch_id: resolvedBranchId,
+              station_id: resolvedStationId,
+            },
+          })
+          .eq('id', existingProf.id);
+      }
+
+      const { data: regCfg } = await supabase
+        .from('system_config')
+        .select('value')
+        .eq('key', 'app_users_registry')
+        .maybeSingle();
+      const regList: any[] = Array.isArray(regCfg?.value) ? [...regCfg.value] : [];
+      const regEntry = {
+        id: savedId,
+        email: formattedEmail,
+        username: newUser.username,
+        full_name: newUser.full_name,
+        name: newUser.full_name,
+        role,
+        branch_id: resolvedBranchId,
+        station_id: resolvedStationId,
+        pin_code: cleanPin,
+        status: 'ACTIVO',
+        allowed_modules: selectedModules,
+        allowed_tabs: selectedTabs,
+        updated_at: new Date().toISOString(),
+      };
+      const rIdx = regList.findIndex((r: any) => (r?.email || '').toLowerCase() === formattedEmail);
+      if (rIdx >= 0) regList[rIdx] = { ...regList[rIdx], ...regEntry };
+      else regList.unshift(regEntry);
+
+      await supabase
+        .from('system_config')
+        .upsert({ key: 'app_users_registry', value: regList }, { onConflict: 'key' });
+
+      // Si es Administrador / Gerencia, sincronizar también con el PIN maestro de autorizaciones (Finanzas / Créditos)
+      const normRole = role.toLowerCase();
+      if (['admin', 'administrador', 'gerencia'].includes(normRole)) {
+        await saveManagerCreditPin(cleanPin).catch(() => {});
+      }
+    } catch (syncErr) {
+      console.warn('Advertencia sincronizando perfil/PIN en Supabase:', syncErr);
+    }
 
     const existingIdx = users.findIndex(
       u => u.id === editingUserId || u.id === savedId || u.email.toLowerCase() === formattedEmail
@@ -482,9 +580,16 @@ export default function UserAccessManagementTab() {
     setUsers(updated);
     localStorage.setItem('nexway_app_users', JSON.stringify(updated));
 
+    const passNote =
+      cleanPassword.length >= 6
+        ? apiSucceeded || passwordUpdatedDirectly
+          ? ' Contraseña actualizada en Auth ✓.'
+          : ' (Para cambiar contraseña de terceros verifica SUPABASE_SERVICE_ROLE_KEY en Vercel).'
+        : '';
+
     toast({
-      title: editingUserId ? 'Accesos Actualizados' : 'Nuevo Usuario Creado',
-      description: `Se guardó ${newUser.full_name} (${newUser.email}) con ${selectedModules.length} módulos y ${selectedTabs.length} pestañas autorizadas.`
+      title: editingUserId ? 'Usuario y PIN Guardados ✓' : 'Nuevo Usuario Creado ✓',
+      description: `Se guardó ${newUser.full_name} con PIN ${cleanPin} activo para POS, Créditos y Finanzas.${passNote}`
     });
 
     setIsModalOpen(false);
@@ -829,13 +934,15 @@ export default function UserAccessManagementTab() {
               </div>
 
               <div className="space-y-1">
-                <Label className="text-xs font-bold">PIN POS (4 dígitos)</Label>
+                <Label className="text-xs font-bold">PIN de Seguridad (POS · Finanzas · Créditos)</Label>
                 <Input
+                  type="text"
+                  inputMode="numeric"
                   value={pinCode}
-                  onChange={e => setPinCode(e.target.value)}
-                  maxLength={4}
-                  placeholder="1234"
-                  className="text-xs h-9 rounded-xl font-mono font-bold text-center"
+                  onChange={e => setPinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  maxLength={6}
+                  placeholder="Ej. 2026"
+                  className="text-xs h-9 rounded-xl font-mono font-bold text-center tracking-widest"
                 />
               </div>
             </div>
@@ -879,14 +986,36 @@ export default function UserAccessManagementTab() {
               </div>
 
               <div className="space-y-1">
-                <Label className="text-xs font-bold">Contraseña (Opcional)</Label>
-                <Input
-                  type="password"
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  placeholder={editingUserId ? 'Dejar vacío para no cambiar' : 'Mín. 6 caracteres'}
-                  className="text-xs h-9 rounded-xl"
-                />
+                <Label className="text-xs font-bold flex items-center justify-between">
+                  <span>{editingUserId ? 'Nueva Contraseña (Opcional)' : 'Contraseña *'}</span>
+                  {editingUserId && (
+                    <span className="text-[9.5px] font-semibold text-emerald-600 dark:text-emerald-400">
+                      Activa (encriptada)
+                    </span>
+                  )}
+                </Label>
+                <div className="relative">
+                  <Input
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                    placeholder={editingUserId ? 'Vacío = mantener actual' : 'Mín. 6 caracteres'}
+                    className="text-xs h-9 rounded-xl pr-9"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    title={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                  >
+                    {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+                {editingUserId && (
+                  <p className="text-[9.5px] text-muted-foreground leading-tight">
+                    Por seguridad no se muestra la clave actual; escribe una nueva (mín. 6) solo para cambiarla.
+                  </p>
+                )}
               </div>
             </div>
 

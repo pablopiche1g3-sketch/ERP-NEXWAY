@@ -29,7 +29,7 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
-import { loadManagerCreditPin } from '@/lib/credit-authorization';
+import { verifySecurityPin } from '@/lib/credit-authorization';
 import {
   buildTreasuryReceiptHtml,
   loadPrintBranding,
@@ -436,7 +436,7 @@ export default function CxpTab() {
   const [authPinInput, setAuthPinInput] = useState('');
   const [verifyingAuthPin, setVerifyingAuthPin] = useState(false);
 
-  const commitAuthorizeToggle = async (purchase: any) => {
+  const commitAuthorizeToggle = async (purchase: any, authorizerName?: string) => {
     const isCurrentlyAuth = Boolean(authMap[purchase.id]?.authorized);
     const nextAuthMap: Record<string, PaymentAuthEntry> = { ...authMap };
     if (isCurrentlyAuth) {
@@ -445,7 +445,7 @@ export default function CxpTab() {
       nextAuthMap[purchase.id] = {
         authorized: true,
         authorizedAt: new Date().toISOString(),
-        authorizedBy: 'Autorizado con PIN',
+        authorizedBy: authorizerName || 'Autorizado con PIN',
       };
     }
 
@@ -480,19 +480,19 @@ export default function CxpTab() {
     if (!pendingAuthPurchase) return;
     setVerifyingAuthPin(true);
     try {
-      const expectedPin = await loadManagerCreditPin();
-      if (authPinInput.trim() !== expectedPin) {
+      const check = await verifySecurityPin(authPinInput);
+      if (!check.valid) {
         toast({
           variant: 'destructive',
           title: 'PIN Incorrecto',
-          description: 'Ingresa el PIN de seguridad correcto para autorizar este pago.',
+          description: 'Ingresa tu PIN de usuario (o el PIN de Gerencia configurado en Gestión de Usuarios).',
         });
         return;
       }
       const target = pendingAuthPurchase;
       setPendingAuthPurchase(null);
       setAuthPinInput('');
-      await commitAuthorizeToggle(target);
+      await commitAuthorizeToggle(target, check.authorizedByName);
     } finally {
       setVerifyingAuthPin(false);
     }

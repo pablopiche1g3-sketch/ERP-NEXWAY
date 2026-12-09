@@ -144,6 +144,7 @@ import {
   loadManagerCreditPin,
   logCreditOverrideAudit,
   saveManagerCreditPin,
+  verifySecurityPin,
 } from '@/lib/credit-authorization';
 import { Textarea } from '@/components/ui/textarea';
 import { useStation } from './components/use-station';
@@ -2642,19 +2643,19 @@ export default function BillingPage() {
         approverName = me?.full_name || user?.email || 'Administrador';
         approverEmail = user?.email || 'admin@nexway.sv';
       } else {
-        const expectedPin = await loadManagerCreditPin();
-        if (authManagerPin.trim() !== expectedPin) {
+        const pinCheck = await verifySecurityPin(authManagerPin, user?.email);
+        if (!pinCheck.valid) {
           toast({
             variant: 'destructive',
-            title: 'PIN de Gerencia Incorrecto',
-            description: 'Solicite el PIN correcto al Encargado o Administrador.',
+            title: 'PIN de Seguridad Incorrecto',
+            description: 'Solicite el PIN correcto al Encargado o Administrador (Gestión de Usuarios).',
           });
           setAuthorizingCredit(false);
           return;
         }
         const selectedMgr = appUsersList.find((u) => u.email === authManagerEmail);
-        approverName = selectedMgr?.full_name || authManagerEmail || 'Encargado / Gerencia';
-        approverEmail = selectedMgr?.email || authManagerEmail || 'gerencia@nexway.sv';
+        approverName = selectedMgr?.full_name || pinCheck.authorizedByName || authManagerEmail || 'Encargado / Gerencia';
+        approverEmail = selectedMgr?.email || pinCheck.authorizedByEmail || authManagerEmail || 'gerencia@nexway.sv';
       }
 
       const authRecord: CreditOverrideAuthorization = {

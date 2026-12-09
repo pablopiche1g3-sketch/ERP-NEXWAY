@@ -52,9 +52,15 @@ import { FocoVentaKPI } from '@/components/FocoVentaKPI';
 import { loadPendingCreditNoteAlerts, type PendingCreditNoteAlert } from '@/lib/credit-note-alerts';
 import { loadPrintBranding, printHtmlDocument } from '@/lib/print-engine';
 import {
+  loadBankAccountsForTreasury,
+  loadCollectionFollowUps,
+  type CollectionFollowUp,
+} from '@/lib/treasury-documents';
+import {
   computeAbcClassification,
   computeCreditDefaultRiskScores,
   computeCustomerChurnScores,
+  computeNeuralTreasuryForecast,
   computePeakHoursHeatmap,
   computeSalesForecast,
   computeStockReorderPredictions,
@@ -96,6 +102,12 @@ export default function DeepAnalyticsCrmBmsTab() {
   const [crmOpportunities, setCrmOpportunities] = useState<any[]>([]);
   const [purchases, setPurchases] = useState<any[]>([]);
   const [ncAlerts, setNcAlerts] = useState<PendingCreditNoteAlert[]>([]);
+  // Tesorería real conectada a la Red Neuronal (REC / EGR / Bancos / Promesas)
+  const [bankBalanceTotal, setBankBalanceTotal] = useState<number>(0);
+  const [cxcPaidBySale, setCxcPaidBySale] = useState<Record<string, number>>({});
+  const [cxpPaidByPurchase, setCxpPaidByPurchase] = useState<Record<string, number>>({});
+  const [cxpAuthMap, setCxpAuthMap] = useState<Record<string, any>>({});
+  const [followUpsMap, setFollowUpsMap] = useState<Record<string, CollectionFollowUp>>({});
 
   const stockMap = useMemo(() => {
     const agg: Record<string, number> = {};
@@ -122,7 +134,7 @@ export default function DeepAnalyticsCrmBmsTab() {
   const loadAllData = async () => {
     setLoading(true);
     try {
-      const [salesRes, itemsRes, invRes, custRes, stockRes, whRes, crmRes, purchRes, alerts] = await Promise.all([
+      const [salesRes, itemsRes, invRes, custRes, stockRes, whRes, crmRes, purchRes, alerts, banksList, followUps, treasuryCfgRes] = await Promise.all([
         supabase
           .from('sales')
           .select('*')
@@ -153,6 +165,12 @@ export default function DeepAnalyticsCrmBmsTab() {
           .order('created_at', { ascending: false })
           .limit(200),
         loadPendingCreditNoteAlerts().catch(() => [] as PendingCreditNoteAlert[]),
+        loadBankAccountsForTreasury().catch(() => []),
+        loadCollectionFollowUps().catch(() => ({} as Record<string, CollectionFollowUp>)),
+        supabase
+          .from('system_config')
+          .select('key, value')
+          .in('key', ['cxc_payments_registry', 'cxp_payments_registry', 'cxp_payment_authorizations']),
       ]);
 
       setSales(salesRes.data || []);
@@ -163,6 +181,25 @@ export default function DeepAnalyticsCrmBmsTab() {
       setCrmOpportunities(crmRes.data || []);
       setPurchases(purchRes.data || []);
       setNcAlerts(alerts || []);
+      setBankBalanceTotal((banksList || []).reduce((s, b) => s + (Number(b.current_balance) || 0), 0));
+      setFollowUpsMap(followUps || {});
+
+      const tCfgRows = treasuryCfgRes.data || [];
+      const cxcPays: any[] = tCfgRows.find((r: any) => r.key === 'cxc_payments_registry')?.value || [];
+      const cxpPays: any[] = tCfgRows.find((r: any) => r.key === 'cxp_payments_registry')?.value || [];
+      const authObj: Record<string, any> = tCfgRows.find((r: any) => r.key === 'cxp_payment_authorizations')?.value || {};
+
+      const cxcMap: Record<string, number> = {};
+      cxcPays.forEach((p: any) => {
+        if (p?.sale_id) cxcMap[p.sale_id] = (cxcMap[p.sale_id] || 0) + (Number(p.amount) || 0);
+      });
+      const cxpMap: Record<string, number> = {};
+      cxpPays.forEach((p: any) => {
+        if (p?.purchase_id) cxpMap[p.purchase_id] = (cxpMap[p.purchase_id] || 0) + (Number(p.amount) || 0);
+      });
+      setCxcPaidBySale(cxcMap);
+      setCxpPaidByPurchase(cxpMap);
+      setCxpAuthMap(authObj && typeof authObj === 'object' ? authObj : {});
       setRawStockRows(
         (stockRes.data || []).map((r: any) => ({
           sku: String(r.sku || ''),
@@ -184,6 +221,13 @@ export default function DeepAnalyticsCrmBmsTab() {
 
   useEffect(() => {
     loadAllData();
+    const onSync = () => loadAllData();
+    window.addEventListener('nexway:bms-sync', onSync);
+    window.addEventListener('nexway:bms-refresh', onSync);
+    return () => {
+      window.removeEventListener('nexway:bms-sync', onSync);
+      window.removeEventListener('nexway:bms-refresh', onSync);
+    };
   }, []);
 
   // Ventanas de tiempo (actual y anterior para comparativo real)
@@ -370,16 +414,44 @@ export default function DeepAnalyticsCrmBmsTab() {
       .slice(0, 20);
   }, [filteredSales, saleItems, productCustomerFilter]);
 
-  // Motores Predictivos / Red Neuronal (corren sobre historial completo `validSales`)
-  const churnPredictions = useMemo(() => computeCustomerChurnScores(validSales), [validSales]);
+  // Motores Predictivos / Red Neuronal (corren sobre historial completo `validSales` + Tesorería real CXC/CXP)
+  const churnPredictions = useMemo(
+    () => computeCustomerChurnScores(validSales, cxcPaidBySale, followUpsMap),
+    [validSales, cxcPaidBySale, followUpsMap]
+  );
   const forecast = useMemo(() => computeSalesForecast(validSales, 21), [validSales]);
   const stockPredictions = useMemo(
     () => computeStockReorderPredictions(inventory, stockMap, validSales, saleItems),
     [inventory, stockMap, validSales, saleItems]
   );
   const creditRiskScores = useMemo(
-    () => computeCreditDefaultRiskScores(validSales, customers),
-    [validSales, customers]
+    () => computeCreditDefaultRiskScores(validSales, customers, cxcPaidBySale, followUpsMap),
+    [validSales, customers, cxcPaidBySale, followUpsMap]
+  );
+  const neuralTreasury = useMemo(
+    () =>
+      computeNeuralTreasuryForecast({
+        bankBalance: bankBalanceTotal,
+        sales: validSales,
+        purchases,
+        cxcPaidBySale,
+        cxpPaidByPurchase,
+        cxpAuthMap,
+        followUpsMap,
+        forecastSales7d: forecast.next7DaysTotal,
+        forecastSales30d: forecast.next30DaysTotal,
+      }),
+    [
+      bankBalanceTotal,
+      validSales,
+      purchases,
+      cxcPaidBySale,
+      cxpPaidByPurchase,
+      cxpAuthMap,
+      followUpsMap,
+      forecast.next7DaysTotal,
+      forecast.next30DaysTotal,
+    ]
   );
   const abcStats = useMemo(
     () => computeAbcClassification(validSales, saleItems, inventory),
@@ -473,22 +545,39 @@ export default function DeepAnalyticsCrmBmsTab() {
     return { byStage, won, lost, winRate, openOpps, activePipeline };
   }, [crmOpportunities]);
 
-  // Monitor BMS en vivo (NC pendientes, CxC vencidas, CxP pendientes, quiebres de stock)
+  // Monitor BMS en vivo (NC pendientes, CxC vencidas NETAS tras recibos REC, CxP pendientes NETAS tras EGR, quiebres de stock)
   const bmsStats = useMemo(() => {
     const now = Date.now();
     const pendingNc = ncAlerts.filter((a) => a.status === 'PENDIENTE');
-    const overdueCxc = validSales.filter((s) => {
-      const pm = String(s.payment_method || '').toLowerCase();
-      const st = String(s.status || '').toUpperCase();
-      if (!pm.includes('crédito') && !pm.includes('credito') && st !== 'PENDIENTE') return false;
-      if (st === 'PAGADO' || st === 'COMPLETADA') return false;
-      const ageDays = (now - new Date(s.created_at || 0).getTime()) / 86400000;
-      return ageDays > 30;
-    });
-    const pendingCxp = (purchases || []).filter((p) => {
-      const st = String(p.status || '').toUpperCase();
-      return st === 'PENDIENTE' || st === 'CREDITO' || st === 'PARCIAL';
-    });
+    const overdueCxc = validSales
+      .map((s) => {
+        const netBal = Math.max(0, (Number(s.total) || 0) - Number(cxcPaidBySale[s.id] || 0));
+        return { ...s, _netBalance: netBal };
+      })
+      .filter((s) => {
+        const pm = String(s.payment_method || '').toLowerCase();
+        const st = String(s.status || '').toUpperCase();
+        if (!pm.includes('crédito') && !pm.includes('credito') && st !== 'PENDIENTE') return false;
+        if (st === 'PAGADO' || st === 'COMPLETADA') return false;
+        if (s._netBalance <= 0.01) return false;
+        const ageDays = (now - new Date(s.created_at || 0).getTime()) / 86400000;
+        return ageDays > 30;
+      });
+    const pendingCxp = (purchases || [])
+      .map((p) => {
+        const netBal =
+          String(p.payment_status || '').toUpperCase() === 'PAGADO'
+            ? 0
+            : Math.max(0, (Number(p.total) || 0) - Number(cxpPaidByPurchase[p.id] || 0));
+        return { ...p, _netBalance: netBal };
+      })
+      .filter((p) => {
+        if (p._netBalance <= 0.01) return false;
+        const st = String(p.status || '').toUpperCase();
+        const pst = String(p.payment_status || '').toUpperCase();
+        const pm = String(p.payment_method || '').toLowerCase();
+        return st === 'PENDIENTE' || pst === 'PENDIENTE' || pm.includes('credito') || pm.includes('crédito') || st === 'PARCIAL';
+      });
     const criticalStock = stockPredictions.filter((p) => p.urgency === 'CRITICO');
     const highChurn = churnPredictions.filter((c) => c.riskLevel === 'CRITICO');
     const totalAlerts =
@@ -497,14 +586,14 @@ export default function DeepAnalyticsCrmBmsTab() {
     return {
       pendingNc,
       overdueCxc,
-      overdueCxcAmount: overdueCxc.reduce((s, x) => s + (Number(x.total) || 0), 0),
+      overdueCxcAmount: overdueCxc.reduce((s, x) => s + (Number(x._netBalance) || 0), 0),
       pendingCxp,
-      pendingCxpAmount: pendingCxp.reduce((s, x) => s + (Number(x.total) || 0), 0),
+      pendingCxpAmount: pendingCxp.reduce((s, x) => s + (Number(x._netBalance) || 0), 0),
       criticalStock,
       highChurn,
       totalAlerts,
     };
-  }, [ncAlerts, validSales, purchases, stockPredictions, churnPredictions]);
+  }, [ncAlerts, validSales, purchases, stockPredictions, churnPredictions, cxcPaidBySale, cxpPaidByPurchase]);
 
   // Diagnóstico Ejecutivo IA determinístico en vivo (4 recomendaciones accionables)
   const aiExecutiveBrief = useMemo(() => {
@@ -1636,6 +1725,82 @@ export default function DeepAnalyticsCrmBmsTab() {
                   </Card>
                 </div>
               </div>
+
+              {/* PRONÓSTICO NEURONAL DE LIQUIDEZ Y TESORERÍA (CONECTADO EN VIVO A CXC / CXP / REC / EGR) */}
+              <Card className="rounded-2xl border-indigo-500/30 bg-card shadow-sm overflow-hidden">
+                <CardHeader className="p-4 pb-3 border-b border-border bg-indigo-500/[0.04] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-sm font-black flex items-center gap-2">
+                      <BrainCircuit size={16} className="text-indigo-500" />
+                      Pronóstico Neuronal de Liquidez & Tesorería (Conectado a CXC / CXP)
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Combina saldo bancario real, pronóstico neuronal de ventas, cobranza CXC ponderada por Aging y pagos CXP autorizados.
+                    </CardDescription>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge
+                      className={`text-[10px] font-black border-0 ${
+                        neuralTreasury.liquidityStatus === 'SALUDABLE'
+                          ? 'bg-emerald-600 text-white'
+                          : neuralTreasury.liquidityStatus === 'AJUSTADA'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-rose-600 text-white'
+                      }`}
+                    >
+                      {neuralTreasury.liquidityStatus === 'SALUDABLE'
+                        ? 'Liquidez Saludable'
+                        : neuralTreasury.liquidityStatus === 'AJUSTADA'
+                        ? 'Liquidez Ajustada'
+                        : 'Alerta Riesgo de Caja'}
+                    </Badge>
+                    <Button size="sm" variant="outline" onClick={() => router.push('/finanzas')} className="h-7 text-[11px] font-bold rounded-xl">
+                      Ir a Finanzas →
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent className="p-4 grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="p-3 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.04]">
+                    <div className="text-[10px] font-black uppercase text-muted-foreground">Saldo Real Bancos</div>
+                    <div className="text-lg font-mono font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
+                      ${neuralTreasury.bankBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground">
+                      CXP autorizada: ${neuralTreasury.authorizedCxpTotal.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl border border-indigo-500/25 bg-indigo-500/[0.04]">
+                    <div className="text-[10px] font-black uppercase text-muted-foreground">Caja Proyectada 7d (IA)</div>
+                    <div className={`text-lg font-mono font-black mt-0.5 ${neuralTreasury.projectedCash7d >= 0 ? 'text-indigo-600 dark:text-indigo-400' : 'text-rose-600'}`}>
+                      ${neuralTreasury.projectedCash7d.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground">
+                      +CXC est: ${neuralTreasury.expectedCxcIn7d.toFixed(2)} · -CXP: ${neuralTreasury.expectedCxpOut7d.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl border border-sky-500/25 bg-sky-500/[0.04]">
+                    <div className="text-[10px] font-black uppercase text-muted-foreground">Caja Proyectada 30d (IA)</div>
+                    <div className={`text-lg font-mono font-black mt-0.5 ${neuralTreasury.projectedCash30d >= 0 ? 'text-sky-600 dark:text-sky-400' : 'text-rose-600'}`}>
+                      ${neuralTreasury.projectedCash30d.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground">
+                      +CXC est: ${neuralTreasury.expectedCxcIn30d.toFixed(2)} · -CXP: ${neuralTreasury.expectedCxpOut30d.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl border border-amber-500/25 bg-amber-500/[0.04]">
+                    <div className="text-[10px] font-black uppercase text-muted-foreground">Cartera Neta CXC / CXP</div>
+                    <div className="text-sm font-mono font-black text-foreground mt-1">
+                      CXC: ${neuralTreasury.netCxcTotal.toFixed(2)}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground">
+                      CXP: ${neuralTreasury.netCxpTotal.toFixed(2)}
+                      {neuralTreasury.brokenPromisesCount > 0 && (
+                        <span className="ml-1.5 text-rose-600 font-bold">· {neuralTreasury.brokenPromisesCount} promesa(s) vencida(s)</span>
+                      )}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
 
               {/* NUEVOS MÓDULOS NEURONALES: RIESGO DE MORA, MATRIZ ABC PARETO Y MAPA DE CALOR HORAS PICO */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

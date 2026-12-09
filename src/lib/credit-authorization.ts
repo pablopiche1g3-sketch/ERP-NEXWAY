@@ -209,6 +209,129 @@ export async function saveManagerCreditPin(newPin: string): Promise<void> {
   if (error) throw error;
 }
 
+export interface SecurityPinVerificationResult {
+  valid: boolean;
+  authorizedByName: string;
+  authorizedByEmail: string;
+  source: 'user_pin' | 'supervisor_pin' | 'master_pin' | 'none';
+}
+
+/**
+ * Valida un PIN de seguridad de manera unificada contra:
+ * 1) El PIN personal del usuario actualmente autenticado (profiles.permissions.pin_code + app_users_registry)
+ * 2) El PIN personal de cualquier Administrador / Gerencia / Encargado activo
+ * 3) El PIN maestro en system_config (credit_override_settings)
+ */
+export async function verifySecurityPin(
+  inputPin: string,
+  explicitUserEmail?: string | null
+): Promise<SecurityPinVerificationResult> {
+  const cleanInput = String(inputPin || '').trim();
+  if (cleanInput.length < 4) {
+    return { valid: false, authorizedByName: '', authorizedByEmail: '', source: 'none' };
+  }
+
+  try {
+    const [authRes, profilesRes, cfgRes] = await Promise.all([
+      supabase.auth.getUser(),
+      supabase.from('profiles').select('id, email, role, permissions'),
+      supabase
+        .from('system_config')
+        .select('key, value')
+        .in('key', [CREDIT_OVERRIDE_SETTINGS_KEY, 'app_users_registry']),
+    ]);
+
+    const currentEmail = (explicitUserEmail || authRes.data?.user?.email || '').toLowerCase().trim();
+    const cfgRows = cfgRes.data || [];
+    const masterRow = cfgRows.find((r: any) => r.key === CREDIT_OVERRIDE_SETTINGS_KEY);
+    const registryRow = cfgRows.find((r: any) => r.key === 'app_users_registry');
+    const registryUsers: any[] = Array.isArray(registryRow?.value) ? registryRow.value : [];
+    const profileUsers: any[] = Array.isArray(profilesRes.data) ? profilesRes.data : [];
+
+    // Construir mapa consolidado de usuarios y sus PINes reales
+    const userCandidates: Array<{ email: string; name: string; role: string; pin: string; active: boolean }> = [];
+    const seen = new Set<string>();
+
+    const pushCandidate = (email: string, name: string, role: string, pin: any, status?: any) => {
+      const em = String(email || '').toLowerCase().trim();
+      const p = String(pin || '').trim();
+      if (!em || p.length < 4) return;
+      const st = String(status || 'ACTIVO').toLowerCase();
+      const active = st !== 'suspended' && st !== 'inactivo';
+      if (seen.has(`${em}::${p}`)) return;
+      seen.add(`${em}::${p}`);
+      userCandidates.push({ email: em, name: name || em, role: String(role || '').toLowerCase(), pin: p, active });
+    };
+
+    profileUsers.forEach((p: any) => {
+      const perms = p?.permissions && typeof p.permissions === 'object' ? p.permissions : {};
+      pushCandidate(p.email, perms.full_name || p.email, p.role, perms.pin_code, perms.status);
+    });
+    registryUsers.forEach((u: any) => {
+      pushCandidate(u.email, u.full_name || u.name || u.email, u.role, u.pin_code, u.status);
+    });
+    if (typeof window !== 'undefined') {
+      try {
+        const localRaw = localStorage.getItem('nexway_app_users');
+        const localList = localRaw ? JSON.parse(localRaw) : [];
+        if (Array.isArray(localList)) {
+          localList.forEach((u: any) => {
+            pushCandidate(u.email, u.full_name || u.email, u.role, u.pin_code, u.status);
+          });
+        }
+      } catch {}
+    }
+
+    // 1. Verificar PIN del usuario actualmente logueado
+    if (currentEmail) {
+      const selfMatch = userCandidates.find(
+        (c) => c.active && c.email === currentEmail && c.pin === cleanInput
+      );
+      if (selfMatch) {
+        return {
+          valid: true,
+          authorizedByName: selfMatch.name,
+          authorizedByEmail: selfMatch.email,
+          source: 'user_pin',
+        };
+      }
+    }
+
+    // 2. Verificar PIN de cualquier Administrador / Gerencia / Encargado activo
+    const supervisorRoles = ['admin', 'administrador', 'gerencia', 'encargado', 'sub_encargado'];
+    const supMatch = userCandidates.find(
+      (c) => c.active && supervisorRoles.includes(c.role) && c.pin === cleanInput
+    );
+    if (supMatch) {
+      return {
+        valid: true,
+        authorizedByName: supMatch.name,
+        authorizedByEmail: supMatch.email,
+        source: 'supervisor_pin',
+      };
+    }
+
+    // 3. Fallback: PIN maestro configurado en credit_override_settings
+    const masterPin =
+      masterRow?.value?.managerPin && String(masterRow.value.managerPin).trim().length >= 4
+        ? String(masterRow.value.managerPin).trim()
+        : DEFAULT_MANAGER_CREDIT_PIN;
+
+    if (cleanInput === masterPin) {
+      return {
+        valid: true,
+        authorizedByName: currentEmail || 'Gerencia / PIN Maestro',
+        authorizedByEmail: currentEmail || 'gerencia@nexway.sv',
+        source: 'master_pin',
+      };
+    }
+  } catch (err) {
+    console.warn('Error verificando PIN de seguridad:', err);
+  }
+
+  return { valid: false, authorizedByName: '', authorizedByEmail: '', source: 'none' };
+}
+
 export async function logCreditOverrideAudit(entry: CreditOverrideAuditEntry): Promise<void> {
   try {
     const { data } = await supabase

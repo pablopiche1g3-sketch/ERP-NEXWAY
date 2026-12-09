@@ -43,7 +43,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { loadManagerCreditPin } from '@/lib/credit-authorization';
+import { verifySecurityPin } from '@/lib/credit-authorization';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
@@ -457,12 +457,12 @@ export default function CustomersTab() {
   const handleConfirmCreditPin = async () => {
     setVerifyingCreditPin(true);
     try {
-      const expectedPin = await loadManagerCreditPin();
-      if (creditPinInput.trim() !== expectedPin) {
+      const check = await verifySecurityPin(creditPinInput);
+      if (!check.valid) {
         toast({
           variant: 'destructive',
           title: 'PIN Incorrecto',
-          description: 'Ingrese el PIN de seguridad válido para autorizar crédito al cliente.',
+          description: 'Ingrese su PIN personal o el PIN de Gerencia configurado en Gestión de Usuarios.',
         });
         return;
       }

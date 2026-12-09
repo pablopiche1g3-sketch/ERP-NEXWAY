@@ -41,6 +41,7 @@ import { useUser } from '@/supabase/use-user';
 import { supabase } from '@/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
+import { loadLinkableSupplySkus, loadProductFractionRules } from '@/lib/product-fraction-rules';
 import RetentionTab from './components/RetentionTab';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -304,8 +305,34 @@ export default function CRMPage() {
         stockMap[st.sku] = (stockMap[st.sku] || 0) + (parseFloat(st.quantity) || 0);
       });
 
+      const [linkableSkus, fractionRulesMap] = await Promise.all([
+        loadLinkableSupplySkus().catch(() => []),
+        loadProductFractionRules().catch(() => ({} as Record<string, any>)),
+      ]);
+      const linkedSupplySet = new Set<string>(linkableSkus.map((s) => String(s).trim().toUpperCase()));
+      Object.values(fractionRulesMap || {}).forEach((rule: any) => {
+        if (rule?.defaultSupplies?.packageSku) linkedSupplySet.add(String(rule.defaultSupplies.packageSku).trim().toUpperCase());
+        if (rule?.defaultSupplies?.capSku) linkedSupplySet.add(String(rule.defaultSupplies.capSku).trim().toUpperCase());
+        if (rule?.defaultSupplies?.extraSku) linkedSupplySet.add(String(rule.defaultSupplies.extraSku).trim().toUpperCase());
+        (rule?.enabledFractions || []).forEach((f: any) => {
+          if (f?.fixedSupplies?.packageSku) linkedSupplySet.add(String(f.fixedSupplies.packageSku).trim().toUpperCase());
+          if (f?.fixedSupplies?.capSku) linkedSupplySet.add(String(f.fixedSupplies.capSku).trim().toUpperCase());
+          if (f?.fixedSupplies?.extraSku) linkedSupplySet.add(String(f.fixedSupplies.extraSku).trim().toUpperCase());
+        });
+      });
+
       const stagnant = inv
-        .filter(p => (stockMap[p.sku] || 0) > 10 && !soldSkuSet.has(p.sku))
+        .filter((p: any) => {
+          if (!p?.sku || p.is_service) return false;
+          const skuUp = String(p.sku).trim().toUpperCase();
+          if (linkedSupplySet.has(skuUp)) return false;
+          const catNorm = String(p.category || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+          const typeNorm = String(p.product_type || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+          if (catNorm.includes('insumo') || catNorm.includes('envase') || typeNorm.includes('insumo') || typeNorm.includes('envase')) {
+            return false;
+          }
+          return (stockMap[p.sku] || 0) > 10 && !soldSkuSet.has(p.sku);
+        })
         .map(p => ({ ...p, stock: stockMap[p.sku] }));
 
       setStagnantProducts(stagnant);
@@ -319,6 +346,15 @@ export default function CRMPage() {
   useEffect(() => {
     loadData();
     requestLiveGps(true);
+    const onInvSync = () => {
+      loadData();
+    };
+    window.addEventListener('nexway:inventory-updated', onInvSync);
+    window.addEventListener('nexway:bms-sync', onInvSync);
+    return () => {
+      window.removeEventListener('nexway:inventory-updated', onInvSync);
+      window.removeEventListener('nexway:bms-sync', onInvSync);
+    };
   }, []);
 
   // Cargar detalles cuando se selecciona una oportunidad
