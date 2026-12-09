@@ -56,7 +56,9 @@ interface Message {
 const MODULE_NAMES: Record<string, string> = {
   '/': 'Inicio / Dashboard General',
   '/billing': 'Facturación y Ventas',
+  '/compras': 'Registro de Compras',
   '/purchases': 'Registro de Compras',
+  '/directorio': 'Registro de Clientes',
   '/customers': 'Registro de Clientes',
   '/accounting': 'Contabilidad y Finanzas',
   '/suppliers': 'Proveedores',
@@ -64,6 +66,7 @@ const MODULE_NAMES: Record<string, string> = {
   '/quotations': 'Cotizaciones',
   '/transfers': 'Traslados de Bodega',
   '/orders': 'Pedidos',
+  '/logistica': 'Inventario y Logística',
   '/inventory': 'Inventario y Logística',
   '/crm': 'CRM Comercial',
   '/institutional': 'Módulo Institucional',

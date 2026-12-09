@@ -45,96 +45,103 @@ export interface AiProposal {
 
 const MODULE_GUIDES: Record<string, { title: string; steps: string[]; taxTip: string }> = {
   '/': {
-    title: 'Guía Paso a Paso: Centro Ejecutivo y Agenda Táctica',
+    title: 'Guía Paso a Paso: Centro Ejecutivo, BMS y Agenda Táctica',
     steps: [
-      'Paso 1: Revisa las píldoras superiores (Productos a Pedir, Pedidos Proveedor y Stock Estancado) para ver el monto real en riesgo.',
-      'Paso 2: Haz clic en "Ver Tabla Completa" para priorizar SKUs críticos o productos sin rotación.',
-      'Paso 3: En la Agenda Táctica, pulsa "⚡ NexBot: Actualizar Plan IA" para generar acciones priorizadas con productos reales.',
-      'Paso 4: Cambia la prioridad (🔴 Urgente / 🟠 Alta / 🔵 Normal) con un clic y usa el botón de acceso directo para ir al área correspondiente.'
+      'Paso 1: Revisa las píldoras superiores del BMS (Productos a Pedir, Pedidos a Proveedor, Stock Estancado y Créditos vencidos/por vencer) actualizadas en tiempo real.',
+      'Paso 2: Haz clic en "Ver Tabla Completa" para priorizar SKUs críticos (excluye códigos de producción interna y envases vinculados) o solicitudes de reabastecimiento entre tiendas.',
+      'Paso 3: En la Agenda Táctica, pulsa "⚡ NexBot: Actualizar Plan IA" para generar acciones priorizadas con productos y saldos reales.',
+      'Paso 4: Los buscadores de códigos y nombres convierten automáticamente a MAYÚSCULAS para agilizar la operación en PC, iPad o móvil.'
     ],
-    taxTip: '💡 Tip Ejecutivo: Prioriza primero los productos marcados como 🔴 URGENTE (stock en cero) para evitar pérdida de ventas.'
+    taxTip: '💡 Tip Ejecutivo: Desde el panel central del BMS en Gerencia → Centro BMS puedes coordinar alertas de todas las sucursales en una sola vista.'
   },
   '/billing': {
-    title: 'Guía Paso a Paso: Facturación POS, Fracciones y Correo DTE',
+    title: 'Guía Paso a Paso: Facturación POS, Cotizaciones, Arqueo y DTE',
     steps: [
-      'Paso 1: Verifica la Caja POS, Bodega activa y selecciona al Vendedor / Asesor en la parte superior.',
-      'Paso 2: Busca el producto por nombre o SKU y agrégalo a la factura.',
-      'Paso 3: Si el producto tiene fracciones habilitadas, despliega la flecha "Fracción Auto ▾" (ej. 1/4 Gal, 1/2 Yd) y ajusta el Precio Unitario si deseas.',
-      'Paso 4: Selecciona el cliente, tipo de DTE (CF o CCF), forma de pago y pulsa "FINALIZAR" para descontar la fracción exacta del inventario.',
-      'Paso 5: Al emitir la venta, usa "Enviar / Simular Correo DTE" para remitir PDF + JSON al cliente; al cierre del turno realiza el Arqueo con Visto Bueno.'
+      'Paso 1: Verifica la Caja POS, Sucursal/Bodega, Vendedor y la fecha activa de jornada (sincronizada con el calendario y el último corte).',
+      'Paso 2: Busca clientes escribiendo su nombre (coincidencias inmediatas) y agrega productos, fracciones ("Fracción Auto ▾") o combos; también puedes pasar cotizaciones/pre-facturas directo a caja.',
+      'Paso 3: Al cobrar, si el pago es con Tarjeta o Transferencia, ingresa el banco o los últimos 4 dígitos directamente en el modal de cobro.',
+      'Paso 4: En la pestaña Créditos (CXC) busca al cliente para ver su barra de consumo de crédito y compartir su Estado de Cuenta.',
+      'Paso 5: En Arqueo/Cierre realiza el cuadre físico y consulta el Historial de Cortes; en Historial y Notas de Crédito puedes reimprimir, reenviar correo DTE (con nombres reales de productos) o emitir NC.'
     ],
-    taxTip: '💡 Tip Fiscal El Salvador: Para Crédito Fiscal (CCF 03) asegúrate de que el cliente tenga NIT, NRC y Giro registrados en Directorio Comercial.'
+    taxTip: '💡 Tip Fiscal El Salvador: Para Crédito Fiscal (CCF 03) verifica que el cliente tenga NIT, NRC y Giro completos en Directorio Comercial.'
   },
   '/logistica': {
-    title: 'Guía Paso a Paso: Inventario, Fraccionamiento Multi-Medida y Picking',
+    title: 'Guía Paso a Paso: Inventario, Precios BMS, Fraccionamiento, Combos y Traslados',
     steps: [
-      'Paso 1 (Inventario): En "1. Inventario & Catálogo" consulta el stock consolidado o por bodega, registra SKUs en Catálogo Maestro o realiza Toma Física.',
-      'Paso 2 (Configurar Fracción): En "2. Fraccionamiento & Envasado" elige el Producto Padre y su Medida Base (Galón, Yarda, Pie, Metro, Libra, Rollo o Caja).',
-      'Paso 3 (Habilitar Medidas e Insumos Fijos): Agrega o quita las fracciones permitidas para ese producto, asigna envases/insumos fijos, edita el Precio de Venta Final y pulsa "Fijar Insumos, Fracciones y PVP".',
-      'Paso 4 (Traslados y Despacho): En "4. Traslados entre Bodegas ➔ 2. Despachar" haz clic en cualquier solicitud pendiente para abrir la ventana grande de Picking Físico y marcar el check (✓) por producto.',
-      'Paso 5 (Autoguardado): Si sales de la ventana de Picking, tu avance se guarda automáticamente; al completar todos los checks, ingresa motorista/placa y autoriza la salida.'
+      'Paso 1 (Inventario & Precios BMS): En "1. Inventario & Catálogo" gestiona existencias, edita precios y unidades de medida (1/4, 1/8, 1/16, 1/32, Galón, Yarda, Metro, etc.) y marca si un producto es "Insumo/Envase vinculable" para que no aparezca como stock estancado.',
+      'Paso 2 (Fraccionamiento en 2 pasos): En "2. Fraccionamiento & Envasado" selecciona el Producto Padre y en el Paso 2 habilita fracciones, vincula envase/tapa/extra y fija PVP (el sistema descuenta exactamente 1 envase por unidad vendida, no el denominador).',
+      'Paso 3 (Combos y Producción): Crea combos incluyendo productos normales o fraccionados; los códigos de consumo interno llevan distintivo para que el BMS no los pida a proveedores.',
+      'Paso 4 (Traslados y Reabastecimiento): Usa Reabastecer para enviar sugerencias al BMS y Despacho con Picking Físico autoguardado.'
     ],
-    taxTip: '💡 Tip Logístico: Solo las fracciones que fijes en el Paso 3 aparecerán en el selector de Facturación POS para mantener limpio el punto de venta.'
+    taxTip: '💡 Tip Logístico: Al cambiar la unidad de medida en Precios BMS o vincular un insumo, Fraccionamiento y CRM se sincronizan automáticamente.'
   },
   '/compras': {
-    title: 'Guía Paso a Paso: Abastecimiento y Órdenes de Compra',
+    title: 'Guía Paso a Paso: Abastecimiento, Órdenes de Compra y DTE Gmail',
     steps: [
-      'Paso 1: Revisa en "Órdenes de Compra" los pedidos pendientes o genera uno nuevo seleccionando proveedor y SKUs.',
-      'Paso 2: Al recibir la mercadería física, registra la compra DTE en "Registro de Compras" para cargar el inventario y Kardex automáticamente.',
-      'Paso 3: Verifica retenciones o percepciones de IVA (1%) según la categoría del proveedor.',
-      'Paso 4: Si la compra es al crédito, se reflejará automáticamente en Finanzas ➔ 2. Cuentas por Pagar (CXP).'
+      'Paso 1 (Órdenes de Compra): Selecciona proveedor y agrega SKUs con sus campos claros de Cantidad y Costo/Precio unitario.',
+      'Paso 2 (Bandeja DTE Gmail): Revisa las facturas JSON recibidas por correo, ingresa las válidas a inventario o descarta las que no correspondan.',
+      'Paso 3 (Registro de Compras): Ingresa compras con DTE (CCF/Factura) actualizando existencias, Kardex FIFO y Libro de Compras IVA.',
+      'Paso 4 (Crédito y NC): Las compras al crédito pasan automáticamente a Finanzas → Cuentas por Pagar (CXP) y las devoluciones se enlazan con avisos de Nota de Crédito.'
     ],
-    taxTip: '💡 Tip Fiscal: El CCF de compra debe llevar número de control DTE, NIT y NRC del proveedor para deducirlo en el Formulario F07.'
+    taxTip: '💡 Tip Fiscal: El CCF de compra requiere Número de Control DTE, NIT y NRC del proveedor para deducirlo en el Formulario F-07.'
   },
   '/finanzas': {
-    title: 'Guía Paso a Paso: CXC, CXP, Quedan, Bancos y Planilla',
+    title: 'Guía Paso a Paso: Tesorería Pro (CXC, CXP, Quedan, Bancos, Cash Flow y Nómina)',
     steps: [
-      'Paso 1 (CXC): En "1. Cuentas por Cobrar" visualiza facturas al crédito, registra nuevas cuentas con "+ Nueva Cuenta CXC" y aplica abonos (sincronizados con Libro Diario y POS).',
-      'Paso 2 (CXP y Quedan): En "2. Cuentas por Pagar" y "3. Gestión de Quedan" controla vencimientos y aplica pagos a proveedores.',
-      'Paso 3 (Bancos y TXT): En "4. Bancos & Pagos TXT" administra cuentas bancarias, concilia saldos y genera archivos TXT masivos.',
-      'Paso 4 (Cash Flow y Nómina): Consulta la liquidez a 30/60/90 días en "5. Flujo de Caja" y procesa planilla, bonos y anticipos en "6. Nómina, Bonos & Anticipos".'
+      'Paso 1 (Barra de Liquidez Semanal): Consulta arriba tu Efectivo en Bancos, Cobros 7d, Pagos 7d y Saldo Proyectado.',
+      'Paso 2 (CXC Pro — Buscador + Aging + Cobro Multi-Factura): Busca al cliente para ver su expediente, cartera por antigüedad (Al día / 1-30 / 31-60 / 61-90 / +90d), registra promesas de pago y aplica Cobro Unificado (FIFO automático o Manual) generando recibo oficial REC-YYYY-NNNN.',
+      'Paso 3 (CXP Pro — Lote de Pago con PIN): Revisa saldos por proveedor y vencimientos, selecciona facturas para tu Corrida de Pagos (Payment Run), autoriza con tu PIN de Seguridad unificado y genera Comprobante de Egreso EGR-YYYY-NNNN.',
+      'Paso 4 (Quedan, Bancos TXT y Nómina): Crea Quedan seleccionando facturas reales de proveedores, gestiona Bancos/TXT y procesa Planilla El Salvador (ISSS, AFP, ISR).'
     ],
-    taxTip: '💡 Tip Legal El Salvador: ISSS (3% máx $30), AFP (7.25%) e ISR Renta se calculan automáticamente en la pestaña 6.'
+    taxTip: '💡 Tip Tesorería: Todo recibo REC y egreso EGR actualiza al instante el Libro Diario, el saldo bancario y el Pronóstico Neuronal de Liquidez en Gerencia.'
   },
   '/crm': {
-    title: 'Guía Paso a Paso: Embudo Comercial, Foco de Venta, Retención y Mapa de Rutas',
+    title: 'Guía Paso a Paso: Embudo Comercial, Stock Estancado, Retención y Rutas',
     steps: [
-      'Paso 1 (Embudo Kanban): En "1. Embudo Comercial" crea nuevas oportunidades vinculadas a clientes y muévelas hasta Ganada.',
-      'Paso 2 (Foco de Venta): En "2. Foco de Venta — Stock Estancado" identifica productos sin rotación en 30 días y pulsa "+ Crear Oportunidad" en 1 clic.',
-      'Paso 3 (Retención): En "3. Retención de Clientes" filtra clientes inactivos (30, 60 o 90 días) y contáctalos directo por WhatsApp o Correo.',
-      'Paso 4 (Mapa de Rutas): En "4. Mapa de Rutas (Vendedores)" consulta las ubicaciones de clientes para visitas en campo y abre la navegación directa en Google Maps o Waze GPS.'
+      'Paso 1 (Embudo Kanban): Registra prospectos y oportunidades reales por etapa comercial.',
+      'Paso 2 (Stock Estancado): Muestra solo productos comerciales sin rotación (>30 días), excluyendo automáticamente insumos/envases vinculados y producción interna.',
+      'Paso 3 (Retención de Clientes): Detecta clientes inactivos (30, 60, 90, 180 días) con contacto en 1 clic por WhatsApp y Correo.',
+      'Paso 4 (Mapa de Rutas): Visualiza clientes y sucursales con navegación directa a Google Maps y Waze GPS.'
     ],
-    taxTip: '💡 Tip Comercial: Organiza tus visitas en el Mapa de Rutas por zona para reducir costos de combustible y visitar primero a los clientes con mayor potencial.'
+    taxTip: '💡 Tip Comercial: Convierte productos de Stock Estancado en ofertas o combos desde el botón "+ Crear Oportunidad".'
   },
   '/accounting': {
-    title: 'Guía Paso a Paso: Contabilidad, Libros IVA y Auditoría Manual',
+    title: 'Guía Paso a Paso: Contabilidad, Asistente IA, Libros IVA y Centro Fiscal DTE v2.0',
     steps: [
-      'Paso 1: Revisa en "Libro Diario" las partidas automáticas generadas por ventas POS, compras y abonos CXC/CXP.',
-      'Paso 2: Verifica el cuadre contable en "Balance de Comprobación" y el resultado en "Estado de Resultados (P&L)".',
-      'Paso 3: Exporta los Libros Oficiales de IVA y prepara F07 / F14 en las pestañas tributarias.',
-      'Paso 4: Usa el "Centro de Auditoría Manual" para revisar trazabilidad 360° de operaciones.'
+      'Paso 1 (Libros y Reportes): Consulta Libro Diario (Partida Doble automática), Mayor, Balance, P&L, Libros de IVA (CF, CCF, Compras) y Declaraciones F-07 / F-14.',
+      'Paso 2 (Asistente Contable IA): Usa el chat lateral compacto para consultar dudas (ej. "¿Qué significa asentar?" o "¿Cómo cuadrar Debe y Haber?") o generar propuestas de partidas listas para aprobar.',
+      'Paso 3 (Centro Fiscal DTE v2.0 Multi-Tenant): Configura empresas emisoras con NIT/NRC y certificados .crt cifrados (AES-256-GCM) en la Bóveda; usa el interruptor con PIN Interno para activar MH Pruebas (00) o MH Producción (01).',
+      'Paso 4 (Asistente de Certificación MH): Ejecuta en minutos el paquete de pruebas mínimas (01, 03, 05, 06, 14, Invalidación y Contingencia) y descarga el Acta Excel/JSON con sellos recibidos.'
     ],
-    taxTip: '💡 Tip Contable: Toda partida cumple el principio de Partida Doble (Debe = Haber) y separa el 13% de IVA Débito/Crédito Fiscal.'
+    taxTip: '💡 Tip DTE v2.0: Nunca se envían pruebas a Producción (01); tanto MH Pruebas (00) como Producción (01) exigen PIN de autorización interno.'
   },
   '/directorio': {
     title: 'Guía Paso a Paso: Directorio de Clientes y Proveedores',
     steps: [
-      'Paso 1: Selecciona la pestaña "Clientes" o "Proveedores" según el registro a gestionar.',
-      'Paso 2: Para crear un registro, completa Razón Social, NIT/NRC, Correo DTE, teléfono y condiciones de crédito.',
-      'Paso 3: Para editar correo, límite de crédito o datos fiscales de un cliente existente, haz clic en el botón Editar (lápiz) en su fila y guarda los cambios.',
-      'Paso 4: Usa "Exportar Excel" para descargar tu cartera completa en cualquier momento.'
+      'Paso 1: Alterna entre "Clientes" y "Proveedores" para crear, editar o exportar el directorio en Excel.',
+      'Paso 2: Completa NIT, NRC, Giro/Actividad Económica y Correo DTE para habilitar facturación electrónica sin rechazos.',
+      'Paso 3: Al asignar o modificar un Límite de Crédito a un cliente (nuevo o existente), el sistema exige siempre el PIN de Seguridad unificado para cualquier usuario.'
     ],
-    taxTip: '💡 Tip DTE: Mantener actualizado el Correo DTE de cada cliente permite enviarle sus facturas en 1 clic desde Facturación POS.'
+    taxTip: '💡 Tip Seguridad: El PIN de Seguridad es el mismo configurado en Gerencia → Gestión de Usuarios (y sirve también en Finanzas CXP y Centro Fiscal DTE).'
   },
   '/management': {
-    title: 'Guía Paso a Paso: Usuarios, Cajas POS, Sucursales y Permisos',
+    title: 'Guía Paso a Paso: Gerencia, Red Neuronal, Centro BMS y Usuarios',
     steps: [
-      'Paso 1: En "Control de Usuarios" crea un nuevo colaborador indicando nombre de usuario, contraseña (mín. 6 caracteres), rol y sucursal.',
-      'Paso 2: En la lista de usuarios, asigna al instante su Rol, Sucursal y Caja POS usando los selectores de cada fila.',
-      'Paso 3: Para permisos detallados por módulo y pestaña, abre "Permisos de Módulos" o el ícono de escudo en la fila del usuario.',
-      'Paso 4: El colaborador puede iniciar sesión en /login con su usuario (ej. diego), correo completo o PIN.'
+      'Paso 1 (Guía por Pestaña): Cada pestaña de Gerencia muestra un banner contextual explicando su función exacta.',
+      'Paso 2 (Red Neuronal & Analítica Profunda): Revisa rotación con indicador claro Global vs Por Bodega, Churn de clientes, Riesgo de Impago (incluyendo promesas rotas) y Pronóstico Neuronal de Liquidez a 7 y 30 días conectado a CXC/CXP y Bancos.',
+      'Paso 3 (Centro BMS Unificado): Supervisa todas las alertas de inventario, créditos, notas de crédito y pedidos de todas las sucursales.',
+      'Paso 4 (Gestión de Usuarios y PIN): Crea o edita usuarios, actualiza contraseñas en Supabase Auth (cifradas) y define el PIN personal unificado que autoriza créditos, pagos CXP y ambientes MH.'
     ],
-    taxTip: '💡 Tip de Seguridad: Asigna cada cajero a su propia Caja POS para que el arqueo y correlativo de turno queden auditados por usuario.'
+    taxTip: '💡 Tip de Seguridad: Las contraseñas en Supabase Auth se guardan cifradas (nunca visibles en texto plano); usa el campo "Nueva Contraseña" cuando necesites cambiarla.'
+  },
+  '/institutional': {
+    title: 'Guía Paso a Paso: Módulo Institucional y Proyectos',
+    steps: [
+      'Paso 1: Registra licitaciones, contratos institucionales o proyectos por cliente.',
+      'Paso 2: Asigna presupuestos, materiales y costos asociados para medir rentabilidad (P&L por Proyecto).',
+      'Paso 3: Haz seguimiento de entregas, facturación por hitos y cobros en Finanzas CXC.'
+    ],
+    taxTip: '💡 Tip Institucional: Vincula cada proyecto con el cliente del Directorio para consolidar su cartera de crédito.'
   }
 };
 
