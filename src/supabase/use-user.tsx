@@ -5,16 +5,16 @@ import { supabase } from '@/supabase/client';
 import { User } from '@supabase/supabase-js';
 import { isAdminEmail } from '@/lib/admin-emails';
 
+const FULL_MODULE_LIST = [
+  'billing', 'accounting', 'crm', 'management', 'finanzas', 'directorio', 'logistica', 'compras', 'institutional'
+];
+
 export const ROLE_PERMISSIONS: Record<string, string[]> = {
-  admin: [
-    'billing', 'accounting', 'crm', 'management', 'finanzas', 'directorio', 'logistica', 'compras', 'institutional'
-  ],
-  gerencia: [
-    'billing', 'accounting', 'crm', 'management', 'finanzas', 'directorio', 'logistica', 'compras', 'institutional'
-  ],
-  encargado: [
-    'billing', 'accounting', 'crm', 'management', 'finanzas', 'directorio', 'logistica', 'compras', 'institutional'
-  ],
+  admin: FULL_MODULE_LIST,
+  administrador: FULL_MODULE_LIST,
+  gerencia: FULL_MODULE_LIST,
+  gerente: FULL_MODULE_LIST,
+  encargado: FULL_MODULE_LIST,
   sub_encargado: [
     'crm', 'directorio', 'logistica', 'compras', 'management'
   ],
@@ -35,18 +35,46 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
   ]
 };
 
+export function isAdminRole(role?: string | null): boolean {
+  const r = (role || '').toLowerCase().trim();
+  return r === 'admin' || r === 'administrador' || r === 'gerencia' || r === 'gerente' || r === 'superadmin';
+}
+
+const MODULE_ALIAS_TO_CANONICAL: Record<string, string> = {
+  purchases: 'compras',
+  orders: 'compras',
+  inventory: 'logistica',
+  transfers: 'logistica',
+  customers: 'directorio',
+  suppliers: 'directorio',
+  quedan: 'finanzas',
+  quotations: 'billing',
+  documents: 'management',
+};
+
 export function hasPermission(
   role: string | null | undefined,
   moduleId: string,
   customPermissions?: { modules: string[]; tabs: string[] } | null
 ): boolean {
-  if (role === 'admin' || role === 'gerencia') return true;
+  if (isAdminRole(role)) return true;
+  const rawMod = (moduleId || '').toLowerCase().trim();
+  const canonicalMod = MODULE_ALIAS_TO_CANONICAL[rawMod] || rawMod;
+
   if (customPermissions && Array.isArray(customPermissions.modules)) {
-    return customPermissions.modules.includes(moduleId);
+    const normalizedAllowed = customPermissions.modules.map((m) => {
+      const k = (m || '').toLowerCase().trim();
+      return MODULE_ALIAS_TO_CANONICAL[k] || k;
+    });
+    return (
+      customPermissions.modules.includes(rawMod) ||
+      normalizedAllowed.includes(canonicalMod)
+    );
   }
   if (!role) return false;
-  const allowed = ROLE_PERMISSIONS[role] || ROLE_PERMISSIONS['pedidos'];
-  return allowed.includes(moduleId);
+  const safeRole = role.toLowerCase().trim();
+  const allowed = ROLE_PERMISSIONS[safeRole] || ROLE_PERMISSIONS['pedidos'];
+  return allowed.includes(rawMod) || allowed.includes(canonicalMod);
 }
 
 export function getTenantName(): string | null {
@@ -160,10 +188,10 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
             
             // Si el usuario tiene una sucursal asignada y no es administrador,
             // Si el usuario es de operación, forzamos a que su active_branch_id inicial sea la asignada.
-            if (effectiveBranchId && profile.role !== 'admin' && profile.role !== 'gerencia') {
+            if (effectiveBranchId && !isAdminRole(profile.role)) {
               localStorage.setItem('active_branch_id', effectiveBranchId);
             }
-            if (effectiveStationId && profile.role !== 'admin' && profile.role !== 'gerencia') {
+            if (effectiveStationId && !isAdminRole(profile.role)) {
               localStorage.setItem('active_cash_register_id', effectiveStationId);
             }
             // Disparar evento para que otras vistas se actualicen reactivamente
@@ -193,7 +221,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
     };
   }, []);
 
-  const isAdmin = role === 'admin' || role === 'gerencia';
+  const isAdmin = isAdminRole(role);
 
   return (
     <UserContext.Provider value={{ user, role, isAdmin, loading, branchId, cashRegisterId, permissions }}>

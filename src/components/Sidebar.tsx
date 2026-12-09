@@ -132,7 +132,9 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
 
   const ROLE_LABELS: Record<string, string> = {
     admin: 'Administrador',
+    administrador: 'Administrador',
     gerencia: 'Gerencia',
+    gerente: 'Gerencia',
     encargado: 'Encargado',
     sub_encargado: 'Sub Encargado',
     cajero: 'Cajero',
@@ -385,7 +387,7 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
                 {user?.email?.split('@')[0] || 'Usuario'}
               </span>
               <span className="text-[9px] font-black uppercase text-muted-foreground mt-0.5 truncate tracking-wider">
-                {ROLE_LABELS[role || ''] || 'Personal'}
+                {ROLE_LABELS[(role || '').toLowerCase().trim()] || 'Personal'}
               </span>
             </div>
           </div>

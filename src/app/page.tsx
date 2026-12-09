@@ -37,7 +37,7 @@ import {
   Bot
 } from 'lucide-react';
 import Link from 'next/link';
-import {  useUser, ROLE_PERMISSIONS  } from '@/supabase/compat';
+import { useUser, hasPermission, isAdminRole } from '@/supabase/compat';
 import { supabase } from '@/supabase/client';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -67,7 +67,7 @@ interface ModuleConfig {
 export default function Home() {
   const router = useRouter();
   const { toast } = useToast();
-  const { user, role } = useUser();
+  const { user, role, isAdmin, permissions } = useUser();
   const { isModuleAllowed } = useTenantPlan();
   const { uiStyle } = useUiStyle();
   const isEnterprise = uiStyle === 'empresarial';
@@ -264,21 +264,15 @@ export default function Home() {
   ];
 
   const userRole = role ? role.toLowerCase().trim() : 'pedidos';
-  const isUserAdmin = userRole === 'admin' || userRole === 'gerencia';
-
-  const filteredModules = modulesList.filter(module => {
-    if (!isModuleAllowed(module.id)) return false;
-    if (isUserAdmin) return true;
-    const allowed = ROLE_PERMISSIONS[userRole] || ROLE_PERMISSIONS['pedidos'];
-    return allowed.includes(module.id);
-  });
+  const isUserAdmin = isAdmin || isAdminRole(role);
 
   const hasAccess = (moduleId: string) => {
     if (!isModuleAllowed(moduleId)) return false;
     if (isUserAdmin) return true;
-    const allowed = ROLE_PERMISSIONS[userRole] || ROLE_PERMISSIONS['pedidos'];
-    return allowed.includes(moduleId);
+    return hasPermission(role, moduleId, permissions);
   };
+
+  const filteredModules = modulesList.filter(module => hasAccess(module.id));
 
   const handleModuleClick = (moduleId: string, path: string, title: string) => {
     if (!hasAccess(moduleId)) {
@@ -517,7 +511,7 @@ export default function Home() {
         </div>
         <CardContent className="p-6">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {modulesList.map((m) => {
+            {modulesList.filter((m) => isModuleAllowed(m.id)).map((m) => {
               const hasModuleAccess = hasAccess(m.id);
               return (
                 <div 

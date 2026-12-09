@@ -1,1 +1,1 @@
-export { useUser, getTenantName, ROLE_PERMISSIONS } from './use-user';
+export { useUser, getTenantName, ROLE_PERMISSIONS, hasPermission, isAdminRole } from './use-user';
