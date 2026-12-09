@@ -105,21 +105,27 @@ export async function loadBmsCreditDueAlerts(): Promise<{
   supplierAlerts: CreditDueAlert[];
 }> {
   try {
-    const [salesRes, purchRes, cfgRes] = await Promise.all([
+    const [salesRes, purchRes, cfgRes, journalRes] = await Promise.all([
       supabase
         .from('sales')
         .select('id, correlative, customer_name, total, payment_method, type, status, created_at, customers(name, credit_days)')
         .order('created_at', { ascending: false })
-        .limit(200),
+        .limit(250),
       supabase
         .from('purchases')
         .select('id, document_number, order_id, supplier_name, total, payment_method, payment_status, credit_days, created_at, suppliers(name, credit_days)')
         .order('created_at', { ascending: false })
-        .limit(200),
+        .limit(250),
       supabase
         .from('system_config')
         .select('key, value')
         .in('key', ['cxc_payments_registry', 'cxc_manual_records', 'cxp_payments_registry', 'cxp_manual_records']),
+      supabase
+        .from('journal')
+        .select('id, description, amount, created_at')
+        .ilike('description', '%abono%')
+        .order('created_at', { ascending: false })
+        .limit(400),
     ]);
 
     const cfgRows = cfgRes.data || [];
@@ -132,22 +138,63 @@ export async function loadBmsCreditDueAlerts(): Promise<{
     const cxcManual = getCfg('cxc_manual_records');
     const cxpPays = getCfg('cxp_payments_registry');
     const cxpManual = getCfg('cxp_manual_records');
+    const journalAbonos: any[] = Array.isArray(journalRes.data) ? journalRes.data : [];
 
     const now = new Date();
     const clientAlerts: CreditDueAlert[] = [];
     const supplierAlerts: CreditDueAlert[] = [];
+    const CLOSED_SALE_STATUSES = new Set(['CANCELADA', 'ANULADA', 'PAGADA', 'PAGADO', 'LIQUIDADA']);
 
-    // 1. Clientes (CxC)
-    const allSales = [...(salesRes.data || []), ...cxcManual];
+    // 1. Clientes (CxC) — deduplicando sales + manual y sumando pagos de registry + journal POS
+    const allSales: any[] = [...(salesRes.data || [])];
+    cxcManual.forEach((m: any) => {
+      if (!allSales.some((s: any) => s.id === m.id || (m.correlative && s.correlative === m.correlative))) {
+        allSales.push(m);
+      }
+    });
+
     allSales.forEach((s: any) => {
-      if (s.status === 'CANCELADA') return;
+      const statusNorm = String(s.status || '').toUpperCase().trim();
+      const payStatusNorm = String(s.payment_status || '').toUpperCase().trim();
+      if (CLOSED_SALE_STATUSES.has(statusNorm) || CLOSED_SALE_STATUSES.has(payStatusNorm)) return;
+
       const pm = String(s.payment_method || s.type || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-      if (!pm.includes('credito') && s.status !== 'PENDIENTE') return;
+      if (!pm.includes('credito') && statusNorm !== 'PENDIENTE') return;
 
       const total = Number(s.total || 0);
-      const paid = cxcPays
-        .filter(p => p.sale_id === s.id)
-        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+      const matchedRegPays = cxcPays.filter(
+        (p) =>
+          (p.sale_id && p.sale_id === s.id) ||
+          (s.correlative && p.correlative && String(p.correlative) === String(s.correlative))
+      );
+      let paid = matchedRegPays.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+      // Sumar también abonos hechos en Caja POS registrados en public.journal (sin duplicar los del registry)
+      if (s.correlative) {
+        const corrToken = `[${s.correlative}]`;
+        const matchingJournals = journalAbonos.filter(
+          (j: any) =>
+            j.description &&
+            String(j.description).includes(corrToken) &&
+            String(j.description).toLowerCase().includes('abono')
+        );
+        matchingJournals.forEach((j: any) => {
+          const jAmt = Number(j.amount) || 0;
+          const alreadyInReg = matchedRegPays.some(
+            (existing: any) =>
+              existing.journal_id === j.id ||
+              (Math.abs(Number(existing.amount) - jAmt) < 0.01 &&
+                (existing.reference === `JOURNAL-${j.id}` ||
+                  (existing.created_at &&
+                    j.created_at &&
+                    Math.abs(new Date(existing.created_at).getTime() - new Date(j.created_at).getTime()) < 120000)))
+          );
+          if (!alreadyInReg && jAmt > 0) {
+            paid += jAmt;
+          }
+        });
+      }
+
       const balance = Number((total - paid).toFixed(2));
       if (balance <= 0.01) return;
 
@@ -172,15 +219,28 @@ export async function loadBmsCreditDueAlerts(): Promise<{
     });
 
     // 2. Proveedores (CxP)
-    const allPurch = [...(purchRes.data || []), ...cxpManual];
+    const allPurch: any[] = [...(purchRes.data || [])];
+    cxpManual.forEach((m: any) => {
+      if (!allPurch.some((p: any) => p.id === m.id)) {
+        allPurch.push(m);
+      }
+    });
+
     allPurch.forEach((p: any) => {
-      if (p.payment_status === 'PAGADO') return;
+      const payStatusNorm = String(p.payment_status || '').toUpperCase().trim();
+      const statusNorm = String(p.status || '').toUpperCase().trim();
+      if (CLOSED_SALE_STATUSES.has(payStatusNorm) || statusNorm === 'CANCELADA' || statusNorm === 'ANULADA') return;
+
       const pm = String(p.payment_method || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-      if (!pm.includes('credito') && p.payment_status !== 'PENDIENTE') return;
+      if (!pm.includes('credito') && payStatusNorm !== 'PENDIENTE') return;
 
       const total = Number(p.total || 0);
       const paid = cxpPays
-        .filter(pay => pay.purchase_id === p.id)
+        .filter(
+          (pay) =>
+            (pay.purchase_id && pay.purchase_id === p.id) ||
+            (p.document_number && pay.document_number && String(pay.document_number) === String(p.document_number))
+        )
         .reduce((sum, pay) => sum + (Number(pay.amount) || 0), 0);
       const balance = Number((total - paid).toFixed(2));
       if (balance <= 0.01) return;

@@ -253,6 +253,8 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     const {
+      target_user_id: requestedTargetUserId,
+      previous_email: rawPreviousEmail,
       username,
       email: rawEmail,
       full_name,
@@ -279,17 +281,25 @@ export async function POST(request: NextRequest) {
     const formattedEmail = identifier.includes('@')
       ? identifier.toLowerCase().trim()
       : `${identifier.toLowerCase().trim().replace(/\s+/g, '.')}@nexway.local`;
+    const previousEmailClean = rawPreviousEmail
+      ? String(rawPreviousEmail).toLowerCase().trim()
+      : '';
+    const requestedUuid = sanitizeUuid(requestedTargetUserId, null);
 
     const displayFullName = formatDisplayName(formattedEmail, full_name);
 
     const { data: branchesData } = await supabaseAdmin.from('branches').select('id').limit(1);
     const defaultBranchUuid = branchesData?.[0]?.id || null;
 
-    // 1. Verificar si el usuario ya existe en Supabase Auth
+    // 1. Verificar si el usuario ya existe en Supabase Auth (por ID editado, correo anterior o correo nuevo)
     const { data: listData } = await supabaseAdmin.auth.admin.listUsers({ perPage: 500 });
-    const existingAuthUser = (listData?.users || []).find(
-      (u) => (u.email || '').toLowerCase() === formattedEmail
-    );
+    const allAuthUsers = listData?.users || [];
+    const existingAuthUser =
+      (requestedUuid ? allAuthUsers.find((u) => u.id === requestedUuid) : undefined) ||
+      (previousEmailClean
+        ? allAuthUsers.find((u) => (u.email || '').toLowerCase() === previousEmailClean)
+        : undefined) ||
+      allAuthUsers.find((u) => (u.email || '').toLowerCase() === formattedEmail);
 
     let targetUserId: string;
 
@@ -303,13 +313,16 @@ export async function POST(request: NextRequest) {
           role,
         },
       };
+      if ((existingAuthUser.email || '').toLowerCase() !== formattedEmail) {
+        updatePayload.email = formattedEmail;
+      }
       if (password && password.toString().trim().length >= 6) {
         updatePayload.password = password.toString().trim();
       }
       const { error: updateAuthErr } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, updatePayload);
       if (updateAuthErr) {
         return NextResponse.json(
-          { error: `No se pudo actualizar la contraseña/datos en Auth: ${updateAuthErr.message}` },
+          { error: `No se pudo actualizar el correo/contraseña en Auth: ${updateAuthErr.message}` },
           { status: 400 }
         );
       }
@@ -449,18 +462,14 @@ export async function POST(request: NextRequest) {
         updated_at: new Date().toISOString(),
       };
 
-      const existingIdx = currentRegistry.findIndex(
-        (u: any) =>
-          (u.email || '').toLowerCase() === formattedEmail || u.id === targetUserId
-      );
-
-      let updatedRegistry: any[];
-      if (existingIdx >= 0) {
-        updatedRegistry = [...currentRegistry];
-        updatedRegistry[existingIdx] = { ...updatedRegistry[existingIdx], ...userRecord };
-      } else {
-        updatedRegistry = [...currentRegistry, userRecord];
-      }
+      const filteredRegistry = currentRegistry.filter((u: any) => {
+        const em = (u.email || '').toLowerCase().trim();
+        if (u.id === targetUserId) return false;
+        if (em === formattedEmail) return false;
+        if (previousEmailClean && em === previousEmailClean) return false;
+        return true;
+      });
+      const updatedRegistry = [userRecord, ...filteredRegistry];
 
       await supabaseAdmin.from('system_config').upsert(
         {
@@ -494,6 +503,121 @@ export async function POST(request: NextRequest) {
     console.error('Error en POST /api/users/create:', err);
     return NextResponse.json(
       { error: err.message || 'Error interno del servidor.' },
+      { status: 500 }
+    );
+  }
+}
+
+/**
+ * DELETE /api/users/create
+ * Elimina definitivamente un usuario de Supabase Auth, public.profiles,
+ * system_config.app_users_registry y system_config.preassigned_roles.
+ */
+export async function DELETE(request: NextRequest) {
+  try {
+    const supabaseAdmin = getSupabaseAdmin();
+    if (!supabaseAdmin) {
+      return NextResponse.json(
+        { error: 'Credenciales administrativas de Supabase no configuradas.' },
+        { status: 500 }
+      );
+    }
+
+    const body = await request.json().catch(() => ({}));
+    const rawId = (body?.id || '').toString().trim();
+    const cleanEmail = (body?.email || '').toString().trim().toLowerCase();
+
+    if (!rawId && !cleanEmail) {
+      return NextResponse.json(
+        { error: 'Se requiere id o email del usuario a eliminar.' },
+        { status: 400 }
+      );
+    }
+
+    if (cleanEmail === 'pablopiche1g3@gmail.com') {
+      return NextResponse.json(
+        { error: 'No se puede eliminar la cuenta del propietario de la plataforma.' },
+        { status: 403 }
+      );
+    }
+
+    // 1. Buscar y eliminar en Supabase Auth
+    const { data: listData } = await supabaseAdmin.auth.admin.listUsers({ perPage: 500 });
+    const matchedAuthUsers = (listData?.users || []).filter(
+      (u) =>
+        (rawId && u.id === rawId) ||
+        (cleanEmail && (u.email || '').toLowerCase().trim() === cleanEmail)
+    );
+
+    for (const au of matchedAuthUsers) {
+      const { error: delAuthErr } = await supabaseAdmin.auth.admin.deleteUser(au.id);
+      if (delAuthErr) {
+        console.warn(`Error eliminando de Auth (${au.id}):`, delAuthErr.message);
+      }
+    }
+
+    // 2. Eliminar de public.profiles por id y por email
+    const idsToDelete = new Set<string>();
+    if (rawId) idsToDelete.add(rawId);
+    matchedAuthUsers.forEach((au) => idsToDelete.add(au.id));
+
+    for (const delId of idsToDelete) {
+      await supabaseAdmin.from('profiles').delete().eq('id', delId);
+    }
+    if (cleanEmail) {
+      await supabaseAdmin.from('profiles').delete().ilike('email', cleanEmail);
+    }
+
+    // 3. Limpiar system_config (app_users_registry y preassigned_roles)
+    const { data: cfgRows } = await supabaseAdmin
+      .from('system_config')
+      .select('key, value')
+      .in('key', ['app_users_registry', 'preassigned_roles']);
+
+    const regRow = (cfgRows || []).find((r: any) => r.key === 'app_users_registry');
+    if (Array.isArray(regRow?.value)) {
+      const nextReg = regRow.value.filter((u: any) => {
+        const em = (u?.email || '').toLowerCase().trim();
+        if (rawId && u?.id === rawId) return false;
+        if (cleanEmail && em === cleanEmail) return false;
+        if (matchedAuthUsers.some((au) => au.id === u?.id)) return false;
+        return true;
+      });
+      await supabaseAdmin
+        .from('system_config')
+        .upsert({ key: 'app_users_registry', value: nextReg }, { onConflict: 'key' });
+    }
+
+    const preRow = (cfgRows || []).find((r: any) => r.key === 'preassigned_roles');
+    if (preRow?.value) {
+      if (Array.isArray(preRow.value)) {
+        const nextPre = preRow.value.filter(
+          (u: any) => (u?.email || '').toLowerCase().trim() !== cleanEmail
+        );
+        await supabaseAdmin
+          .from('system_config')
+          .upsert({ key: 'preassigned_roles', value: nextPre }, { onConflict: 'key' });
+      } else if (typeof preRow.value === 'object' && cleanEmail) {
+        const nextPreObj = { ...preRow.value };
+        for (const k of Object.keys(nextPreObj)) {
+          if (k.toLowerCase().trim() === cleanEmail) {
+            delete nextPreObj[k];
+          }
+        }
+        await supabaseAdmin
+          .from('system_config')
+          .upsert({ key: 'preassigned_roles', value: nextPreObj }, { onConflict: 'key' });
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      deletedAuthCount: matchedAuthUsers.length,
+    });
+  } catch (err: any) {
+    console.error('Error en DELETE /api/users/create:', err);
+    return NextResponse.json(
+      { error: err.message || 'Error eliminando usuario.' },
       { status: 500 }
     );
   }

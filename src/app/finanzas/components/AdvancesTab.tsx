@@ -8,6 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/supabase/client';
+import { isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
 import { useToast } from '@/hooks/use-toast';
 import { Landmark, Plus, Users, Loader2, CheckCircle2, UserCheck, Calendar } from 'lucide-react';
 
@@ -29,8 +30,9 @@ export default function AdvancesTab() {
     try {
       // 1. Obtener empleados
       const { data: profs } = await supabase.from('profiles').select('id, email, role');
-      setEmployees(profs || []);
-      if (profs && profs.length > 0) setSelectedEmpId(profs[0].id);
+      const filteredProfs = (profs || []).filter((p: any) => !isPlatformOwnerHiddenEmail(p?.email));
+      setEmployees(filteredProfs);
+      if (filteredProfs.length > 0) setSelectedEmpId(filteredProfs[0].id);
 
       // 2. Obtener anticipos/préstamos de empleados
       const { data: lns } = await supabase.from('employee_loans').select('*, profiles(email)').order('created_at', { ascending: false });

@@ -239,13 +239,9 @@ export default function BillingPage() {
         const loggedUser = users.find(u => u.email?.toLowerCase() === user?.email?.toLowerCase());
         if (loggedUser) {
           setSelectedSellerEmail(loggedUser.email);
-        } else if (user?.email) {
-          setSelectedSellerEmail(user.email);
         } else {
           setSelectedSellerEmail(users[0].email);
         }
-      } else if (user?.email) {
-        setSelectedSellerEmail(user.email);
       }
     });
   }, [user]);
@@ -5734,18 +5730,27 @@ export default function BillingPage() {
                   <div className="flex gap-2">
                     <div className="relative flex-1">
                       {(() => {
+                        const normalizeCustName = (raw?: string | null) => {
+                          const s = String(raw || '').trim();
+                          return /cliente\s*(de\s*)?mostrador/i.test(s) ? 'Cliente Consumidor Final' : s;
+                        };
                         const qCust = customerName.trim().toLowerCase();
                         const liveMatches =
                           qCust.length >= 1 && !selectedCustomer
                             ? (customers || [])
-                                .filter((c: any) =>
-                                  String(c.name || '').toLowerCase().includes(qCust) ||
-                                  String(c.nit || '').toLowerCase().includes(qCust) ||
-                                  String(c.nrc || '').toLowerCase().includes(qCust)
-                                )
+                                .filter((c: any) => {
+                                  const display = normalizeCustName(c.name).toLowerCase();
+                                  return (
+                                    display.includes(qCust) ||
+                                    String(c.name || '').toLowerCase().includes(qCust) ||
+                                    String(c.nit || '').toLowerCase().includes(qCust) ||
+                                    String(c.nrc || '').toLowerCase().includes(qCust)
+                                  );
+                                })
                                 .slice(0, 6)
                             : [];
                         const selectLiveCustomer = (c: any) => {
+                          const cleanName = normalizeCustName(c.name);
                           const catNorm = String(c.category || c.doc_type || c.tipo_contribuyente || '')
                             .toLowerCase()
                             .normalize('NFD')
@@ -5758,8 +5763,8 @@ export default function BillingPage() {
                             catNorm.includes('contribuyente') ||
                             catNorm.includes('empresa') ||
                             catNorm.includes('juridic');
-                          setSelectedCustomer(c);
-                          setCustomerName(c.name);
+                          setSelectedCustomer({ ...c, name: cleanName });
+                          setCustomerName(cleanName);
                           setCustomerEmail(c.email || '');
                           setDocType(isCcfClient ? 'CCF' : 'CF');
                         };
@@ -5786,6 +5791,7 @@ export default function BillingPage() {
                               <div className="absolute left-0 right-0 top-11 z-40 rounded-xl border border-indigo-500/30 bg-card shadow-xl overflow-hidden divide-y divide-border/60">
                                 {liveMatches.map((c: any, idx: number) => {
                                   const hasNrc = Boolean(c.nrc && String(c.nrc).trim().length > 0);
+                                  const displayName = normalizeCustName(c.name);
                                   return (
                                     <button
                                       key={c.id}
@@ -5796,9 +5802,9 @@ export default function BillingPage() {
                                       }`}
                                     >
                                       <div className="min-w-0">
-                                        <div className="text-xs font-bold text-foreground truncate">{c.name}</div>
+                                        <div className="text-xs font-bold text-foreground truncate">{displayName}</div>
                                         <div className="text-[10px] text-muted-foreground truncate">
-                                          {hasNrc ? `NRC: ${c.nrc}` : c.nit ? `NIT: ${c.nit}` : c.email || 'Consumidor Final'}
+                                          {hasNrc ? `NRC: ${c.nrc}` : c.nit ? `NIT: ${c.nit}` : c.email || 'Cliente Consumidor Final'}
                                           {Number(c.credit_limit || 0) > 0 ? ` · Crédito: $${Number(c.credit_limit).toFixed(2)}` : ''}
                                         </div>
                                       </div>
@@ -5828,6 +5834,9 @@ export default function BillingPage() {
                         </div>
                         <ScrollArea className="h-48">
                           {filteredCustomers.map(c => {
+                            const cleanName = /cliente\s*(de\s*)?mostrador/i.test(String(c.name || ''))
+                              ? 'Cliente Consumidor Final'
+                              : c.name;
                             const catNorm = String(c.category || c.doc_type || c.tipo_contribuyente || '')
                               .toLowerCase()
                               .normalize('NFD')
@@ -5844,17 +5853,17 @@ export default function BillingPage() {
                               <div
                                 key={c.id}
                                 onClick={() => {
-                                  setSelectedCustomer(c);
-                                  setCustomerName(c.name);
+                                  setSelectedCustomer({ ...c, name: cleanName });
+                                  setCustomerName(cleanName);
                                   setCustomerEmail(c.email || '');
                                   setDocType(isCcfClient ? 'CCF' : 'CF');
                                 }}
                                 className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer border-b border-slate-100 dark:border-white/5 transition-colors flex items-center justify-between gap-2"
                               >
                                 <div className="min-w-0">
-                                  <p className="text-[11px] font-bold text-slate-800 dark:text-white/80 truncate">{c.name}</p>
+                                  <p className="text-[11px] font-bold text-slate-800 dark:text-white/80 truncate">{cleanName}</p>
                                   <p className="text-[9px] text-slate-400 dark:text-white/40 mt-0.5 truncate">
-                                    {hasNrc ? `NRC: ${c.nrc}` : c.email || 'Sin correo registrado'}
+                                    {hasNrc ? `NRC: ${c.nrc}` : c.email || 'Cliente Consumidor Final'}
                                   </p>
                                 </div>
                                 <span
@@ -9752,7 +9761,7 @@ export default function BillingPage() {
                               {q.quote_number}
                             </span>
                             <h4 className="text-sm font-bold text-slate-800 dark:text-slate-200 truncate">
-                              {q.customer_name || 'Cliente de Mostrador'}
+                              {q.customer_name || 'Cliente Consumidor Final'}
                             </h4>
                             {q.sellerName && (
                               <Badge variant="outline" className="text-[10px] font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border-indigo-500/30 gap-1">
@@ -9800,7 +9809,7 @@ export default function BillingPage() {
                                 const html = buildQuotationDocumentHtml({
                                   branding,
                                   quoteNumber: q.quote_number || `PRE-${String(q.id).slice(0, 6).toUpperCase()}`,
-                                  customerName: q.customer_name || 'Cliente de Mostrador',
+                                  customerName: q.customer_name || 'Cliente Consumidor Final',
                                   sellerName: q.sellerName || undefined,
                                   paymentMethod: q.paymentMethod || 'Efectivo',
                                   creditDays: q.creditDays,

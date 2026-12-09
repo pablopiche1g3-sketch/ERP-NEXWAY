@@ -13,6 +13,7 @@ import { useRouter } from 'next/navigation';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { saveManagerCreditPin } from '@/lib/credit-authorization';
+import { isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
 import { 
   Users, 
   UserPlus, 
@@ -200,6 +201,7 @@ export default function UserAccessManagementTab() {
   // Modal para Nuevo Usuario / Edición de Accesos
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [editingOriginalEmail, setEditingOriginalEmail] = useState<string | null>(null);
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -274,7 +276,7 @@ export default function UserAccessManagementTab() {
     const addRawUser = (raw: any) => {
       if (!raw?.email) return;
       const em = raw.email.toLowerCase().trim();
-      if (!em || em === 'caja1@nexway.sv') return;
+      if (!em || em === 'caja1@nexway.sv' || isPlatformOwnerHiddenEmail(em)) return;
       const mapped = mapProfileToAppUser(raw);
       mergedMap.set(em, mapped);
     };
@@ -319,7 +321,7 @@ export default function UserAccessManagementTab() {
         const localUsers = localStorage.getItem('nexway_app_users');
         if (localUsers) {
           const parsed = JSON.parse(localUsers)
-            .filter((u: any) => u.email !== 'caja1@nexway.sv')
+            .filter((u: any) => u.email !== 'caja1@nexway.sv' && !isPlatformOwnerHiddenEmail(u.email))
             .map((u: any) => mapProfileToAppUser(u));
           setUsers(parsed);
         }
@@ -328,7 +330,7 @@ export default function UserAccessManagementTab() {
       const localUsers = localStorage.getItem('nexway_app_users');
       if (localUsers) {
         const parsed = JSON.parse(localUsers)
-          .filter((u: any) => u.email !== 'caja1@nexway.sv')
+          .filter((u: any) => u.email !== 'caja1@nexway.sv' && !isPlatformOwnerHiddenEmail(u.email))
           .map((u: any) => mapProfileToAppUser(u));
         setUsers(parsed);
       }
@@ -355,6 +357,7 @@ export default function UserAccessManagementTab() {
 
   const handleEditUser = (user: AppUser) => {
     setEditingUserId(user.id);
+    setEditingOriginalEmail(user.email);
     setFullName(user.full_name);
     setEmail(user.email);
     setPinCode(user.pin_code || '1234');
@@ -450,6 +453,8 @@ export default function UserAccessManagementTab() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          target_user_id: editingUserId || undefined,
+          previous_email: editingOriginalEmail || undefined,
           email: formattedEmail,
           username: formattedEmail.split('@')[0],
           full_name: fullName.trim(),
@@ -502,11 +507,32 @@ export default function UserAccessManagementTab() {
     };
 
     try {
-      const { data: existingProf } = await supabase
-        .from('profiles')
-        .select('id, permissions')
-        .eq('email', formattedEmail)
-        .maybeSingle();
+      const prevEmailLower = (editingOriginalEmail || '').toLowerCase().trim();
+      let existingProf: any = null;
+      if (editingUserId) {
+        const { data } = await supabase
+          .from('profiles')
+          .select('id, permissions')
+          .eq('id', editingUserId)
+          .maybeSingle();
+        existingProf = data;
+      }
+      if (!existingProf && prevEmailLower) {
+        const { data } = await supabase
+          .from('profiles')
+          .select('id, permissions')
+          .eq('email', prevEmailLower)
+          .maybeSingle();
+        existingProf = data;
+      }
+      if (!existingProf) {
+        const { data } = await supabase
+          .from('profiles')
+          .select('id, permissions')
+          .eq('email', formattedEmail)
+          .maybeSingle();
+        existingProf = data;
+      }
 
       if (existingProf?.id) {
         savedId = existingProf.id;
@@ -515,6 +541,7 @@ export default function UserAccessManagementTab() {
         await supabase
           .from('profiles')
           .update({
+            email: formattedEmail,
             role,
             branch_id: resolvedBranchId,
             permissions: {
@@ -536,7 +563,7 @@ export default function UserAccessManagementTab() {
         .select('value')
         .eq('key', 'app_users_registry')
         .maybeSingle();
-      const regList: any[] = Array.isArray(regCfg?.value) ? [...regCfg.value] : [];
+      const rawRegList: any[] = Array.isArray(regCfg?.value) ? [...regCfg.value] : [];
       const regEntry = {
         id: savedId,
         email: formattedEmail,
@@ -552,9 +579,17 @@ export default function UserAccessManagementTab() {
         allowed_tabs: selectedTabs,
         updated_at: new Date().toISOString(),
       };
-      const rIdx = regList.findIndex((r: any) => (r?.email || '').toLowerCase() === formattedEmail);
-      if (rIdx >= 0) regList[rIdx] = { ...regList[rIdx], ...regEntry };
-      else regList.unshift(regEntry);
+      // Eliminar cualquier registro anterior del mismo id, correo anterior o correo nuevo para evitar duplicados
+      const regList = [
+        regEntry,
+        ...rawRegList.filter((r: any) => {
+          const em = (r?.email || '').toLowerCase().trim();
+          if (r?.id && (r.id === editingUserId || r.id === savedId)) return false;
+          if (em === formattedEmail) return false;
+          if (prevEmailLower && em === prevEmailLower) return false;
+          return true;
+        }),
+      ];
 
       await supabase
         .from('system_config')
@@ -569,13 +604,16 @@ export default function UserAccessManagementTab() {
       console.warn('Advertencia sincronizando perfil/PIN en Supabase:', syncErr);
     }
 
-    const existingIdx = users.findIndex(
-      u => u.id === editingUserId || u.id === savedId || u.email.toLowerCase() === formattedEmail
-    );
-    const updated =
-      existingIdx >= 0
-        ? users.map((u, idx) => (idx === existingIdx ? newUser : u))
-        : [newUser, ...users];
+    const prevEmailLower = (editingOriginalEmail || '').toLowerCase().trim();
+    const cleanedPrevUsers = users.filter((u) => {
+      const em = u.email.toLowerCase().trim();
+      if (editingUserId && u.id === editingUserId) return false;
+      if (u.id === savedId) return false;
+      if (em === formattedEmail) return false;
+      if (prevEmailLower && em === prevEmailLower) return false;
+      return true;
+    });
+    const updated = [newUser, ...cleanedPrevUsers];
 
     setUsers(updated);
     localStorage.setItem('nexway_app_users', JSON.stringify(updated));
@@ -584,7 +622,7 @@ export default function UserAccessManagementTab() {
       cleanPassword.length >= 6
         ? apiSucceeded || passwordUpdatedDirectly
           ? ' Contraseña actualizada en Auth ✓.'
-          : ' (Para cambiar contraseña de terceros verifica SUPABASE_SERVICE_ROLE_KEY en Vercel).'
+          : ' (Para cambiar contraseña de terceros verifica SUPABASE_SERVICE_ROLE_KEY en Firebase App Hosting).'
         : '';
 
     toast({
@@ -598,6 +636,7 @@ export default function UserAccessManagementTab() {
 
   const resetForm = () => {
     setEditingUserId(null);
+    setEditingOriginalEmail(null);
     setFullName('');
     setEmail('');
     setPassword('');
@@ -670,27 +709,44 @@ export default function UserAccessManagementTab() {
   };
 
   const handleDeleteUser = async (userObj: AppUser) => {
-    const updated = users.filter(u => u.id !== userObj.id && u.email !== userObj.email);
-    setUsers(updated);
-    localStorage.setItem('nexway_app_users', JSON.stringify(updated));
+    const cleanEmail = (userObj.email || '').toLowerCase().trim();
+    const updated = users.filter(
+      (u) => u.id !== userObj.id && (u.email || '').toLowerCase().trim() !== cleanEmail
+    );
 
     try {
-      await supabase.from('profiles').delete().eq('id', userObj.id);
-      await supabase.from('system_config').upsert(
-        {
-          key: 'app_users_registry',
-          value: updated
-        },
-        { onConflict: 'key' }
-      );
-    } catch (e) {
-      console.error('Error deleting user from Supabase:', e);
-    }
+      const res = await fetch('/api/users/create', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: userObj.id, email: userObj.email }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast({
+          variant: 'destructive',
+          title: 'No se pudo eliminar completamente',
+          description: data?.error || 'Verifica los permisos de servidor (SUPABASE_SERVICE_ROLE_KEY).',
+        });
+        return;
+      }
 
-    toast({
-      title: 'Usuario Eliminado 🗑️',
-      description: `Se eliminó a ${userObj.full_name} (${userObj.email}).`
-    });
+      // Respaldo de limpieza local en caso de cualquier entrada residual
+      await supabase.from('profiles').delete().eq('id', userObj.id);
+      setUsers(updated);
+      localStorage.setItem('nexway_app_users', JSON.stringify(updated));
+
+      toast({
+        title: 'Usuario Eliminado Permanentemente 🗑️',
+        description: `Se eliminó a ${userObj.full_name} (${userObj.email}) de Auth, perfiles y registros.`,
+      });
+    } catch (e: any) {
+      console.error('Error deleting user:', e);
+      toast({
+        variant: 'destructive',
+        title: 'Error al eliminar usuario',
+        description: e?.message || 'Ocurrió un fallo de conexión.',
+      });
+    }
   };
 
   const handleUnifyUsers = () => {

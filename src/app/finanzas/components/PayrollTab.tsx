@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/supabase/client';
+import { isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
 import { useToast } from '@/hooks/use-toast';
 import { 
   Banknote, 
@@ -62,7 +63,7 @@ export default function PayrollTab() {
         supabase.from('system_config').select('value').eq('key', 'payroll_hr_registry').maybeSingle()
       ]);
 
-      const profs = profsRes.data || [];
+      const profs = (profsRes.data || []).filter((p: any) => !isPlatformOwnerHiddenEmail(p?.email));
       setEmployees(profs);
 
       const hrData = (cfgRes.data?.value && typeof cfgRes.data.value === 'object') ? cfgRes.data.value : {};

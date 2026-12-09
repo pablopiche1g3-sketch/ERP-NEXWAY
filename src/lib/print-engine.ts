@@ -389,7 +389,7 @@ export function buildQuotationDocumentHtml(params: {
       <div class="grid-2">
         <div class="info-card">
           <h4>Cliente Receptor</h4>
-          <div class="info-row"><strong>${esc(params.customerName || 'Cliente de Mostrador')}</strong></div>
+          <div class="info-row"><strong>${esc(params.customerName || 'Cliente Consumidor Final')}</strong></div>
           <div class="info-row mono">NIT/DUI: ${esc(params.customerNit || '—')} &nbsp;|&nbsp; NRC: ${esc(params.customerNrc || '—')}</div>
         </div>
         <div class="info-card">

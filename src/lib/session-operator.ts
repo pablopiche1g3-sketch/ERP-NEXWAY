@@ -1,5 +1,17 @@
 import { supabase } from '@/supabase/client';
 
+const PLATFORM_OWNER_HIDDEN_EMAILS = new Set(['pablopiche1g3@gmail.com']);
+
+/**
+ * Identifica cuentas del propietario/proveedor de la plataforma ERP-NEXWAY
+ * que deben poder administrar y entrar a /superadmin pero NO deben aparecer
+ * como empleados en Nómina, Anticipos, Vendedores POS ni listas operativas.
+ */
+export function isPlatformOwnerHiddenEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return PLATFORM_OWNER_HIDDEN_EMAILS.has(email.toLowerCase().trim());
+}
+
 export interface SystemUserOption {
   id: string;
   full_name: string;
@@ -37,7 +49,7 @@ export async function fetchSystemAppUsers(): Promise<SystemUserOption[]> {
   }) => {
     if (!raw?.email) return;
     const emailLower = raw.email.toLowerCase().trim();
-    if (!emailLower || emailLower === 'caja1@nexway.sv') return;
+    if (!emailLower || emailLower === 'caja1@nexway.sv' || isPlatformOwnerHiddenEmail(emailLower)) return;
 
     const status = (raw.status || raw.permissions?.status || 'ACTIVO').toUpperCase();
     if (status === 'INACTIVO') return;

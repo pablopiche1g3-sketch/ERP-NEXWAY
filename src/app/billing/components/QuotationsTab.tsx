@@ -188,13 +188,9 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
         const loggedUser = users.find((u) => u.email?.toLowerCase() === user?.email?.toLowerCase());
         if (loggedUser) {
           setSelectedSellerEmail(loggedUser.email);
-        } else if (user?.email) {
-          setSelectedSellerEmail(user.email);
         } else {
           setSelectedSellerEmail(users[0].email);
         }
-      } else if (user?.email) {
-        setSelectedSellerEmail(user.email);
       }
     });
   }, [user]);
@@ -429,7 +425,7 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
       const html = buildQuotationDocumentHtml({
         branding,
         quoteNumber,
-        customerName: customerName.trim() || 'Cliente de Mostrador',
+        customerName: customerName.trim() || 'Cliente Consumidor Final',
         customerNit: customerNit.trim() || undefined,
         customerNrc: customerNrc.trim() || undefined,
         sellerName: matchedSeller?.full_name || selectedSellerEmail || undefined,
@@ -462,7 +458,7 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
       const html = buildQuotationDocumentHtml({
         branding,
         quoteNumber: refCode,
-        customerName: q.customer_name || 'Cliente de Mostrador',
+        customerName: q.customer_name || 'Cliente Consumidor Final',
         customerNit: matchedCustomer?.nit || undefined,
         customerNrc: matchedCustomer?.nrc || undefined,
         sellerName: sellerInfo?.sellerName || undefined,
@@ -497,7 +493,7 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
       const { data: inserted, error } = await supabase
         .from('quotations')
         .insert({
-          customer_name: customerName.trim() || 'Cliente de Mostrador',
+          customer_name: customerName.trim() || 'Cliente Consumidor Final',
           items: quoteItems,
           subtotal: Number(subtotal.toFixed(2)),
           iva: Number(iva.toFixed(2)),
@@ -545,7 +541,7 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
         const html = buildQuotationDocumentHtml({
           branding,
           quoteNumber: refCode,
-          customerName: customerName.trim() || 'Cliente de Mostrador',
+          customerName: customerName.trim() || 'Cliente Consumidor Final',
           customerNit: customerNit.trim() || undefined,
           customerNrc: customerNrc.trim() || undefined,
           sellerName: matchedSeller?.full_name || selectedSellerEmail || undefined,
@@ -787,17 +783,90 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                     )}
                   </Label>
                   <div className="flex gap-2">
-                    <Input
-                      placeholder="Buscar o escribir nombre completo del cliente receptor..."
-                      value={customerName}
-                      onChange={e => {
-                        setCustomerName(e.target.value);
-                        if (selectedQuoteCustomer && e.target.value !== selectedQuoteCustomer.name) {
-                          setSelectedQuoteCustomer(null);
-                        }
-                      }}
-                      className="h-11 flex-1 bg-white/70 dark:bg-black/25 border-slate-200 dark:border-white/15 rounded-xl text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-400"
-                    />
+                    <div className="relative flex-1">
+                      {(() => {
+                        const normalizeDisplayName = (raw?: string | null) => {
+                          const s = String(raw || '').trim();
+                          return /cliente\s*(de\s*)?mostrador/i.test(s) ? 'Cliente Consumidor Final' : s;
+                        };
+                        const qCust = customerName.trim().toLowerCase();
+                        const liveMatches =
+                          qCust.length >= 1 && !selectedQuoteCustomer
+                            ? (customers || [])
+                                .filter((c: any) => {
+                                  const display = normalizeDisplayName(c.name).toLowerCase();
+                                  return (
+                                    display.includes(qCust) ||
+                                    String(c.name || '').toLowerCase().includes(qCust) ||
+                                    String(c.nit || '').toLowerCase().includes(qCust) ||
+                                    String(c.nrc || '').toLowerCase().includes(qCust)
+                                  );
+                                })
+                                .slice(0, 6)
+                            : [];
+
+                        const selectQuoteCustomer = (c: any) => {
+                          const cleanName = normalizeDisplayName(c.name);
+                          setSelectedQuoteCustomer({ ...c, name: cleanName });
+                          setCustomerName(cleanName);
+                          setCustomerNit(c.nit || '');
+                          setCustomerNrc(c.nrc || '');
+                        };
+
+                        return (
+                          <>
+                            <Input
+                              placeholder="Escribe nombre, NIT o NRC del cliente y presiona Enter..."
+                              value={customerName}
+                              onChange={e => {
+                                setCustomerName(e.target.value);
+                                if (selectedQuoteCustomer && e.target.value !== selectedQuoteCustomer.name) {
+                                  setSelectedQuoteCustomer(null);
+                                }
+                              }}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter' && liveMatches.length > 0) {
+                                  e.preventDefault();
+                                  selectQuoteCustomer(liveMatches[0]);
+                                }
+                              }}
+                              className="h-11 w-full bg-white/70 dark:bg-black/25 border-slate-200 dark:border-white/15 rounded-xl text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-400"
+                            />
+                            {liveMatches.length > 0 && (
+                              <div className="absolute left-0 right-0 top-12 z-40 rounded-xl border border-indigo-500/30 bg-card shadow-xl overflow-hidden divide-y divide-border/60">
+                                {liveMatches.map((c: any, idx: number) => {
+                                  const displayName = normalizeDisplayName(c.name);
+                                  return (
+                                    <button
+                                      key={c.id}
+                                      type="button"
+                                      onClick={() => selectQuoteCustomer(c)}
+                                      className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 hover:bg-indigo-500/10 transition-colors ${
+                                        idx === 0 ? 'bg-indigo-500/5' : ''
+                                      }`}
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="text-xs font-bold text-foreground truncate">{displayName}</div>
+                                        <div className="text-[10px] text-muted-foreground truncate">
+                                          {[c.nrc ? `NRC: ${c.nrc}` : '', c.nit ? `NIT: ${c.nit}` : '', c.email || '']
+                                            .filter(Boolean)
+                                            .join(' · ') || 'Cliente Consumidor Final'}
+                                        </div>
+                                      </div>
+                                      {idx === 0 && (
+                                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-600 text-white shrink-0">
+                                          Enter ↵
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
                     <Popover>
                       <PopoverTrigger asChild>
                         <Button
@@ -826,23 +895,28 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                           {filteredCustomers.length === 0 ? (
                             <div className="p-4 text-center text-xs text-muted-foreground">Sin coincidencias</div>
                           ) : (
-                            filteredCustomers.map(c => (
-                              <div
-                                key={c.id}
-                                onClick={() => {
-                                  setSelectedQuoteCustomer(c);
-                                  setCustomerName(c.name || '');
-                                  setCustomerNit(c.nit || '');
-                                  setCustomerNrc(c.nrc || '');
-                                }}
-                                className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer border-b border-slate-100 dark:border-white/5 transition-colors"
-                              >
-                                <p className="text-xs font-bold text-slate-800 dark:text-white/90">{c.name}</p>
-                                <p className="text-[10px] text-slate-400 mt-0.5">
-                                  {[c.nit ? `NIT: ${c.nit}` : '', c.nrc ? `NRC: ${c.nrc}` : '', c.email || ''].filter(Boolean).join(' · ') || 'Cliente registrado'}
-                                </p>
-                              </div>
-                            ))
+                            filteredCustomers.map(c => {
+                              const cleanName = /cliente\s*(de\s*)?mostrador/i.test(String(c.name || ''))
+                                ? 'Cliente Consumidor Final'
+                                : (c.name || '');
+                              return (
+                                <div
+                                  key={c.id}
+                                  onClick={() => {
+                                    setSelectedQuoteCustomer({ ...c, name: cleanName });
+                                    setCustomerName(cleanName);
+                                    setCustomerNit(c.nit || '');
+                                    setCustomerNrc(c.nrc || '');
+                                  }}
+                                  className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer border-b border-slate-100 dark:border-white/5 transition-colors"
+                                >
+                                  <p className="text-xs font-bold text-slate-800 dark:text-white/90">{cleanName}</p>
+                                  <p className="text-[10px] text-slate-400 mt-0.5">
+                                    {[c.nit ? `NIT: ${c.nit}` : '', c.nrc ? `NRC: ${c.nrc}` : '', c.email || ''].filter(Boolean).join(' · ') || 'Cliente Consumidor Final'}
+                                  </p>
+                                </div>
+                              );
+                            })
                           )}
                         </ScrollArea>
                       </PopoverContent>
@@ -1252,7 +1326,7 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                           {refCode}
                         </span>
                         <span className="font-bold text-xs text-slate-800 dark:text-white/90">
-                          {q.customer_name || 'Cliente de Mostrador'}
+                          {q.customer_name || 'Cliente Consumidor Final'}
                         </span>
                         {sellerInfo?.sellerName && (
                           <Badge variant="outline" className="text-[9px] font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border-indigo-500/30 gap-1">
