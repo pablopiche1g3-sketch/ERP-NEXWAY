@@ -4,189 +4,333 @@ import { execFileSync } from 'node:child_process';
 
 const rootDir = process.cwd();
 const outPdfPath = path.join(rootDir, 'docs', 'Manual_de_Uso_ERP_NEXWAY.pdf');
-const tmpHtmlPath = path.join(rootDir, 'docs', '_manual_erp_nexway_tmp.html');
+const tmpHtmlPath = path.join(rootDir, 'docs', '_manual_visual_tmp.html');
 
 const modules = [
   {
     num: '01',
-    route: '/',
-    name: 'Dashboard Principal, Asistente Operativo BMS y Agenda Táctica',
-    audience: 'Gerencia, Encargados de Sucursal y Supervisores',
-    summary:
-      'Centro ejecutivo en tiempo real que concentra los accesos iluminados por módulo, las alertas críticas del BMS (stock por pedir, pedidos pendientes, traslados entre tiendas, créditos por vencer y stock estancado) y la Agenda Táctica priorizada.',
-    steps: [
-      'Revisa las píldoras superiores del BMS para identificar productos en stock crítico, solicitudes de reabastecimiento de otras tiendas, créditos CXC/CXP por vencer y capital retenido en stock estancado.',
-      'Haz clic en "Ver Tabla Completa" para abrir el desglose detallado de SKUs críticos y lanzar pedidos o traslados en 1 clic (el BMS excluye automáticamente códigos de producción interna e insumos vinculados).',
-      'Usa la Agenda Táctica para organizar pendientes con prioridad URGENTE, ALTA o NORMAL y saltar directamente al módulo responsable.',
-      'Recuerda que todos los buscadores de códigos y nombres convierten el texto automáticamente a MAYÚSCULAS para acelerar el trabajo en PC, iPad o móvil.'
+    icon: '🏠',
+    color: '#4f46e5',
+    softBg: '#eef2ff',
+    title: 'Inicio y Asistente Operativo',
+    subtitle: 'Tu tablero diario para saber qué necesita atención hoy',
+    who: 'Dueños, Gerentes y Encargados',
+    flow: ['Abre Inicio', 'Revisa avisos de color', 'Haz clic y resuelve en 1 paso'],
+    tabs: [
+      {
+        name: 'Buscador Rápido de Existencias',
+        what: 'Escribe el nombre o código de cualquier producto (se pone en MAYÚSCULAS solo) y mira al instante cuántas unidades hay en cada bodega.',
+        tip: 'Puedes enviarlo directo a Facturación con un clic.'
+      },
+      {
+        name: 'Barra del Asistente Operativo',
+        what: 'Muestra contadores vivos: productos por pedir, pedidos pendientes, traslados de tiendas, productos sin venta y créditos por vencer.',
+        tip: 'Los créditos pagados desaparecen automáticamente.'
+      },
+      {
+        name: 'Accesos Directos a Módulos',
+        what: 'Tarjetas iluminadas para entrar rápido a Facturación, Inventario, Compras, Finanzas, CRM, Contabilidad y Gerencia.',
+        tip: 'Cada usuario ve solo los módulos permitidos para su puesto.'
+      },
+      {
+        name: 'Agenda Táctica',
+        what: 'Lista de tareas ordenadas por urgencia (Rojo = Urgente, Naranja = Alta, Azul = Normal) con botón directo al área.',
+        tip: 'Ideal para abrir el día en 2 minutos.'
+      }
     ],
-    tips: [
-      'El Asistente Operativo se actualiza automáticamente al registrar cobros CXC, pagos CXP, compras o traslados.',
-      'Desde Gerencia → Centro BMS puedes coordinar alertas de todas las sucursales en un solo tablero.'
-    ]
+    quickRule: 'Si ves un aviso en rojo, atiéndelo primero: suele ser producto agotado o crédito vencido.'
   },
   {
     num: '02',
-    route: '/billing',
-    name: 'Facturación POS, Cotizaciones, Créditos y Arqueo de Caja',
-    audience: 'Cajeros, Vendedores y Encargados de Tienda',
-    summary:
-      'Punto de venta rápido con emisión DTE El Salvador (FE-01, CCF-03, NC-05), cotizaciones con fracciones, buscador instantáneo de clientes, control de créditos y cierre de caja auditable.',
-    steps: [
-      'Verifica en la barra superior tu Caja POS asignada, Sucursal/Bodega, Vendedor y la fecha activa de jornada (visible tanto en Facturación como en Cotización).',
-      'Busca clientes escribiendo su nombre para ver coincidencias al instante sin necesidad de pulsar botones adicionales.',
-      'Agrega productos, combos o selecciona una fracción permitida desde el desplegable "Fracción Auto" (si vienes de una Cotización/Pre-Factura con fracciones, el sistema valida el stock real del producto padre al pasar a facturación).',
-      'Al presionar COBRAR / FINALIZAR, si el cliente paga con Tarjeta o Transferencia, ingresa el banco o los últimos 4 dígitos directamente en el modal de cobro.',
-      'En la pestaña Créditos (CXC) busca al cliente para visualizar su barra de consumo de crédito y compartir su Estado de Cuenta.',
-      'Al cierre del día abre Arqueo / Cierre para realizar el conteo físico, guardar el Visto Bueno y avanzar la jornada; consulta cierres anteriores en la subpestaña dedicada Historial de Cortes.',
-      'En Historial y Notas de Crédito puedes reimprimir PDF (con el nombre real de cada producto), reenviar el correo DTE (PDF + JSON) o emitir una Nota de Crédito.'
+    icon: '🧾',
+    color: '#0284c7',
+    softBg: '#e0f2fe',
+    title: 'Facturación y Caja',
+    subtitle: 'Vender, cotizar, cobrar y cuadrar tu caja del día',
+    who: 'Cajeros y Vendedores',
+    flow: ['Escribe el cliente', 'Agrega productos o fracciones', 'Cobra e imprime / envía'],
+    tabs: [
+      {
+        name: '1. Facturación (Caja)',
+        what: 'Escribe el nombre del cliente (muestra coincidencias al instante o usa "Cliente Consumidor Final"), agrega productos, combos o fracciones y cobra en Efectivo, Tarjeta, Transferencia o Crédito.',
+        tip: 'Banco y últimos 4 dígitos de tarjeta se piden solo al momento de cobrar.'
+      },
+      {
+        name: '2. Cotización / Pre-Factura',
+        what: 'Arma presupuestos rápidos con buscador de clientes en vivo y fracciones. Puedes imprimir la cotización o pasarla directo a Caja sin volver a digitar.',
+        tip: 'Muestra la fecha activa del día igual que Facturación.'
+      },
+      {
+        name: '3. Historial y Notas de Crédito',
+        what: 'Consulta ventas pasadas, reimprime facturas con el nombre real de cada producto, reenvía el correo al cliente o emite una Nota de Crédito / Débito.',
+        tip: 'Rápido y ligero en PC, iPad o celular.'
+      },
+      {
+        name: '4. Arqueo y Cierre + Historial de Cortes',
+        what: 'Cuenta el efectivo del turno, compara contra lo vendido y cierra la jornada. Los cierres anteriores se consultan aparte en Historial de Cortes.',
+        tip: 'Al cerrar corte, la fecha de trabajo avanza automáticamente.'
+      },
+      {
+        name: '5. Créditos de Clientes',
+        what: 'Busca un cliente para ver su barra de límite usado, facturas pendientes y enviarle su Estado de Cuenta.',
+        tip: 'Todo abono se sincroniza con Finanzas y el Asistente.'
+      }
     ],
-    tips: [
-      'Para emitir CCF (03), asegúrate de que el cliente tenga NIT, NRC y Giro completos en Directorio.',
-      'Al emitir una fracción con envase vinculado, el sistema descuenta exactamente 1 envase por unidad vendida y la fracción proporcional del producto padre.'
-    ]
+    quickRule: 'Para Crédito Fiscal (CCF), selecciona al cliente registrado con su NIT y NRC antes de cobrar.'
   },
   {
     num: '03',
-    route: '/logistica',
-    name: 'Logística, Inventario, Precios BMS, Fraccionamiento, Combos y Traslados',
-    audience: 'Bodegueros, Jefe de Inventario y Compras',
-    summary:
-      'Control integral de existencias multi-bodega, editor de Precios BMS, fraccionamiento simplificado en 2 pasos, producción/combos, traslados con picking autoguardado y Kardex valorizado FIFO.',
-    steps: [
-      'Pestaña 1 — Inventario, Catálogo y Precios BMS: consulta existencias consolidadas o por bodega, modifica precios y unidades de medida (1/4, 1/8, 1/16, 1/32, Galón, Yarda, Pie, Metro, Libra, Kg, Rollo, Caja) y marca si un SKU es "Insumo/Envase vinculable" para excluirlo de Stock Estancado.',
-      'Pestaña 2 — Fraccionamiento & Envasado (2 pasos): en el Paso 1 selecciona el Producto Padre (sincronizado automáticamente con las unidades de Precios BMS); en el Paso 2 habilita sus fracciones permitidas, vincula envase/tapa/extra con etiquetas genéricas y fija el PVP final.',
-      'Pestaña 3 — Producción, Fórmulas BOM y Combos: arma combos combinando productos normales y fraccionados; los códigos de consumo interno llevan distintivo para que el BMS no los sugiera en pedidos a proveedores.',
-      'Pestaña 4 — Traslados y Reabastecimiento: genera solicitudes o traslados exprés, envía sugerencias de Reabastecer directamente al BMS y usa la ventana grande de Picking Físico con autoguardado en Despacho.',
-      'Pestaña 5 — Kardex Valorizado FIFO: audita cada entrada, salida, fraccionamiento, producción y traslado con su costo unitario.'
+    icon: '📦',
+    color: '#e11d48',
+    softBg: '#ffe4e6',
+    title: 'Logística e Inventario',
+    subtitle: 'Control de existencias, precios, fracciones, combos y traslados',
+    who: 'Bodegueros y Jefe de Inventario',
+    flow: ['Revisa stock', 'Configura precios / envases', 'Despacha o traslada'],
+    tabs: [
+      {
+        name: '1. Inventario, Catálogo y Precios',
+        what: 'Consulta existencias por bodega o total, edita precios y unidades de medida (1/4, 1/8, 1/16, 1/32, Galón, Metro, Yarda, etc.) y marca si un producto es Envase/Insumo vinculable.',
+        tip: 'Los envases marcados como vinculables ya no salen como producto estancado.'
+      },
+      {
+        name: '2. Fraccionamiento y Envases (2 Pasos)',
+        what: 'Paso 1: elige el producto principal. Paso 2: activa sus fracciones, vincula envase/tapa/extra y fija el precio final.',
+        tip: 'Al vender 1 fracción, descuenta exactamente 1 envase (1 a 1).'
+      },
+      {
+        name: '3. Producción y Combos',
+        what: 'Crea fórmulas de producción interna y arma combos combinando productos completos o fraccionados.',
+        tip: 'Los códigos de consumo interno no se sugieren para pedir a proveedores.'
+      },
+      {
+        name: '4. Traslados y Reabastecimiento',
+        what: 'Pide mercadería entre bodegas, usa Reabastecer (envía sugerencia al Asistente), despacha con lista de chequeo autoguardada e imprime Guía o Nota de Remisión oficial.',
+        tip: 'Si sales de la pantalla de despacho, tu avance queda guardado.'
+      },
+      {
+        name: '5. Kardex (Historial de Movimientos)',
+        what: 'Muestra cada entrada, venta, traslado y fraccionamiento de un producto con fecha y existencia resultante.',
+        tip: 'Úsalo cuando quieras auditar por qué cambió el stock.'
+      }
     ],
-    tips: [
-      'Un cambio de unidad de medida o precio en Precios BMS se refleja inmediatamente en Fraccionamiento y Facturación.',
-      'El Resumen de Envases calcula el descuento real 1:1 (1 envase por cada unidad fraccionada vendida).'
-    ]
+    quickRule: 'Cuando cambies la medida de un producto en Precios, se actualiza solo en Fraccionamiento.'
   },
   {
     num: '04',
-    route: '/compras',
-    name: 'Compras, Proveedores y Bandeja DTE Gmail',
-    audience: 'Compras, Bodega y Administración',
-    summary:
-      'Ciclo completo de abastecimiento: creación de Órdenes de Compra, lectura automática de facturas JSON desde Gmail e ingreso a inventario, Kardex, IVA Compras y CXP.',
-    steps: [
-      'Órdenes de Compra: selecciona el proveedor y en el Paso 2 agrega productos completando los campos claramente identificados de Código, Cantidad y Costo/Precio unitario.',
-      'Bandeja DTE Gmail: sincroniza los correos con archivos JSON de Hacienda, ingresa las compras válidas con 1 clic o elimina/descarta facturas que no correspondan para mantener la bandeja limpia.',
-      'Registro de Compras: confirma bodega destino, condición de pago (Contado o Crédito) y retención/percepción IVA (1%) para cargar stock y Kardex automáticamente.',
-      'Notas de Crédito de Proveedor: registra devoluciones cerrando automáticamente los avisos pendientes en el BMS.'
+    icon: '🚚',
+    color: '#059669',
+    softBg: '#d1fae5',
+    title: 'Compras y Proveedores',
+    subtitle: 'Pedir mercadería, ingresar facturas y emitir documentos de compra',
+    who: 'Encargado de Compras y Bodega',
+    flow: ['Crea pedido o abre Gmail', 'Ingresa la compra', 'Stock y CXP suben solos'],
+    tabs: [
+      {
+        name: '1. Registro de Compra',
+        what: 'Ingresa las facturas de tus proveedores seleccionando bodega destino y si fue Contado o Crédito. Suma el inventario y registra la cuenta por pagar automáticamente.',
+        tip: 'Aplica retención o percepción 1% si corresponde al proveedor.'
+      },
+      {
+        name: '2. Orden de Compra',
+        what: 'Prepara pedidos formales para enviar a tus proveedores indicando código, cantidad y costo unitario de cada producto, e imprime la orden en PDF.',
+        tip: 'Al recibir la mercadería, la conviertes en compra con 1 clic.'
+      },
+      {
+        name: '3. Bandeja Gmail (Facturas Recibidas)',
+        what: 'Lee automáticamente las facturas electrónicas que llegan a tu correo para ingresarlas sin digitar producto por producto, o descartar las que no aplican.',
+        tip: 'Ahorra hasta 90% del tiempo de digitación.'
+      },
+      {
+        name: '4. Otros Documentos (Sujeto Excluido, Retención 1% y Exportación)',
+        what: 'Emite e imprime en PDF Facturas de Sujeto Excluido (con retención 10% renta), Comprobantes de Retención 1% IVA y Facturas de Exportación.',
+        tip: 'Todos los formatos se pueden personalizar en el Diseñador de Impresión.'
+      }
     ],
-    tips: [
-      'Las compras al crédito crean automáticamente la obligación en Finanzas → Cuentas por Pagar (CXP).',
-      'Puedes pedirle a NexBot: "Genera orden de pedido con stock bajo" para crear un borrador automático.'
-    ]
+    quickRule: 'Si una compra es al crédito, aparece automáticamente en Finanzas → Cuentas por Pagar.'
   },
   {
     num: '05',
-    route: '/finanzas',
-    name: 'Tesorería Pro — CXC, CXP con PIN, Quedan, Bancos, Cash Flow y Nómina',
-    audience: 'Tesorería, Contabilidad y Gerencia Financiera',
-    summary:
-      'Gestión financiera de estándar empresarial (SAP/Odoo/Dynamics 365) con barra de liquidez semanal, antigüedad de saldos (Aging), cobros multi-factura con recibo REC, corridas de pago CXP con PIN y comprobante EGR.',
-    steps: [
-      'Barra de Liquidez Semanal: consulta en la parte superior Efectivo en Bancos, Cobros próximos 7 días, Pagos próximos 7 días y Liquidez Proyectada.',
-      'Pestaña 1 — Cuentas por Cobrar (CXC Pro): busca al cliente por nombre para abrir su expediente (sin saturar la pantalla con listados globales), revisa su tira Aging (Al día / 1-30 / 31-60 / 61-90 / +90d), registra Promesas de Pago y aplica Cobro Multi-Factura (FIFO automático o Manual) emitiendo el Recibo Oficial REC-YYYY-NNNN.',
-      'Pestaña 2 — Cuentas por Pagar (CXP Pro): vista unificada por proveedor sin pasos redundantes; selecciona facturas en la Corrida de Pagos (Payment Run), selecciona el banco, autoriza con tu PIN de Seguridad interno y genera el Comprobante de Egreso EGR-YYYY-NNNN.',
-      'Pestaña 3 — Gestión de Quedan: crea Quedan seleccionando directamente las facturas reales del proveedor.',
-      'Pestaña 4 y 5 — Bancos/TXT y Flujo de Caja: administra saldos bancarios sincronizados con REC/EGR, exporta archivos TXT y proyecta liquidez a 30/60/90 días.',
-      'Pestaña 6 — Nómina, Bonos y Anticipos: calcula automáticamente planilla de El Salvador (ISSS 3% tope $30, AFP 7.25% y tabla ISR de 4 tramos).'
+    icon: '💰',
+    color: '#d97706',
+    softBg: '#fef3c7',
+    title: 'Finanzas (Cobros, Pagos y Nómina)',
+    subtitle: 'Control de dinero en bancos, clientes que deben, pagos y planilla',
+    who: 'Tesorería, Administración y Gerencia',
+    flow: ['Revisa liquidez arriba', 'Cobra o paga con recibo', 'Bancos y libros cuadran solos'],
+    tabs: [
+      {
+        name: 'Barra de Dinero Semanal (Arriba)',
+        what: 'Muestra en 4 cuadros simples: Efectivo en Bancos, Cobros de la semana, Pagos programados y Saldo Proyectado.',
+        tip: 'Se actualiza sola con cada cobro o pago.'
+      },
+      {
+        name: '1. Cuentas por Cobrar (Clientes)',
+        what: 'Escribe el nombre del cliente para ver cuánto debe, cuántos días lleva vencido, registrar promesas de pago y aplicar cobros a varias facturas a la vez con Recibo Oficial.',
+        tip: 'Puedes enviar recordatorio por WhatsApp en 1 clic.'
+      },
+      {
+        name: '2. Cuentas por Pagar (Proveedores)',
+        what: 'Selecciona una o varias facturas de un proveedor, elige el banco, autoriza con tu PIN y genera el Comprobante de Egreso.',
+        tip: 'El PIN evita pagos por error.'
+      },
+      {
+        name: '3. Quedan · 4. Bancos · 5. Flujo de Caja',
+        what: 'Emite Quedan eligiendo facturas del proveedor, revisa saldos de tus cuentas bancarias y mira tu proyección de efectivo a 30, 60 y 90 días.',
+        tip: 'Todo movimiento bancario queda respaldado.'
+      },
+      {
+        name: '6. Nómina, Bonos y Boleta de Pago',
+        what: 'Calcula planilla automática (ISSS, AFP, Renta, préstamos y bonos) y te permite imprimir la Boleta de Pago individual de cada empleado con firma de recibido.',
+        tip: 'Haz clic en "Boleta" en la fila de cada colaborador.'
+      }
     ],
-    tips: [
-      'Todo recibo REC y comprobante EGR asienta automáticamente en Libro Diario y actualiza el Pronóstico Neuronal de Liquidez en Gerencia.'
-    ]
+    quickRule: 'Cada cobro emite Recibo (REC) y cada pago emite Comprobante de Egreso (EGR) listo para imprimir.'
   },
   {
     num: '06',
-    route: '/crm',
-    name: 'CRM Comercial — Embudo, Stock Estancado, Retención y Mapa de Rutas',
-    audience: 'Equipo Comercial, Vendedores y Mercadeo',
-    summary:
-      'Herramienta comercial conectada al inventario y facturación real para mover oportunidades, liquidar stock sin rotación, rescatar clientes inactivos y planificar rutas GPS.',
-    steps: [
-      'Pestaña 1 — Embudo Comercial (Kanban): registra oportunidades vinculadas a clientes reales y muévelas entre etapas hasta cierre.',
-      'Pestaña 2 — Foco de Venta (Stock Estancado): identifica productos comerciales con >30 días sin venta y crea oportunidades en 1 clic (excluye automáticamente insumos/envases vinculados y producción interna).',
-      'Pestaña 3 — Retención de Clientes: filtra clientes inactivos a 30, 60, 90 o 180 días y contáctalos directo por WhatsApp o Correo.',
-      'Pestaña 4 — Mapa de Rutas: ubica clientes y sucursales en el mapa y abre navegación inmediata en Google Maps o Waze.'
+    icon: '✨',
+    color: '#ea580c',
+    softBg: '#ffedd5',
+    title: 'CRM Comercial (Ventas y Rutas)',
+    subtitle: 'Vender más, mover productos quietos y recuperar clientes',
+    who: 'Vendedores y Gerente Comercial',
+    flow: ['Detecta oportunidad', 'Contacta por WhatsApp / Ruta', 'Cierra la venta'],
+    tabs: [
+      {
+        name: '1. Embudo de Negocios',
+        what: 'Tablero visual por columnas (Nuevo, Cotizado, Negociación, Ganado) para dar seguimiento a cada venta grande.',
+        tip: 'Arrastra o actualiza cada negocio para no olvidar seguimientos.'
+      },
+      {
+        name: '2. Stock Estancado (Productos sin Movimiento)',
+        what: 'Muestra productos que llevan más de 30 días sin venderse y cuánto dinero tienes invertido ahí, para crear ofertas o combos rápido.',
+        tip: 'No incluye envases vinculados ni insumos internos.'
+      },
+      {
+        name: '3. Retención de Clientes',
+        what: 'Lista clientes que dejaron de comprarte hace 30, 60, 90 o 180 días, con botón directo para escribirles por WhatsApp o Correo.',
+        tip: 'Llamar a clientes frecuentes inactivos es la venta más rápida.'
+      },
+      {
+        name: '4. Mapa de Rutas',
+        what: 'Muestra la ubicación de tus clientes en el mapa y abre la ruta directo en Google Maps o Waze para visitas en campo.',
+        tip: 'Organiza visitas por zona para ahorrar combustible.'
+      }
     ],
-    tips: [
-      'Cuando marcas un envase o insumo como "vinculable" en Logística → Precios BMS, desaparece de Stock Estancado en tiempo real.'
-    ]
+    quickRule: 'Revisa Stock Estancado y Retención una vez por semana para mantener tus ventas activas.'
   },
   {
     num: '07',
-    route: '/accounting',
-    name: 'Contabilidad, Asistente IA, Libros IVA y Centro Fiscal DTE v2.0 (Hacienda)',
-    audience: 'Contadores, Auditores y Administrador Fiscal',
-    summary:
-      'Contabilidad automatizada en partida doble, reportes tributarios de El Salvador (Libros IVA, F-07, F-14), Asistente Contable IA compacto y Centro Fiscal DTE v2.0 Multi-Tenant con Bóveda Cifrada y Asistente de Certificación MH.',
-    steps: [
-      'Libros Contables y Tributarios: revisa Libro Diario automático, Mayor, Balanza de Comprobación, Estado de Resultados (P&L), Libros Oficiales de IVA y borradores F-07 / F-14.',
-      'Asistente Contable IA: usa el panel lateral compacto para consultar dudas (ej. "¿Qué significa asentar?" o "¿Cómo cuadrar Debe y Haber?") o generar propuestas de partidas cuadradas listas para aprobar.',
-      'Centro Fiscal DTE v2.0 — Empresas y Bóveda Cifrada: registra una o múltiples empresas emisoras (NIT, NRC, actividad, M001/P001) y sube el archivo .crt + clave privada + contraseña API separados para Pruebas y Producción (cifrados con AES-256-GCM en servidor; nunca expuestos al navegador).',
-      'Interruptor de Ambiente con PIN Obligatorio: cambia entre Simulador, MH Pruebas (00 — apitest.dtes.mh.gob.sv) y MH Producción (01 — api.dtes.mh.gob.sv). Tanto entrar a MH Pruebas como a MH Producción exige tu PIN de Autorización Interno.',
-      'Asistente de Certificación MH (Onboarding en minutos): valida conexión/certificado (Pre-Flight), define el paquete de pruebas (DTE-01, 03, 05, 06, 14, Invalidación y Contingencia), ejecuta el lote automático con barra de progreso y descarga el Acta Excel/JSON con todos los códigos de generación y sellos recibidos.'
+    icon: '📊',
+    color: '#2563eb',
+    softBg: '#dbeafe',
+    title: 'Contabilidad y Centro de Hacienda',
+    subtitle: 'Libros contables automáticos, IVA y facturación electrónica',
+    who: 'Contador, Auxiliar Contable y Administrador',
+    flow: ['Revisa partidas automáticas', 'Descarga Libros IVA / F-07', 'Controla envíos a Hacienda'],
+    tabs: [
+      {
+        name: 'Libro Diario, Mayor, Balanza y Estado de Resultados',
+        what: 'Cada venta, compra, cobro y pago se asienta automáticamente en partida doble. Solo revisas, filtras por mes y exportas.',
+        tip: 'El Asistente Contable lateral te explica dudas paso a paso sin tapar tu pantalla.'
+      },
+      {
+        name: 'Libros IVA y Declaraciones (F-07 / F-14)',
+        what: 'Genera los Libros de Ventas (Consumidor Final y Crédito Fiscal), Libro de Compras y el resumen listo para declarar en Hacienda.',
+        tip: 'Exporta a Excel en 1 clic al cierre de mes.'
+      },
+      {
+        name: 'Centro Fiscal (Empresas y Certificados)',
+        what: 'Guarda los datos fiscales de tu empresa y tus certificados de Hacienda separados para Pruebas y Producción. Cambiar de modo siempre pide tu PIN interno.',
+        tip: 'Tus claves quedan protegidas y nunca se muestran en pantalla.'
+      },
+      {
+        name: 'Asistente de Certificación Hacienda',
+        what: 'Ejecuta de forma automática las pruebas mínimas exigidas por Hacienda (Facturas, CCF, Notas de Crédito, Sujeto Excluido, Invalidación y Contingencia) y descarga el acta en Excel.',
+        tip: 'Por seguridad, nunca corre pruebas en modo Producción.'
+      }
     ],
-    tips: [
-      'Por seguridad, el Asistente de Certificación nunca puede ejecutarse en MH Producción (01).',
-      'En Firebase App Hosting configura el secreto DTE_VAULT_SECRET (Secret Manager + apphosting.yaml) para usar una llave maestra dedicada en la bóveda.'
-    ]
+    quickRule: 'Si tienes duda de cómo registrar un gasto manual, pregúntale al Asistente Contable y él te arma el borrador.'
   },
   {
     num: '08',
-    route: '/directorio',
-    name: 'Directorio Comercial — Clientes y Proveedores',
-    audience: 'Ventas, Facturación, Compras y Administración',
-    summary:
-      'Catálogo maestro de terceros con información tributaria completa para DTE (NIT, NRC, Giro, Correo DTE), exportación Excel y blindaje con PIN para límites de crédito.',
-    steps: [
-      'Selecciona la pestaña Clientes o Proveedores para crear, buscar o editar fichas.',
-      'Registra datos fiscales completos (NIT, NRC, Actividad Económica, Dirección y Correo DTE) para garantizar envíos electrónicos sin rechazos.',
-      'Al asignar o modificar el Límite de Crédito de cualquier cliente (nuevo o existente), autoriza siempre con tu PIN de Seguridad unificado.',
-      'Usa "Exportar Excel" para respaldar o compartir el directorio.'
+    icon: '📇',
+    color: '#6366f1',
+    softBg: '#e0e7ff',
+    title: 'Directorio de Clientes y Proveedores',
+    subtitle: 'Agenda maestra con datos fiscales y límites de crédito',
+    who: 'Facturación, Ventas y Administración',
+    flow: ['Elige Clientes o Proveedores', 'Registra datos fiscales', 'Guarda o exporta a Excel'],
+    tabs: [
+      {
+        name: '1. Cartera de Clientes',
+        what: 'Registra nombre, DUI/NIT, NRC, giro, teléfono, dirección y correo donde recibirá sus facturas electrónicas.',
+        tip: 'Asignar o cambiar límite de crédito siempre pide PIN interno.'
+      },
+      {
+        name: '2. Directorio de Proveedores',
+        what: 'Guarda datos fiscales, días de crédito y si aplica retención o percepción del 1% de IVA para agilizar tus compras.',
+        tip: 'Un proveedor bien registrado acelera Compras, Quedan y Retenciones.'
+      }
     ],
-    tips: [
-      'El PIN de crédito aplica a todos los usuarios sin excepción para prevenir autorizaciones accidentales.'
-    ]
+    quickRule: 'Mantén siempre actualizado el correo de cada cliente para que reciba sus facturas al instante.'
   },
   {
     num: '09',
-    route: '/management',
-    name: 'Gerencia, Red Neuronal, Centro BMS y Gestión de Usuarios/PIN',
-    audience: 'Dirección General y Administradores del Sistema',
-    summary:
-      'Consola ejecutiva con guía contextual por pestaña, Red Neuronal predictiva conectada a Tesorería, Centro BMS multi-sucursal, configuración de sucursales/cajas y gestión segura de usuarios, contraseñas y PIN unificado.',
-    steps: [
-      'Cada pestaña muestra un banner de 1 línea en la parte superior explicando exactamente qué gestiona esa sección.',
-      'Red Neuronal & Analítica Profunda: analiza Rotación de Inventario (indicando claramente Global vs Por Bodega), Churn de Clientes, Riesgo de Impago (incluyendo promesas rotas) y Pronóstico Neuronal de Liquidez (7d / 30d) conectado a Bancos, CXC y CXP.',
-      'Centro BMS Unificado: supervisa alertas consolidadas de todas las tiendas desde una sola pantalla.',
-      'Gestión de Usuarios y PIN Unificado: crea/edita usuarios, asigna Rol, Sucursal, Caja POS y permisos por módulo; actualiza contraseñas (cifradas en Supabase Auth, nunca mostradas en texto plano) y define el PIN personal que autoriza Créditos, Pagos CXP y ambientes MH Pruebas/Producción.'
+    icon: '⚙️',
+    color: '#7c3aed',
+    softBg: '#f3e8ff',
+    title: 'Gerencia, Usuarios y Diseñador de Impresión',
+    subtitle: 'Control total del negocio, personal, permisos y diseños de documentos',
+    who: 'Dueño y Administrador del Negocio',
+    flow: ['Revisa pronósticos', 'Administra usuarios y PIN', 'Personaliza tus formatos'],
+    tabs: [
+      {
+        name: 'Indicadores y Pronóstico de Liquidez',
+        what: 'Muestra rotación de productos (por bodega o global), clientes en riesgo de dejar de comprar y cuánto dinero entrará/saldrá en los próximos 7 y 30 días.',
+        tip: 'Cada pestaña de Gerencia trae arriba una línea explicando para qué sirve.'
+      },
+      {
+        name: 'Centro de Control Unificado',
+        what: 'Reúne en un solo tablero las alertas de inventario, créditos y pedidos de todas tus sucursales.',
+        tip: 'Ideal para supervisar varias tiendas a la vez.'
+      },
+      {
+        name: 'Control de Usuarios, Roles y PIN',
+        what: 'Crea, edita o elimina empleados, asigna su sucursal, caja, permisos por módulo y su PIN personal de autorización.',
+        tip: 'Al editar un correo se corrige el mismo usuario sin duplicarlo.'
+      },
+      {
+        name: 'Diseñador Visual de Impresión',
+        what: 'Personaliza con tu logo y colores el diseño de Facturas, Cotizaciones, Órdenes, Quedan, Notas de Crédito/Débito, Sujeto Excluido, Nota de Remisión, Retención 1%, Exportación y Boleta de Nómina.',
+        tip: 'Arrastra los bloques, haz vista previa y guarda.'
+      }
     ],
-    tips: [
-      'Si un administrador actualiza su PIN en Gestión de Usuarios, ese PIN queda activo de inmediato en Directorio, Finanzas CXP, Facturación y Centro Fiscal DTE.'
-    ]
+    quickRule: 'El PIN configurado en Control de Usuarios es la llave única para autorizar créditos, pagos y cambios de Hacienda.'
   },
   {
     num: '10',
-    route: '/institutional',
-    name: 'Módulo Institucional, Proyectos y Asistente NexBot IA',
-    audience: 'Gerencia de Proyectos, Ventas Corporativas y Todos los Usuarios',
-    summary:
-      'Seguimiento de licitaciones, contratos y rentabilidad (P&L) por proyecto, complementado en todo el sistema por NexBot IA y el Tutor Flotante.',
-    steps: [
-      'Módulo Institucional: crea proyectos o licitaciones vinculados a clientes corporativos, controla presupuestos, materiales y rentabilidad real.',
-      'NexBot Flotante (esquina inferior derecha): consúltale paso a paso sobre cualquier módulo ("¿Cómo certifico DTE v2.0?", "¿Cómo aplico un cobro CXC?", "¿Qué alertas tiene el BMS hoy?") o pídele generar una orden de compra o aviso de Nota de Crédito.',
-      'NexBot Tutor & Auditor: revisa la guía contextual del módulo en el que estás trabajando y ejecuta diagnósticos de salud del sistema.'
+    icon: '🤖',
+    color: '#0f766e',
+    softBg: '#ccfbf1',
+    title: 'Proyectos Institucionales y Ayuda NexBot',
+    subtitle: 'Control de contratos grandes y soporte paso a paso en cualquier pantalla',
+    who: 'Todo el equipo',
+    flow: ['Abre Proyectos o NexBot', 'Consulta o registra', 'Resuelve en segundos'],
+    tabs: [
+      {
+        name: 'Módulo Institucional / Proyectos',
+        what: 'Lleva el control de licitaciones, contratos o trabajos especiales: presupuesto, materiales entregados, costos y ganancia real de cada proyecto.',
+        tip: 'Útil para ventas por contrato o entregas por etapas.'
+      },
+      {
+        name: 'Botón Flotante NexBot (Esquina Inferior)',
+        what: 'Tu guía integrado en todo el sistema. Pregúntale en palabras normales cómo hacer cualquier proceso y te responderá paso a paso.',
+        tip: 'Ejemplo: "¿Cómo hago una factura de sujeto excluido?" o "¿Qué hay pendiente hoy?"'
+      }
     ],
-    tips: [
-      'NexBot cuenta con base de conocimiento completa integrada (funciona tanto con IA en la nube como en modo local de respaldo).'
-    ]
+    quickRule: 'Si un usuario nuevo no recuerda dónde está una opción, solo debe abrir NexBot y preguntar.'
   }
 ];
 
@@ -200,385 +344,579 @@ const html = `<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <title>Manual de Uso Oficial — ERP-NEXWAY</title>
+  <title>Guía Visual Rápida — ERP-NEXWAY</title>
   <style>
     @page {
       size: Letter;
-      margin: 16mm 15mm 18mm 15mm;
+      margin: 12mm 13mm 14mm 13mm;
     }
     * { box-sizing: border-box; }
     body {
       font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
-      color: #1e293b;
-      line-height: 1.5;
-      font-size: 10.5pt;
+      color: #0f172a;
+      line-height: 1.42;
+      font-size: 9.8pt;
       margin: 0;
       padding: 0;
+      background: #ffffff;
     }
+
+    /* PORTADA VISUAL */
     .cover {
-      height: 235mm;
+      height: 245mm;
+      border-radius: 18px;
+      padding: 16mm 14mm;
+      background: linear-gradient(145deg, #0f172a 0%, #1e1b4b 52%, #312e81 100%);
+      color: #ffffff;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      padding: 14mm 12mm;
-      border-radius: 14px;
-      background: linear-gradient(145deg, #0f172a 0%, #1e1b4b 55%, #312e81 100%);
-      color: #ffffff;
       page-break-after: always;
     }
-    .cover-badge {
+    .cover-pill-top {
       display: inline-block;
+      background: rgba(255,255,255,0.12);
+      border: 1px solid rgba(255,255,255,0.28);
       padding: 5px 14px;
       border-radius: 999px;
-      background: rgba(99, 102, 241, 0.25);
-      border: 1px solid rgba(165, 180, 252, 0.45);
-      color: #e0e7ff;
-      font-size: 9pt;
+      font-size: 8.5pt;
       font-weight: 700;
       letter-spacing: 0.08em;
       text-transform: uppercase;
+      color: #e0e7ff;
     }
     .cover h1 {
-      font-size: 32pt;
-      line-height: 1.15;
-      margin: 18px 0 10px 0;
-      font-weight: 800;
+      font-size: 31pt;
+      line-height: 1.12;
+      margin: 16px 0 10px 0;
+      font-weight: 900;
       letter-spacing: -0.02em;
     }
-    .cover .subtitle {
-      font-size: 13pt;
+    .cover p.lead {
+      font-size: 12pt;
       color: #c7d2fe;
-      max-width: 92%;
       margin: 0;
+      max-width: 92%;
     }
-    .cover-grid {
+    .map-grid {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
+      gap: 9px;
+      margin-top: 18px;
+    }
+    .map-card {
+      background: rgba(255,255,255,0.09);
+      border: 1px solid rgba(255,255,255,0.18);
+      border-radius: 12px;
+      padding: 9px 11px;
+      display: flex;
+      align-items: center;
       gap: 10px;
-      margin-top: 24px;
     }
-    .cover-pill {
-      background: rgba(255,255,255,0.08);
-      border: 1px solid rgba(255,255,255,0.16);
-      border-radius: 10px;
-      padding: 10px 12px;
-      font-size: 9.2pt;
+    .map-ico {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: rgba(255,255,255,0.16);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15pt;
+      flex-shrink: 0;
     }
-    .cover-pill strong {
+    .map-card strong {
       display: block;
-      color: #a5b4fc;
-      font-size: 8pt;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      margin-bottom: 3px;
+      font-size: 9.2pt;
+      color: #ffffff;
     }
-    .cover-footer {
+    .map-card span {
+      font-size: 7.8pt;
+      color: #cbd5e1;
+    }
+    .cover-bottom {
       border-top: 1px solid rgba(255,255,255,0.2);
       padding-top: 12px;
       display: flex;
       justify-content: space-between;
-      font-size: 9pt;
+      align-items: center;
+      font-size: 8.8pt;
       color: #cbd5e1;
     }
-    h2.section-title {
+
+    /* PÁGINA DE REGLAS VISUALES (3 LLAVES) */
+    .intro-page {
+      page-break-after: always;
+    }
+    .sec-title {
       font-size: 16pt;
+      font-weight: 900;
       color: #1e1b4b;
-      border-bottom: 2.5px solid #4f46e5;
-      padding-bottom: 6px;
+      margin: 0 0 4px 0;
+    }
+    .sec-sub {
+      font-size: 9.8pt;
+      color: #64748b;
       margin: 0 0 14px 0;
     }
-    .toc-table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-bottom: 18px;
-      font-size: 9.5pt;
-    }
-    .toc-table th {
-      background: #eef2ff;
-      color: #312e81;
-      text-align: left;
-      padding: 7px 9px;
-      border-bottom: 1.5px solid #c7d2fe;
-    }
-    .toc-table td {
-      padding: 6.5px 9px;
-      border-bottom: 1px solid #e2e8f0;
-    }
-    .route-chip {
-      font-family: Consolas, monospace;
-      font-size: 8.5pt;
-      background: #f1f5f9;
-      color: #334155;
-      padding: 2px 6px;
-      border-radius: 5px;
-      border: 1px solid #cbd5e1;
-    }
-    .rules-box {
-      background: #f8fafc;
-      border: 1px solid #cbd5e1;
-      border-left: 4px solid #4f46e5;
-      border-radius: 8px;
-      padding: 12px 14px;
-      margin-top: 12px;
-      font-size: 9.5pt;
-    }
-    .rules-box h3 {
-      margin: 0 0 6px 0;
-      font-size: 11pt;
-      color: #1e1b4b;
-    }
-    .rules-box ul {
-      margin: 0;
-      padding-left: 18px;
-    }
-    .rules-box li {
-      margin-bottom: 4px;
-    }
-    .module-card {
-      page-break-inside: avoid;
-      border: 1px solid #e2e8f0;
-      border-radius: 12px;
+    .keys-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 11px;
       margin-bottom: 16px;
-      overflow: hidden;
+    }
+    .key-card {
+      border: 1.5px solid #e2e8f0;
+      border-radius: 13px;
+      padding: 13px;
+      background: #f8fafc;
+    }
+    .key-emoji {
+      font-size: 20pt;
+      margin-bottom: 6px;
+      display: block;
+    }
+    .key-card h3 {
+      margin: 0 0 5px 0;
+      font-size: 10.5pt;
+      color: #0f172a;
+    }
+    .key-card p {
+      margin: 0;
+      font-size: 8.8pt;
+      color: #475569;
+    }
+    .pin-strip {
+      border: 1.5px solid #fcd34d;
+      background: #fffbeb;
+      border-radius: 13px;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+    }
+    .pin-strip h3 {
+      margin: 0 0 8px 0;
+      font-size: 10.5pt;
+      color: #92400e;
+    }
+    .pin-pills {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .pin-pill {
+      background: #ffffff;
+      border: 1px solid #fde68a;
+      border-radius: 9px;
+      padding: 8px 10px;
+      font-size: 8.6pt;
+    }
+    .pin-pill strong {
+      display: block;
+      color: #78350f;
+      margin-bottom: 2px;
+    }
+    .roles-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 9px;
+    }
+    .role-box {
+      border: 1px solid #e2e8f0;
+      border-radius: 11px;
+      padding: 10px 12px;
       background: #ffffff;
     }
-    .module-header {
-      background: linear-gradient(90deg, #1e1b4b 0%, #3730a3 100%);
+    .role-box strong {
+      display: block;
+      font-size: 9.5pt;
+      color: #1e1b4b;
+      margin-bottom: 3px;
+    }
+    .role-box span {
+      font-size: 8.5pt;
+      color: #475569;
+    }
+
+    /* FICHA VISUAL POR MÓDULO (1 PÁGINA LIMPIA CADA UNO) */
+    .mod-page {
+      page-break-before: always;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .mod-banner {
+      border-radius: 15px;
+      padding: 14px 18px;
       color: #ffffff;
-      padding: 11px 15px;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 10px;
+      gap: 12px;
     }
-    .module-header-left {
+    .mod-banner-left {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 12px;
     }
-    .module-num {
+    .mod-icon-box {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: rgba(255,255,255,0.2);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20pt;
+      flex-shrink: 0;
+    }
+    .mod-num {
+      font-size: 8pt;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      opacity: 0.85;
+    }
+    .mod-title {
+      font-size: 16pt;
+      font-weight: 900;
+      margin: 1px 0 2px 0;
+      line-height: 1.15;
+    }
+    .mod-sub {
+      font-size: 9.5pt;
+      opacity: 0.92;
+      margin: 0;
+    }
+    .mod-who {
       background: rgba(255,255,255,0.18);
       border: 1px solid rgba(255,255,255,0.3);
-      font-weight: 800;
-      font-size: 11pt;
-      padding: 3px 8px;
-      border-radius: 7px;
-    }
-    .module-title {
-      font-size: 12pt;
-      font-weight: 700;
-      margin: 0;
-    }
-    .module-route {
-      font-family: Consolas, monospace;
-      font-size: 8.5pt;
-      background: rgba(255,255,255,0.16);
-      padding: 3px 8px;
-      border-radius: 6px;
+      border-radius: 10px;
+      padding: 6px 11px;
+      font-size: 8.2pt;
+      text-align: right;
       white-space: nowrap;
     }
-    .module-body {
-      padding: 12px 15px;
-    }
-    .audience {
-      font-size: 8.8pt;
-      color: #4f46e5;
-      font-weight: 600;
-      margin-bottom: 5px;
-    }
-    .summary {
-      margin: 0 0 10px 0;
-      color: #334155;
-      font-size: 9.8pt;
-    }
-    .steps-title {
-      font-size: 9.2pt;
-      font-weight: 700;
+    .mod-who strong {
+      display: block;
+      font-size: 7.2pt;
       text-transform: uppercase;
-      letter-spacing: 0.05em;
+      letter-spacing: 0.06em;
+      opacity: 0.85;
+    }
+
+    /* FLUJO VISUAL 1 -> 2 -> 3 */
+    .flow-bar {
+      display: grid;
+      grid-template-columns: 1fr 22px 1fr 22px 1fr;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid #e2e8f0;
+    }
+    .flow-step {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 9pt;
+      font-weight: 700;
       color: #0f172a;
-      margin: 8px 0 6px 0;
     }
-    ol.steps {
-      margin: 0 0 10px 0;
-      padding-left: 18px;
-      font-size: 9.6pt;
+    .flow-badge {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      color: #ffffff;
+      font-size: 8.5pt;
+      font-weight: 900;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
     }
-    ol.steps li {
-      margin-bottom: 5px;
+    .flow-arrow {
+      text-align: center;
+      font-size: 13pt;
+      font-weight: 900;
+      color: #94a3b8;
     }
-    .tips {
+
+    /* MOCKUP BARRA DE PESTAÑAS */
+    .tabs-preview-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 7px 10px;
+      background: #f1f5f9;
+      border-radius: 10px;
+      border: 1px solid #e2e8f0;
+      align-items: center;
+    }
+    .tabs-preview-label {
+      font-size: 7.6pt;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #64748b;
+      margin-right: 4px;
+    }
+    .tab-pill {
+      padding: 3.5px 9px;
+      border-radius: 999px;
+      font-size: 8pt;
+      font-weight: 700;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #334155;
+    }
+    .tab-pill.first {
+      color: #ffffff;
+      border-color: transparent;
+    }
+
+    /* TARJETAS VISUALES POR PESTAÑA */
+    .tabs-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+    .tab-card {
+      border: 1.5px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 11px 13px;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 7px;
+      page-break-inside: avoid;
+    }
+    .tab-card.span-2 {
+      grid-column: span 2;
+    }
+    .tab-card-title {
+      font-size: 10pt;
+      font-weight: 800;
+      margin: 0 0 3px 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .tab-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .tab-card p {
+      margin: 0;
+      font-size: 9pt;
+      color: #334155;
+    }
+    .tab-tip {
+      font-size: 8.2pt;
+      font-weight: 600;
+      padding: 5px 8px;
+      border-radius: 7px;
+      background: #f8fafc;
+      border-left: 3px solid;
+      color: #334155;
+    }
+
+    /* REGLA DE ORO AL PIE */
+    .golden-rule {
+      margin-top: auto;
+      border-radius: 11px;
+      padding: 10px 13px;
       background: #ecfdf5;
       border: 1px solid #a7f3d0;
-      border-left: 3.5px solid #059669;
-      border-radius: 7px;
-      padding: 8px 11px;
-      font-size: 9pt;
       color: #065f46;
+      font-size: 9pt;
+      display: flex;
+      align-items: center;
+      gap: 9px;
     }
-    .tips strong {
-      display: block;
-      margin-bottom: 3px;
+    .golden-rule strong {
       color: #047857;
-    }
-    .tips ul {
-      margin: 0;
-      padding-left: 16px;
-    }
-    .page-break {
-      page-break-before: always;
-    }
-    .pin-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 9.2pt;
-      margin-top: 8px;
-    }
-    .pin-table th {
-      background: #fef3c7;
-      color: #92400e;
-      text-align: left;
-      padding: 6px 8px;
-      border: 1px solid #fde68a;
-    }
-    .pin-table td {
-      padding: 6px 8px;
-      border: 1px solid #e2e8f0;
     }
   </style>
 </head>
 <body>
+
   <!-- PORTADA -->
   <section class="cover">
     <div>
-      <span class="cover-badge">Documentación Oficial del Sistema</span>
-      <h1>Manual de Uso Integral<br/>ERP-NEXWAY</h1>
-      <p class="subtitle">
-        Guía operativa paso a paso de todos los módulos del sistema: POS, Logística y Fraccionamiento,
-        Compras DTE, Tesorería Pro (CXC/CXP), CRM, Contabilidad, Centro Fiscal DTE v2.0 Multi-Tenant,
-        Asistente de Certificación MH, Red Neuronal y NexBot IA.
+      <span class="cover-pill-top">Guía Visual Rápida · Sin Tecnicismos</span>
+      <h1>Manual Visual de Uso<br/>ERP-NEXWAY</h1>
+      <p class="lead">
+        Aprende a usar cada módulo y cada pestaña en menos de 1 minuto.
+        Pensado para cajeros, bodegueros, vendedores, contadores y gerentes.
       </p>
 
-      <div class="cover-grid">
-        <div class="cover-pill">
-          <strong>Cobertura</strong>
-          10 Módulos Operativos + NexBot IA
-        </div>
-        <div class="cover-pill">
-          <strong>Cumplimiento Fiscal</strong>
-          Normativa DTE v2.0 El Salvador (MH)
-        </div>
-        <div class="cover-pill">
-          <strong>Seguridad Unificada</strong>
-          Bóveda AES-256-GCM + PIN Interno Obligatorio
-        </div>
-        <div class="cover-pill">
-          <strong>Arquitectura Comercial</strong>
-          Multi-Tenant · Multi-Sucursal · PC / iPad / Móvil
-        </div>
+      <div class="map-grid">
+        ${modules
+          .map(
+            (m) => `
+        <div class="map-card">
+          <div class="map-ico">${m.icon}</div>
+          <div>
+            <strong>${m.num}. ${m.title}</strong>
+            <span>${m.subtitle}</span>
+          </div>
+        </div>`
+          )
+          .join('')}
       </div>
     </div>
 
-    <div class="cover-footer">
-      <span><strong>ERP-NEXWAY</strong> — Manual Operativo y Fiscal</span>
+    <div class="cover-bottom">
+      <span><strong>ERP-NEXWAY</strong> · Guía Operativa Visual</span>
       <span>Actualizado: ${generatedDate}</span>
     </div>
   </section>
 
-  <!-- ÍNDICE Y REGLAS GLOBALES -->
-  <section>
-    <h2 class="section-title">Índice General de Módulos</h2>
-    <table class="toc-table">
-      <thead>
-        <tr>
-          <th style="width:45px">#</th>
-          <th>Módulo</th>
-          <th style="width:110px">Ruta</th>
-          <th>Perfil Principal</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${modules
-          .map(
-            (m) => `<tr>
-          <td><strong>${m.num}</strong></td>
-          <td>${m.name}</td>
-          <td><span class="route-chip">${m.route}</span></td>
-          <td>${m.audience}</td>
-        </tr>`
-          )
-          .join('')}
-      </tbody>
-    </table>
+  <!-- PÁGINA 2: 3 REGLAS SIMPLES PARA DOMINAR TODO EL SISTEMA -->
+  <section class="intro-page">
+    <h2 class="sec-title">Cómo funciona ERP-NEXWAY en 30 segundos</h2>
+    <p class="sec-sub">Antes de ver cada módulo, recuerda estas 3 ideas simples que aplican en todo el sistema:</p>
 
-    <div class="rules-box">
-      <h3>Controles Globales de Seguridad y Productividad</h3>
-      <ul>
-        <li><strong>PIN de Autorización Interno Unificado:</strong> Se administra en <em>Gerencia → Gestión de Usuarios</em> y es requerido automáticamente en operaciones críticas (tabla abajo).</li>
-        <li><strong>Buscadores en Mayúsculas Automáticas:</strong> Los campos de búsqueda de SKUs, productos, clientes y proveedores convierten a MAYÚSCULAS al escribir (sin afectar correos ni contraseñas).</li>
-        <li><strong>Sincronización en Tiempo Real (BMS + Red Neuronal):</strong> Cada venta, compra, cobro REC, egreso EGR, traslado o ajuste de insumo vinculable actualiza instantáneamente el Dashboard, CRM y Pronóstico de Liquidez.</li>
-        <li><strong>NexBot IA Integrado:</strong> Disponible en toda la plataforma para orientación paso a paso, alertas BMS en vivo, generación de órdenes de pedido y avisos de Nota de Crédito.</li>
-      </ul>
-      <table class="pin-table">
-        <thead>
-          <tr>
-            <th>Operación Crítica</th>
-            <th>Módulo</th>
-            <th>Validación Requerida</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>Asignar o modificar Límite de Crédito de un cliente</td>
-            <td>Directorio (/directorio) y POS (/billing)</td>
-            <td>PIN de Seguridad Interno (todos los roles)</td>
-          </tr>
-          <tr>
-            <td>Autorizar Corrida de Pagos a Proveedores (EGR)</td>
-            <td>Finanzas → CXP Pro (/finanzas)</td>
-            <td>PIN de Seguridad Interno</td>
-          </tr>
-          <tr>
-            <td>Activar MH Pruebas (00) o MH Producción (01)</td>
-            <td>Contabilidad → Centro Fiscal DTE v2.0 (/accounting)</td>
-            <td>PIN de Seguridad Interno (+ .crt Producción para 01)</td>
-          </tr>
-        </tbody>
-      </table>
+    <div class="keys-grid">
+      <div class="key-card">
+        <span class="key-emoji">🔄</span>
+        <h3>1. Todo está conectado</h3>
+        <p>Cuando vendes, baja el inventario y sube tu caja. Cuando compras, sube el stock y se registra el pago o crédito. No digitas doble.</p>
+      </div>
+      <div class="key-card">
+        <span class="key-emoji">🔎</span>
+        <h3>2. Buscadores inteligentes</h3>
+        <p>Al buscar clientes o productos, solo empieza a escribir (se pone en MAYÚSCULAS solo) y presiona Enter para elegir el primero.</p>
+      </div>
+      <div class="key-card">
+        <span class="key-emoji">🤖</span>
+        <h3>3. Ayuda en 1 clic</h3>
+        <p>Si alguna vez dudas dónde hacer algo, abre el botón de <strong>NexBot</strong> en la esquina inferior y pregúntale en palabras normales.</p>
+      </div>
+    </div>
+
+    <div class="pin-strip">
+      <h3>🔐 Tu PIN Interno protege las 3 acciones más delicadas</h3>
+      <div class="pin-pills">
+        <div class="pin-pill">
+          <strong>1. Dar o cambiar Crédito</strong>
+          Al asignar límite de crédito a un cliente nuevo o existente.
+        </div>
+        <div class="pin-pill">
+          <strong>2. Autorizar Pagos (CXP)</strong>
+          Al aprobar pagos a proveedores en Finanzas para evitar clics por error.
+        </div>
+        <div class="pin-pill">
+          <strong>3. Cambiar Modo Hacienda</strong>
+          Al pasar el sistema a modo Pruebas o Producción fiscal.
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin:0 0 8px 0;font-size:11pt;color:#1e1b4b;">¿Qué módulo usa cada puesto?</h3>
+    <div class="roles-grid">
+      <div class="role-box">
+        <strong>🧾 Cajero / Vendedor</strong>
+        <span>Usa <strong>Facturación y Caja</strong>, <strong>Cotizaciones</strong>, <strong>Directorio</strong> y <strong>CRM / Rutas</strong>.</span>
+      </div>
+      <div class="role-box">
+        <strong>📦 Bodeguero / Compras</strong>
+        <span>Usa <strong>Logística e Inventario</strong> (Fracciones, Traslados, Kardex) y <strong>Compras</strong>.</span>
+      </div>
+      <div class="role-box">
+        <strong>💰 Tesorería / Contador</strong>
+        <span>Usa <strong>Finanzas</strong> (Cobros, Pagos, Bancos, Nómina) y <strong>Contabilidad / Hacienda</strong>.</span>
+      </div>
+      <div class="role-box">
+        <strong>👑 Gerente / Dueño</strong>
+        <span>Supervisa <strong>Inicio</strong>, <strong>Pronósticos</strong>, <strong>Usuarios/PIN</strong> y <strong>Diseñador de Impresión</strong>.</span>
+      </div>
     </div>
   </section>
 
-  <!-- DETALLE DE CADA MÓDULO -->
-  <div class="page-break"></div>
-  <h2 class="section-title">Guía Operativa Paso a Paso por Módulo</h2>
+  <!-- UNA PÁGINA VISUAL POR MÓDULO -->
   ${modules
     .map(
       (m) => `
-  <article class="module-card">
-    <div class="module-header">
-      <div class="module-header-left">
-        <span class="module-num">${m.num}</span>
-        <h3 class="module-title">${m.name}</h3>
+  <section class="mod-page">
+    <div class="mod-banner" style="background: linear-gradient(135deg, ${m.color} 0%, #0f172a 135%);">
+      <div class="mod-banner-left">
+        <div class="mod-icon-box">${m.icon}</div>
+        <div>
+          <div class="mod-num">Módulo ${m.num}</div>
+          <h2 class="mod-title">${m.title}</h2>
+          <p class="mod-sub">${m.subtitle}</p>
+        </div>
       </div>
-      <span class="module-route">${m.route}</span>
-    </div>
-    <div class="module-body">
-      <div class="audience">Usuarios objetivo: ${m.audience}</div>
-      <p class="summary">${m.summary}</p>
-      <div class="steps-title">Flujo de Trabajo Paso a Paso</div>
-      <ol class="steps">
-        ${m.steps.map((s) => `<li>${s}</li>`).join('')}
-      </ol>
-      <div class="tips">
-        <strong>Buenas prácticas y automatizaciones</strong>
-        <ul>
-          ${m.tips.map((t) => `<li>${t}</li>`).join('')}
-        </ul>
+      <div class="mod-who">
+        <strong>Lo usa:</strong>
+        ${m.who}
       </div>
     </div>
-  </article>`
+
+    <div class="flow-bar" style="background:${m.softBg};">
+      <div class="flow-step">
+        <span class="flow-badge" style="background:${m.color};">1</span>
+        <span>${m.flow[0]}</span>
+      </div>
+      <div class="flow-arrow">➔</div>
+      <div class="flow-step">
+        <span class="flow-badge" style="background:${m.color};">2</span>
+        <span>${m.flow[1]}</span>
+      </div>
+      <div class="flow-arrow">➔</div>
+      <div class="flow-step">
+        <span class="flow-badge" style="background:${m.color};">3</span>
+        <span>${m.flow[2]}</span>
+      </div>
+    </div>
+
+    <div class="tabs-preview-bar">
+      <span class="tabs-preview-label">Pestañas que verás:</span>
+      ${m.tabs
+        .map(
+          (t, i) =>
+            `<span class="tab-pill ${i === 0 ? 'first' : ''}" style="${i === 0 ? `background:${m.color};` : ''}">${t.name}</span>`
+        )
+        .join('')}
+    </div>
+
+    <div class="tabs-grid">
+      ${m.tabs
+        .map((t, idx) => {
+          const isLastOdd = m.tabs.length % 2 === 1 && idx === m.tabs.length - 1;
+          return `
+      <div class="tab-card ${isLastOdd ? 'span-2' : ''}">
+        <div>
+          <h3 class="tab-card-title">
+            <span class="tab-dot" style="background:${m.color};"></span>
+            ${t.name}
+          </h3>
+          <p>${t.what}</p>
+        </div>
+        <div class="tab-tip" style="border-left-color:${m.color};">
+          💡 ${t.tip}
+        </div>
+      </div>`;
+        })
+        .join('')}
+    </div>
+
+    <div class="golden-rule">
+      <span style="font-size:15pt;">✅</span>
+      <div><strong>Recuerda:</strong> ${m.quickRule}</div>
+    </div>
+  </section>`
     )
     .join('\n')}
+
 </body>
 </html>`;
 
@@ -616,4 +954,4 @@ try {
 }
 
 const stat = fs.statSync(outPdfPath);
-console.log(`PDF generado correctamente: ${outPdfPath} (${(stat.size / 1024).toFixed(1)} KB)`);
+console.log(`Manual Visual PDF generado: ${outPdfPath} (${(stat.size / 1024).toFixed(1)} KB)`);
