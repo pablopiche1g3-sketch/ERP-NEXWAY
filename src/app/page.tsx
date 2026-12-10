@@ -59,6 +59,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useRouter } from 'next/navigation';
 import { AsistenteGuiaERP } from '@/components/AsistenteGuiaERP';
 import { RoleOperationalAssistant, type RoleLiveMetrics } from '@/components/RoleOperationalAssistant';
+import { WarehouseRestockModal } from '@/components/WarehouseRestockModal';
 import { PwaInstallButton } from '@/components/PwaInstallButton';
 import { useBms } from '@/contexts/BmsContext';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
@@ -147,6 +148,42 @@ export default function Home() {
     const whStocks = stockMap[sku] || {};
     return Object.values(whStocks).reduce((a, b) => a + b, 0);
   };
+
+  const [homeStockSearch, setHomeStockSearch] = useState('');
+  const [homeStockWhFilter, setHomeStockWhFilter] = useState<string>('ALL');
+  const [homeStockStatusFilter, setHomeStockStatusFilter] = useState<'ALL' | 'LOW' | 'OK'>('ALL');
+
+  // Listado filtrado para el Monitor de Existencias por Bodega en Pantalla Principal (Bodeguero / Logística)
+  const warehouseHomeStockRows = useMemo(() => {
+    const q = homeStockSearch.trim().toLowerCase();
+    return inventoryList
+      .map((p) => {
+        const byWh = stockMap[p.sku] || {};
+        const selectedQty =
+          homeStockWhFilter === 'ALL'
+            ? Object.values(byWh).reduce((a, b) => a + b, 0)
+            : Number(byWh[homeStockWhFilter] || 0);
+        const minStock = Number(p.min_stock || 5);
+        return {
+          ...p,
+          byWh,
+          selectedQty,
+          minStock,
+          isOut: selectedQty <= 0,
+          isLow: selectedQty > 0 && selectedQty <= minStock,
+        };
+      })
+      .filter((row) => {
+        if (q) {
+          const hay = `${row.name || ''} ${row.sku || ''} ${row.barcode || ''} ${row.location || ''} ${row.category || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        if (homeStockStatusFilter === 'LOW') return row.isOut || row.isLow;
+        if (homeStockStatusFilter === 'OK') return !row.isOut && !row.isLow;
+        return true;
+      })
+      .sort((a, b) => a.selectedQty - b.selectedQty);
+  }, [inventoryList, stockMap, homeStockSearch, homeStockWhFilter, homeStockStatusFilter]);
 
   const modulesList: ModuleConfig[] = [
     { 
@@ -280,6 +317,9 @@ export default function Home() {
   const userRole = role ? role.toLowerCase().trim() : 'pedidos';
   const isUserAdmin = isAdmin || isAdminRole(role);
   const [roleMetrics, setRoleMetrics] = useState<RoleLiveMetrics | null>(null);
+  const [isRestockModalOpen, setIsRestockModalOpen] = useState(false);
+  const [restockInitialProduct, setRestockInitialProduct] = useState<any | null>(null);
+  const [restockRefreshNonce, setRestockRefreshNonce] = useState(0);
 
   const workspace = useMemo(
     () =>
@@ -704,6 +744,11 @@ export default function Home() {
             workspace={workspace}
             inventoryList={inventoryList}
             stockMap={stockMap}
+            refreshNonce={restockRefreshNonce}
+            onOpenRestockModal={() => {
+              setRestockInitialProduct(null);
+              setIsRestockModalOpen(true);
+            }}
             onMetricsChange={setRoleMetrics}
           />
 
@@ -826,6 +871,206 @@ export default function Home() {
               )}
             </CardContent>
           </Card>
+
+          {/* Monitor Directo de Existencias de Productos por Bodega (sin precios/costos para Bodeguero) */}
+          {(workspace.roleKey === 'bodeguero' ||
+            workspace.roleKey === 'motociclista' ||
+            workspace.roleKey === 'sub_encargado' ||
+            workspace.primaryActions.some((a) => a.moduleId === 'logistica') ||
+            workspace.extraActions.some((a) => a.moduleId === 'logistica')) && (
+            <Card className="bg-card rounded-2xl mb-8 overflow-hidden relative z-10 border-border shadow-sm">
+              <div className="p-5 border-b border-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-500 border border-rose-500/30 flex items-center justify-center shrink-0">
+                    <Boxes size={18} />
+                  </div>
+                  <div>
+                    <h2 className="text-xs md:text-sm font-black text-foreground uppercase tracking-wider font-headline">
+                      Existencias de Productos por Bodega
+                    </h2>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      Consulta el stock real por almacén y ubicación física. Toca <strong>Sugerir Pedido</strong> si ves existencia baja.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      value={homeStockSearch}
+                      onChange={(e) => setHomeStockSearch(e.target.value.toUpperCase())}
+                      placeholder="Buscar SKU, producto o pasillo..."
+                      className="h-9 pl-8 text-xs font-bold uppercase rounded-xl"
+                    />
+                  </div>
+
+                  <select
+                    value={homeStockWhFilter}
+                    onChange={(e) => setHomeStockWhFilter(e.target.value)}
+                    className="h-9 px-3 rounded-xl border border-border bg-background text-xs font-bold text-foreground"
+                  >
+                    <option value="ALL">Todas las bodegas ({warehouses.length})</option>
+                    {warehouses.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="flex items-center bg-muted/50 p-1 rounded-xl border border-border">
+                    <button
+                      type="button"
+                      onClick={() => setHomeStockStatusFilter('ALL')}
+                      className={`px-2.5 h-7 rounded-lg text-[11px] font-bold transition-all ${
+                        homeStockStatusFilter === 'ALL'
+                          ? 'bg-primary text-primary-foreground shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Todos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHomeStockStatusFilter('LOW')}
+                      className={`px-2.5 h-7 rounded-lg text-[11px] font-bold transition-all ${
+                        homeStockStatusFilter === 'LOW'
+                          ? 'bg-rose-600 text-white shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Bajos / Agotados
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHomeStockStatusFilter('OK')}
+                      className={`px-2.5 h-7 rounded-lg text-[11px] font-bold transition-all ${
+                        homeStockStatusFilter === 'OK'
+                          ? 'bg-emerald-600 text-white shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Disponibles
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-muted/50 sticky top-0 border-b border-border text-[10px] font-black uppercase text-muted-foreground z-10">
+                    <tr>
+                      <th className="px-4 py-3">Producto / SKU</th>
+                      <th className="px-4 py-3">Ubicación</th>
+                      <th className="px-4 py-3">Desglose por Bodega</th>
+                      <th className="px-4 py-3 text-center">Existencia</th>
+                      <th className="px-4 py-3 text-right">Acción</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50">
+                    {loadingStock ? (
+                      <tr>
+                        <td colSpan={5} className="text-center py-10 text-xs text-muted-foreground">
+                          Cargando existencias en tiempo real...
+                        </td>
+                      </tr>
+                    ) : warehouseHomeStockRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="text-center py-10 text-xs text-muted-foreground italic">
+                          No hay productos que coincidan con el filtro actual.
+                        </td>
+                      </tr>
+                    ) : (
+                      warehouseHomeStockRows.slice(0, 40).map((row) => (
+                        <tr
+                          key={row.sku}
+                          onClick={() => setSelectedProductStock(row)}
+                          className="hover:bg-muted/35 cursor-pointer transition-colors"
+                        >
+                          <td className="px-4 py-3 align-top">
+                            <p className="font-bold text-foreground leading-snug">{row.name}</p>
+                            <span className="font-mono text-[10px] text-muted-foreground">{row.sku}</span>
+                          </td>
+                          <td className="px-4 py-3 align-top">
+                            {row.location ? (
+                              <Badge variant="secondary" className="text-[10px] bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-0 font-bold">
+                                📍 {row.location}
+                              </Badge>
+                            ) : (
+                              <span className="text-[11px] text-muted-foreground">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 align-top">
+                            <div className="flex flex-wrap gap-1">
+                              {warehouses.map((w) => {
+                                const qWh = Number(row.byWh[w.id] || 0);
+                                return (
+                                  <span
+                                    key={w.id}
+                                    className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-md border ${
+                                      qWh <= 0
+                                        ? 'bg-rose-500/10 text-rose-500 border-rose-500/25'
+                                        : 'bg-muted/40 text-foreground border-border'
+                                    }`}
+                                  >
+                                    {w.name}: {qWh}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 align-top text-center">
+                            <div className="font-mono font-black text-sm text-foreground">{row.selectedQty} uds</div>
+                            <Badge
+                              className={`mt-0.5 border-0 text-[9px] font-black uppercase px-2 py-0.2 ${
+                                row.isOut
+                                  ? 'bg-rose-500/20 text-rose-500'
+                                  : row.isLow
+                                  ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400'
+                                  : 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+                              }`}
+                            >
+                              {row.isOut ? 'Agotado' : row.isLow ? 'Stock Bajo' : 'Disponible'}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3 align-top text-right" onClick={(e) => e.stopPropagation()}>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={row.isOut || row.isLow ? 'default' : 'outline'}
+                              onClick={() => {
+                                setRestockInitialProduct(row);
+                                setIsRestockModalOpen(true);
+                              }}
+                              className={`h-8 text-[11px] font-bold rounded-xl ${
+                                row.isOut || row.isLow
+                                  ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                                  : ''
+                              }`}
+                            >
+                              Sugerir Pedido
+                            </Button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              {warehouseHomeStockRows.length > 40 && (
+                <div className="px-4 py-2.5 border-t border-border bg-muted/20 flex items-center justify-between text-[11px] text-muted-foreground">
+                  <span>Mostrando 40 de {warehouseHomeStockRows.length} productos (usa el buscador para filtrar).</span>
+                  <button
+                    type="button"
+                    onClick={() => setIsStockSearchOpen(true)}
+                    className="font-bold text-primary hover:underline"
+                  >
+                    Ver catálogo completo ➔
+                  </button>
+                </div>
+              )}
+            </Card>
+          )}
         </>
       )}
 
@@ -995,8 +1240,8 @@ export default function Home() {
                 </div>
               </div>
 
-              <div className="flex gap-2 pt-2 border-t">
-                {workspace.canQuickBillFromSearch && (
+              <div className="flex flex-wrap gap-2 pt-2 border-t">
+                {workspace.canQuickBillFromSearch ? (
                   <Button 
                     onClick={() => {
                       const sku = selectedProductStock.sku;
@@ -1008,6 +1253,20 @@ export default function Home() {
                   >
                     <ShoppingCart size={14} className="mr-1.5" /> Facturar Producto en POS
                   </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      const prod = selectedProductStock;
+                      setSelectedProductStock(null);
+                      setIsStockSearchOpen(false);
+                      setRestockInitialProduct(prod);
+                      setIsRestockModalOpen(true);
+                    }}
+                    className="flex-1 h-10 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black"
+                  >
+                    <AlertTriangle size={14} className="mr-1.5" /> Reportar Stock Bajo / Pedir
+                  </Button>
                 )}
                 <Button 
                   variant="outline" 
@@ -1016,7 +1275,7 @@ export default function Home() {
                     setIsStockSearchOpen(false);
                     router.push('/logistica?tab=inventario');
                   }}
-                  className={`${workspace.canQuickBillFromSearch ? '' : 'flex-1'} h-10 rounded-xl text-xs font-bold`}
+                  className="h-10 rounded-xl text-xs font-bold"
                 >
                   Ver en Logística
                 </Button>
@@ -1025,6 +1284,22 @@ export default function Home() {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* ─── MODAL 3: SUGERIR PEDIDO / REPORTAR STOCK BAJO (BODEGUERO) ─── */}
+      <WarehouseRestockModal
+        open={isRestockModalOpen}
+        onOpenChange={(open) => {
+          setIsRestockModalOpen(open);
+          if (!open) setRestockInitialProduct(null);
+        }}
+        inventoryList={inventoryList}
+        stockMap={stockMap}
+        warehouses={warehouses}
+        operatorLabel={displayName || user?.email || 'Bodeguero'}
+        initialProduct={restockInitialProduct}
+        onSaved={() => setRestockRefreshNonce((n) => n + 1)}
+        toast={toast}
+      />
 
     </div>
   );

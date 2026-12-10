@@ -4,11 +4,13 @@ import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
+  ArrowRight,
   Bike,
   Boxes,
   Calculator,
   CheckCircle2,
   ClipboardList,
+  ClipboardPlus,
   FileText,
   MapPin,
   Package,
@@ -19,6 +21,8 @@ import {
   Wallet,
 } from 'lucide-react';
 import { supabase } from '@/supabase/client';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { type ResolvedRoleWorkspace } from '@/lib/role-dashboard-config';
 
 export interface RoleLiveMetrics {
@@ -33,6 +37,7 @@ export interface RoleLiveMetrics {
   motoPending: number;
   crmVisits: number;
   pendingOrders: number;
+  restockSuggestions: number;
 }
 
 const INITIAL_METRICS: RoleLiveMetrics = {
@@ -47,12 +52,47 @@ const INITIAL_METRICS: RoleLiveMetrics = {
   motoPending: 0,
   crmVisits: 0,
   pendingOrders: 0,
+  restockSuggestions: 0,
 };
+
+interface PendingTransferCard {
+  id: string;
+  correlativo: string;
+  origen: string;
+  destino: string;
+  estado: string;
+  solicitadoPor: string;
+  itemsCount: number;
+  totalUnits: number;
+  observaciones?: string;
+}
+
+interface PendingOrderCard {
+  id: string;
+  code: string;
+  supplier: string;
+  destination: string;
+  itemsCount: number;
+  status: string;
+}
+
+interface RestockSuggestionCard {
+  id: string;
+  sku: string;
+  name: string;
+  warehouse: string;
+  suggestedQty: number;
+  urgency?: 'NORMAL' | 'URGENTE';
+  isNewProduct?: boolean;
+  requestedBy: string;
+  note?: string;
+}
 
 interface AlertPill {
   id: string;
   label: string;
-  path: string;
+  path?: string;
+  onClick?: () => void;
   tone: 'amber' | 'rose' | 'emerald' | 'sky' | 'indigo' | 'orange' | 'cyan' | 'red';
   icon: React.ReactNode;
 }
@@ -80,6 +120,8 @@ interface RoleOperationalAssistantProps {
   workspace: ResolvedRoleWorkspace;
   inventoryList: any[];
   stockMap: Record<string, Record<string, number>>;
+  refreshNonce?: number;
+  onOpenRestockModal?: () => void;
   onMetricsChange?: (metrics: RoleLiveMetrics) => void;
 }
 
@@ -87,10 +129,15 @@ export function RoleOperationalAssistant({
   workspace,
   inventoryList,
   stockMap,
+  refreshNonce = 0,
+  onOpenRestockModal,
   onMetricsChange,
 }: RoleOperationalAssistantProps) {
   const router = useRouter();
   const [metrics, setMetrics] = useState<RoleLiveMetrics>(INITIAL_METRICS);
+  const [pendingTransfersList, setPendingTransfersList] = useState<PendingTransferCard[]>([]);
+  const [pendingOrdersList, setPendingOrdersList] = useState<PendingOrderCard[]>([]);
+  const [restockSuggestionsList, setRestockSuggestionsList] = useState<RestockSuggestionCard[]>([]);
   const [loading, setLoading] = useState(false);
 
   // Stock crítico calculado desde inventario cargado (sin mostrar costos ni precios)
@@ -112,6 +159,12 @@ export function RoleOperationalAssistant({
     return set;
   }, [workspace]);
 
+  const canSuggestRestock =
+    workspace.roleKey === 'bodeguero' ||
+    workspace.roleKey === 'sub_encargado' ||
+    workspace.roleKey === 'pedidos' ||
+    activeModuleSet.has('logistica');
+
   const loadLiveMetrics = useCallback(async () => {
     setLoading(true);
     try {
@@ -120,10 +173,14 @@ export function RoleOperationalAssistant({
         criticalStock: criticalStockCount,
       };
 
+      let transfersFeed: PendingTransferCard[] = [];
+      let ordersFeed: PendingOrderCard[] = [];
+      let restockFeed: RestockSuggestionCard[] = [];
+
       const roleKey = workspace.roleKey;
       const tasks: Promise<void>[] = [];
 
-      // 1. Datos de Caja / Ventas / Cotizaciones (Cajero, Vendedor, Sub-Encargado o si tiene billing)
+      // 1. Datos de Caja / Ventas / Cotizaciones
       if (roleKey === 'cajero' || roleKey === 'vendedor' || activeModuleSet.has('billing')) {
         tasks.push(
           (async () => {
@@ -170,7 +227,7 @@ export function RoleOperationalAssistant({
         );
       }
 
-      // 2. Datos de Traslados / Picking / En Tránsito (Bodeguero, Motociclista, Sub-Encargado o si tiene logistica)
+      // 2. Datos de Traslados / Solicitudes de Tiendas / Picking
       if (
         roleKey === 'bodeguero' ||
         roleKey === 'motociclista' ||
@@ -181,32 +238,109 @@ export function RoleOperationalAssistant({
           (async () => {
             const { data, error } = await supabase
               .from('traslados_circuito')
-              .select('id, estado')
+              .select('id, correlativo, origen_nombre, destino_nombre, estado, solicitado_por, items, total_items, observaciones, created_at')
               .in('estado', ['SOLICITADO', 'EN_PICKING', 'DESPACHADO'])
-              .limit(200);
+              .order('created_at', { ascending: false })
+              .limit(100);
 
-            if (!error && Array.isArray(data)) {
-              next.pendingPicking = data.filter(
-                (t: any) => t.estado === 'SOLICITADO' || t.estado === 'EN_PICKING'
-              ).length;
-              next.inTransit = data.filter((t: any) => t.estado === 'DESPACHADO').length;
-            } else if (typeof window !== 'undefined') {
+            let rows: any[] = !error && Array.isArray(data) ? data : [];
+            if (rows.length === 0 && typeof window !== 'undefined') {
               try {
                 const raw = localStorage.getItem('nexway_circuit_transfers');
                 const parsed = raw ? JSON.parse(raw) : [];
                 if (Array.isArray(parsed)) {
-                  next.pendingPicking = parsed.filter(
-                    (t: any) => t.estado === 'SOLICITADO' || t.estado === 'EN_PICKING'
-                  ).length;
-                  next.inTransit = parsed.filter((t: any) => t.estado === 'DESPACHADO').length;
+                  rows = parsed.filter((t: any) =>
+                    ['SOLICITADO', 'EN_PICKING', 'DESPACHADO'].includes(String(t?.estado || '').toUpperCase())
+                  );
                 }
               } catch {}
+            }
+
+            const pickingRows = rows.filter(
+              (t: any) => t.estado === 'SOLICITADO' || t.estado === 'EN_PICKING'
+            );
+            next.pendingPicking = pickingRows.length;
+            next.inTransit = rows.filter((t: any) => t.estado === 'DESPACHADO').length;
+
+            transfersFeed = pickingRows.slice(0, 6).map((t: any) => {
+              const itemsArr = Array.isArray(t.items) ? t.items : [];
+              const totalUnits =
+                Number(t.total_items || 0) ||
+                itemsArr.reduce((s: number, it: any) => s + Number(it?.quantity || it?.cantidad || 0), 0);
+              return {
+                id: String(t.id),
+                correlativo: String(t.correlativo || 'TRA-PEND'),
+                origen: String(t.origen_nombre || 'Bodega Origen'),
+                destino: String(t.destino_nombre || 'Tienda Destino'),
+                estado: String(t.estado || 'SOLICITADO'),
+                solicitadoPor: String(t.solicitado_por || 'Tienda'),
+                itemsCount: itemsArr.length,
+                totalUnits,
+                observaciones: t.observaciones || undefined,
+              };
+            });
+          })()
+        );
+      }
+
+      // 3. Solicitudes de Pedido / Reposición (`bms_restock_requests` + `purchase_orders`)
+      if (
+        roleKey === 'bodeguero' ||
+        roleKey === 'sub_encargado' ||
+        roleKey === 'pedidos' ||
+        activeModuleSet.has('compras') ||
+        activeModuleSet.has('logistica')
+      ) {
+        tasks.push(
+          (async () => {
+            const [poRes, restockRes] = await Promise.all([
+              supabase
+                .from('purchase_orders')
+                .select('id, code, supplier_name, destination_warehouse, items, status, created_at')
+                .in('status', ['PENDIENTE', 'ENVIADA', 'APROBADA'])
+                .order('created_at', { ascending: false })
+                .limit(50),
+              supabase
+                .from('system_config')
+                .select('value')
+                .eq('key', 'bms_restock_requests')
+                .maybeSingle(),
+            ]);
+
+            if (!poRes.error && Array.isArray(poRes.data)) {
+              next.pendingOrders = poRes.data.length;
+              ordersFeed = poRes.data.slice(0, 5).map((po: any) => ({
+                id: String(po.id),
+                code: String(po.code || 'OC-PEND'),
+                supplier: String(po.supplier_name || 'Proveedor'),
+                destination: String(po.destination_warehouse || 'Bodega Central'),
+                itemsCount: Array.isArray(po.items) ? po.items.length : 0,
+                status: String(po.status || 'PENDIENTE'),
+              }));
+            }
+
+            if (Array.isArray(restockRes?.data?.value)) {
+              const activeReqs = (restockRes.data.value as any[]).filter(
+                (r) => r && r.status !== 'completed'
+              );
+              next.restockSuggestions = activeReqs.length;
+              restockFeed = activeReqs.slice(0, 6).map((r: any) => ({
+                id: String(r.id),
+                sku: String(r.sku || ''),
+                name: String(r.producto_nombre || r.sku || 'Producto'),
+                warehouse: String(r.sucursal_nombre || 'Bodega'),
+                suggestedQty: Number(r.cantidad_sugerida || 1),
+                urgency: r.urgencia === 'URGENTE' ? 'URGENTE' : 'NORMAL',
+                isNewProduct: Boolean(r.es_producto_nuevo),
+                requestedBy: String(r.requested_by || 'Bodega'),
+                note: r.nota || undefined,
+              }));
             }
           })()
         );
       }
 
-      // 3. Datos de Rutas de Motociclistas (Motociclista)
+      // 4. Datos de Rutas de Motociclistas
       if (roleKey === 'motociclista') {
         tasks.push(
           (async () => {
@@ -222,7 +356,7 @@ export function RoleOperationalAssistant({
         );
       }
 
-      // 4. Datos de Visitas CRM (Vendedor)
+      // 5. Datos de Visitas CRM
       if (roleKey === 'vendedor') {
         tasks.push(
           (async () => {
@@ -237,24 +371,11 @@ export function RoleOperationalAssistant({
         );
       }
 
-      // 5. Órdenes de Compra Pendientes (Pedidos o si tiene compras asignado)
-      if (roleKey === 'pedidos' || activeModuleSet.has('compras')) {
-        tasks.push(
-          (async () => {
-            const { data, error } = await supabase
-              .from('purchase_orders')
-              .select('id, status')
-              .in('status', ['PENDIENTE', 'ENVIADA', 'APROBADA'])
-              .limit(150);
-            if (!error && Array.isArray(data)) {
-              next.pendingOrders = data.length;
-            }
-          })()
-        );
-      }
-
       await Promise.all(tasks);
       setMetrics(next);
+      setPendingTransfersList(transfersFeed);
+      setPendingOrdersList(ordersFeed);
+      setRestockSuggestionsList(restockFeed);
       onMetricsChange?.(next);
     } catch (err) {
       console.error('Error cargando Asistente Operativo por puesto:', err);
@@ -265,9 +386,8 @@ export function RoleOperationalAssistant({
 
   useEffect(() => {
     loadLiveMetrics();
-  }, [loadLiveMetrics]);
+  }, [loadLiveMetrics, refreshNonce]);
 
-  // Construir las píldoras exactas para el puesto actual
   const pills = useMemo<AlertPill[]>(() => {
     const list: AlertPill[] = [];
     const r = workspace.roleKey;
@@ -300,24 +420,31 @@ export function RoleOperationalAssistant({
       list.push(
         {
           id: 'picking',
-          label: `${metrics.pendingPicking} Traslado(s) por preparar (Picking)`,
+          label: `${metrics.pendingPicking} Solicitud(es) de Tienda por Preparar`,
           path: '/logistica?tab=traslados&step=despacho',
           tone: 'amber',
           icon: <Truck size={13} />,
         },
         {
           id: 'transit',
-          label: `${metrics.inTransit} Carga(s) en tránsito por recibir`,
+          label: `${metrics.inTransit} Carga(s) en Tránsito por Recibir`,
           path: '/logistica?tab=traslados&step=recepcion',
           tone: 'indigo',
           icon: <Package size={13} />,
         },
         {
           id: 'critical',
-          label: `${metrics.criticalStock} Producto(s) en stock crítico`,
+          label: `${metrics.criticalStock} Producto(s) en Stock Crítico`,
           path: '/logistica?tab=inventario',
           tone: metrics.criticalStock > 0 ? 'rose' : 'emerald',
           icon: <Boxes size={13} />,
+        },
+        {
+          id: 'restock_reqs',
+          label: `${metrics.pendingOrders + metrics.restockSuggestions} Solicitud(es) de Pedido Activas`,
+          onClick: onOpenRestockModal,
+          tone: 'cyan',
+          icon: <ClipboardList size={13} />,
         }
       );
     } else if (r === 'motociclista') {
@@ -388,7 +515,6 @@ export function RoleOperationalAssistant({
         }
       );
     } else {
-      // sub_encargado / encargado / pedidos
       if (activeModuleSet.has('logistica')) {
         list.push(
           {
@@ -410,7 +536,7 @@ export function RoleOperationalAssistant({
       if (activeModuleSet.has('compras')) {
         list.push({
           id: 'gen_orders',
-          label: `${metrics.pendingOrders} Orden(es) de compra en seguimiento`,
+          label: `${metrics.pendingOrders + metrics.restockSuggestions} Solicitud(es) de pedido activas`,
           path: '/compras?tab=ordenes',
           tone: 'emerald',
           icon: <ClipboardList size={13} />,
@@ -427,9 +553,13 @@ export function RoleOperationalAssistant({
       }
     }
 
-    // Si tiene funciones EXTRA de Compras o Logística asignadas que no eran de su rol base, sumar alerta útil
+    // Sumar alerta si tiene Compras como función extra
     const hasExtraCompras = workspace.extraActions.some((a) => a.moduleId === 'compras');
-    if (hasExtraCompras && metrics.pendingOrders > 0 && !list.some((p) => p.id.includes('orders'))) {
+    if (
+      hasExtraCompras &&
+      metrics.pendingOrders > 0 &&
+      !list.some((p) => p.id.includes('orders') || p.id === 'restock_reqs')
+    ) {
       list.push({
         id: 'extra_orders',
         label: `${metrics.pendingOrders} Pedido(s) de compra activos`,
@@ -439,30 +569,19 @@ export function RoleOperationalAssistant({
       });
     }
 
-    const hasExtraLogistica = workspace.extraActions.some((a) => a.moduleId === 'logistica');
-    if (
-      hasExtraLogistica &&
-      (metrics.pendingPicking > 0 || metrics.inTransit > 0) &&
-      !list.some((p) => p.id.includes('picking') || p.id.includes('transit'))
-    ) {
-      list.push({
-        id: 'extra_transfers',
-        label: `${metrics.pendingPicking + metrics.inTransit} Traslado(s) en movimiento`,
-        path: '/logistica?tab=traslados',
-        tone: 'cyan',
-        icon: <Truck size={13} />,
-      });
-    }
-
     return list;
-  }, [workspace, metrics, activeModuleSet]);
+  }, [workspace, metrics, activeModuleSet, onOpenRestockModal]);
+
+  const showRequestsBoard =
+    canSuggestRestock &&
+    (pendingTransfersList.length > 0 || pendingOrdersList.length > 0 || restockSuggestionsList.length > 0);
 
   return (
-    <div className="mb-6 rounded-2xl bg-card border border-border shadow-sm p-4 md:p-5 relative z-10 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-lg bg-primary/15 text-primary border border-primary/25 flex items-center justify-center">
-            <Sparkles size={14} />
+    <div className="mb-6 rounded-2xl bg-card border border-border shadow-sm p-4 md:p-5 relative z-10 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-primary/15 text-primary border border-primary/25 flex items-center justify-center shrink-0">
+            <Sparkles size={15} />
           </div>
           <div>
             <h2 className="text-[11px] font-black uppercase tracking-wider text-foreground">
@@ -474,23 +593,43 @@ export function RoleOperationalAssistant({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={loadLiveMetrics}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 text-[11px] font-bold text-muted-foreground hover:text-foreground px-2.5 py-1 rounded-lg border border-border/70 bg-muted/30 transition-colors"
-        >
-          <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
-          Actualizar
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {canSuggestRestock && onOpenRestockModal && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={onOpenRestockModal}
+              className="h-8 px-3 rounded-xl text-xs font-black bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm gap-1.5"
+            >
+              <ClipboardPlus size={14} />
+              Sugerir Pedido / Stock Bajo
+            </Button>
+          )}
+          <button
+            type="button"
+            onClick={loadLiveMetrics}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 text-[11px] font-bold text-muted-foreground hover:text-foreground px-2.5 h-8 rounded-xl border border-border/70 bg-muted/30 transition-colors"
+          >
+            <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+            Actualizar
+          </button>
+        </div>
       </div>
 
+      {/* Píldoras de alertas rápidas */}
       <div className="flex flex-wrap items-center gap-2">
         {pills.map((pill) => (
           <button
             key={pill.id}
             type="button"
-            onClick={() => router.push(pill.path)}
+            onClick={() => {
+              if (pill.onClick) {
+                pill.onClick();
+              } else if (pill.path) {
+                router.push(pill.path);
+              }
+            }}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all active:scale-[0.98] ${PILL_STYLES[pill.tone]}`}
           >
             {pill.icon}
@@ -498,6 +637,125 @@ export function RoleOperationalAssistant({
           </button>
         ))}
       </div>
+
+      {/* Bandeja Viva de Solicitudes de Pedido y Traslados en la Pantalla Principal */}
+      {showRequestsBoard && (
+        <div className="pt-3 border-t border-border/70 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-black uppercase tracking-wider text-foreground flex items-center gap-1.5">
+              <ClipboardList size={13} className="text-amber-500" />
+              Solicitudes de Pedido y Traslado Activas Hoy
+            </span>
+            <span className="text-[10px] font-semibold text-muted-foreground">
+              Visible en tiempo real para bodega y compras
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {/* Solicitudes de Tiendas / Picking */}
+            {pendingTransfersList.map((tr) => (
+              <div
+                key={tr.id}
+                onClick={() => router.push('/logistica?tab=traslados&step=despacho')}
+                className="p-3.5 rounded-xl bg-amber-500/[0.06] border border-amber-500/35 hover:border-amber-500/70 transition-all cursor-pointer flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge className="bg-amber-500 text-slate-950 text-[9px] font-black px-1.5 h-4">
+                      SOLICITUD DE TIENDA
+                    </Badge>
+                    <span className="font-mono text-xs font-black text-foreground">{tr.correlativo}</span>
+                  </div>
+                  <p className="text-xs font-bold text-foreground flex items-center gap-1 truncate">
+                    <span>{tr.origen}</span>
+                    <ArrowRight size={12} className="text-amber-500 shrink-0" />
+                    <span className="text-emerald-600 dark:text-emerald-400 truncate">{tr.destino}</span>
+                  </p>
+                  <p className="text-[10px] text-muted-foreground truncate">
+                    <strong>{tr.totalUnits} uds</strong> ({tr.itemsCount} SKUs) · Solicitó: {tr.solicitadoPor}
+                    {tr.observaciones ? ` · "${tr.observaciones}"` : ''}
+                  </p>
+                </div>
+                <span className="text-[11px] font-black text-amber-600 dark:text-amber-400 shrink-0">
+                  Preparar ➔
+                </span>
+              </div>
+            ))}
+
+            {/* Órdenes de Compra Pendientes (sin costos para bodeguero) */}
+            {pendingOrdersList.map((po) => (
+              <div
+                key={po.id}
+                onClick={() => {
+                  if (activeModuleSet.has('compras')) {
+                    router.push('/compras?tab=ordenes');
+                  } else {
+                    router.push('/logistica?tab=inventario');
+                  }
+                }}
+                className="p-3.5 rounded-xl bg-indigo-500/[0.06] border border-indigo-500/35 hover:border-indigo-500/70 transition-all cursor-pointer flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge className="bg-indigo-600 text-white text-[9px] font-black px-1.5 h-4">
+                      SOLICITUD DE PEDIDO (OC)
+                    </Badge>
+                    <span className="font-mono text-xs font-black text-foreground">{po.code}</span>
+                  </div>
+                  <p className="text-xs font-bold text-foreground truncate">
+                    Proveedor: {po.supplier}
+                  </p>
+                  <p className="text-[10px] text-muted-foreground truncate">
+                    Destino: <strong>{po.destination}</strong> · {po.itemsCount} línea(s) · Estado: {po.status}
+                  </p>
+                </div>
+                <Badge variant="outline" className="text-[10px] font-bold shrink-0">
+                  {po.status}
+                </Badge>
+              </div>
+            ))}
+
+            {/* Sugerencias de Stock Bajo / Productos Nuevos enviadas por Bodega */}
+            {restockSuggestionsList.map((req) => (
+              <div
+                key={req.id}
+                onClick={() => onOpenRestockModal?.()}
+                className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                  req.urgency === 'URGENTE'
+                    ? 'bg-rose-500/10 border-rose-500/45 hover:border-rose-500'
+                    : 'bg-cyan-500/[0.06] border-cyan-500/35 hover:border-cyan-500/70'
+                }`}
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {req.urgency === 'URGENTE' ? (
+                      <Badge className="bg-rose-600 text-white text-[9px] font-black px-1.5 h-4">
+                        🚨 STOCK BAJO URGENTE
+                      </Badge>
+                    ) : req.isNewProduct ? (
+                      <Badge className="bg-indigo-600 text-white text-[9px] font-black px-1.5 h-4">
+                        PRODUCTO NUEVO SUGERIDO
+                      </Badge>
+                    ) : (
+                      <Badge className="bg-cyan-600 text-white text-[9px] font-black px-1.5 h-4">
+                        SUGERENCIA DE BODEGA
+                      </Badge>
+                    )}
+                    <span className="font-mono text-[10px] text-muted-foreground">[{req.sku}]</span>
+                  </div>
+                  <p className="text-xs font-bold text-foreground truncate">{req.name}</p>
+                  <p className="text-[10px] text-muted-foreground truncate">
+                    {req.warehouse} · Sugerido: <strong>+{req.suggestedQty} uds</strong> · Por: {req.requestedBy}
+                  </p>
+                </div>
+                <span className="text-[10px] font-black text-cyan-600 dark:text-cyan-400 shrink-0">
+                  En BMS ✓
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
