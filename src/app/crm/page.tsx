@@ -61,6 +61,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import DailySalesAgendaTab from './components/DailySalesAgendaTab';
 import PromotionsAiTab from './components/PromotionsAiTab';
 import { CrmMap, SellerRouteStop, calculateDistanceKm } from '@/components/CrmMap';
+import MotoRoutesTab from '@/components/MotoRoutesTab';
 import { useBms } from '@/contexts/BmsContext';
 import { fetchSystemAppUsers } from '@/lib/session-operator';
 
@@ -132,7 +133,8 @@ export default function CRMPage() {
   const [priorityFilter, setPriorityFilter] = useState('all');
   const [isCreatingQuotation, setIsCreatingQuotation] = useState(false);
 
-  // Estado persistente de Rutas de Vendedores (Mapa CRM)
+  // Estado persistente de Rutas de Vendedores y Motociclistas (Mapa CRM)
+  const [mapSubTab, setMapSubTab] = useState<'vendedores' | 'motociclistas'>('vendedores');
   const [sellerRouteStops, setSellerRouteStops] = useState<SellerRouteStop[]>([]);
   const [crmSellers, setCrmSellers] = useState<{ id: string; full_name: string; email: string }[]>([]);
   const [crmBranches, setCrmBranches] = useState<{ id: string; name: string }[]>([]);
@@ -790,7 +792,7 @@ export default function CRMPage() {
               <AlertTriangle size={14} /> 5. Retención de Clientes
             </TabsTrigger>
             <TabsTrigger data-tour-id="tab-mapa" value="mapa" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-              <Navigation size={14} /> 6. Mapa de Rutas (Vendedores)
+              <Navigation size={14} /> 6. Mapa de Rutas
             </TabsTrigger>
           </TabsList>
 
@@ -991,8 +993,43 @@ export default function CRMPage() {
         )}
           </TabsContent>
 
-          <TabsContent value="mapa" className="mt-0 outline-none">
-            {(() => {
+          <TabsContent value="mapa" className="mt-0 outline-none space-y-4">
+            {/* Subpestañas dentro de 6. Mapa de Rutas */}
+            <div className="flex flex-wrap items-center gap-2 bg-card border border-border p-1.5 rounded-2xl w-fit shadow-sm">
+              <Button
+                type="button"
+                size="sm"
+                variant={mapSubTab === 'vendedores' ? 'default' : 'ghost'}
+                onClick={() => setMapSubTab('vendedores')}
+                className={`rounded-xl h-8 text-xs font-bold gap-1.5 ${
+                  mapSubTab === 'vendedores' ? 'bg-indigo-600 hover:bg-indigo-700 text-white' : ''
+                }`}
+              >
+                <Navigation size={13} /> Mapa de Vendedores
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={mapSubTab === 'motociclistas' ? 'default' : 'ghost'}
+                onClick={() => setMapSubTab('motociclistas')}
+                className={`rounded-xl h-8 text-xs font-bold gap-1.5 ${
+                  mapSubTab === 'motociclistas' ? 'bg-red-600 hover:bg-red-700 text-white' : ''
+                }`}
+              >
+                🏍️ Rutas de Motociclistas (Recorrido)
+              </Button>
+            </div>
+
+            {mapSubTab === 'motociclistas' ? (
+              <MotoRoutesTab
+                customers={customers}
+                sellers={crmSellers}
+                existingStops={sellerRouteStops}
+                userLocation={userLocation}
+                originLabel={originLabel}
+                toast={toast}
+              />
+            ) : (() => {
               const rawFilteredStops = selectedRouteSeller === 'all'
                 ? sellerRouteStops
                 : sellerRouteStops.filter(s => s.sellerEmail === selectedRouteSeller || !s.sellerEmail);

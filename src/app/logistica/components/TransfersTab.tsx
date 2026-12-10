@@ -1510,68 +1510,161 @@ export default function TransfersTab() {
     return transfers.filter(t => t.estado === 'DESPACHADO');
   }, [transfers]);
 
-  return (
-    <div className="space-y-6">
-      
-      {/* Encabezado Principal */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border/60 pb-4">
-        <div>
-          <h2 className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
-            <ArrowLeftRight className="h-5 w-5 text-indigo-500" />
-            Circuito Integrado de Traslados & Despacho
-          </h2>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Flujo guiado: Solicitud de tienda → Picking en bodega → Despacho con remisión → Recepción y Reabastecimiento.
-          </p>
-        </div>
+  const completedTransfersCount = useMemo(() => {
+    return transfers.filter(t => t.estado === 'RECIBIDO').length;
+  }, [transfers]);
 
-        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+  const isWarehouseRole = String(user?.role || '').toLowerCase() === 'bodeguero';
+
+  const getProductLocation = (sku: string) => {
+    const prod = products.find(
+      (pr) => String(pr?.sku || '').trim().toUpperCase() === String(sku || '').trim().toUpperCase()
+    );
+    return String(prod?.location || '').trim();
+  };
+
+  return (
+    <div className="space-y-5">
+      
+      {/* Encabezado Principal + Barra de Estado del Circuito */}
+      <div className="bg-card border border-border/70 rounded-2xl p-5 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg sm:text-xl font-black tracking-tight text-foreground flex items-center gap-2">
+              <ArrowLeftRight className="h-5 w-5 text-indigo-500 shrink-0" />
+              Circuito Integrado de Traslados & Despacho
+            </h2>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Flujo completo: 1. Solicitud → 2. Picking & Despacho → 3. Recepción en Destino → 4. Reabastecimiento → 5. Historial.
+            </p>
+          </div>
+
           <Button 
             variant="outline" 
             size="sm" 
             onClick={loadData} 
             disabled={loading}
-            className="h-8 text-xs gap-1.5 rounded-full"
+            className="h-9 px-3.5 text-xs font-bold gap-1.5 rounded-xl shrink-0"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Actualizar
+            Actualizar Datos
           </Button>
-
-          <Tabs value={activeTab} onValueChange={(v: any) => setActiveTab(v)} className="w-full sm:w-auto">
-            <TabsList className="bg-muted/50 border border-border p-1 h-auto rounded-[20px] flex flex-wrap w-fit max-w-full justify-start gap-1">
-              <TabsTrigger value="solicitud" className="rounded-full px-3 py-1.5 text-xs font-bold gap-1.5 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
-                <ClipboardList className="h-3.5 w-3.5" /> 1. Solicitud
-              </TabsTrigger>
-              <TabsTrigger value="despacho" className="rounded-full px-3 py-1.5 text-xs font-bold gap-1.5 relative data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
-                <Truck className="h-3.5 w-3.5" /> 2. Despacho
-                {pendingDispatchTransfers.length > 0 && (
-                  <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[9px] font-black">
-                    {pendingDispatchTransfers.length}
-                  </span>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="recepcion" className="rounded-full px-3 py-1.5 text-xs font-bold gap-1.5 relative data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
-                <Package className="h-3.5 w-3.5" /> 3. Recepción
-                {inTransitTransfers.length > 0 && (
-                  <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-emerald-600 text-white text-[9px] font-black">
-                    {inTransitTransfers.length}
-                  </span>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="reabastecimiento" className="rounded-full px-3 py-1.5 text-xs font-bold gap-1.5 relative data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
-                <Zap className="h-3.5 w-3.5 text-amber-400" /> 4. Reabastecer
-                {replenishmentSuggestions.length > 0 && (
-                  <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-black">
-                    {replenishmentSuggestions.length}
-                  </span>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="historial" className="rounded-full px-3 py-1.5 text-xs font-bold gap-1.5 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
-                <History className="h-3.5 w-3.5" /> 5. Historial
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
         </div>
+
+        {/* 4 Tarjetas KPI Clicables del Circuito */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('despacho')}
+            className={`text-left p-3.5 rounded-xl border transition-all ${
+              activeTab === 'despacho'
+                ? 'bg-amber-500/10 border-amber-500/60 ring-1 ring-amber-500/40'
+                : 'bg-muted/25 border-border/60 hover:border-amber-500/40'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-black uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                Por Despachar
+              </span>
+              <Truck className="h-4 w-4 text-amber-500" />
+            </div>
+            <p className="text-2xl font-black text-foreground mt-1">{pendingDispatchTransfers.length}</p>
+            <p className="text-[11px] text-muted-foreground">Solicitudes en mesa de picking</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('recepcion')}
+            className={`text-left p-3.5 rounded-xl border transition-all ${
+              activeTab === 'recepcion'
+                ? 'bg-indigo-500/10 border-indigo-500/60 ring-1 ring-indigo-500/40'
+                : 'bg-muted/25 border-border/60 hover:border-indigo-500/40'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                En Tránsito
+              </span>
+              <Package className="h-4 w-4 text-indigo-500" />
+            </div>
+            <p className="text-2xl font-black text-foreground mt-1">{inTransitTransfers.length}</p>
+            <p className="text-[11px] text-muted-foreground">Cargas en camino por recibir</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('reabastecimiento')}
+            className={`text-left p-3.5 rounded-xl border transition-all ${
+              activeTab === 'reabastecimiento'
+                ? 'bg-rose-500/10 border-rose-500/60 ring-1 ring-rose-500/40'
+                : 'bg-muted/25 border-border/60 hover:border-rose-500/40'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-black uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                En Reorden
+              </span>
+              <Zap className="h-4 w-4 text-rose-500" />
+            </div>
+            <p className="text-2xl font-black text-foreground mt-1">{replenishmentSuggestions.length}</p>
+            <p className="text-[11px] text-muted-foreground">Sugerencias de reabastecimiento</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('historial')}
+            className={`text-left p-3.5 rounded-xl border transition-all ${
+              activeTab === 'historial'
+                ? 'bg-emerald-500/10 border-emerald-500/60 ring-1 ring-emerald-500/40'
+                : 'bg-muted/25 border-border/60 hover:border-emerald-500/40'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                Recibidos
+              </span>
+              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+            </div>
+            <p className="text-2xl font-black text-foreground mt-1">{completedTransfersCount}</p>
+            <p className="text-[11px] text-muted-foreground">Traslados completados en historial</p>
+          </button>
+        </div>
+
+        {/* Navegación de 5 Pasos a Ancho Completo */}
+        <Tabs value={activeTab} onValueChange={(v: any) => setActiveTab(v)} className="w-full">
+          <TabsList className="bg-muted/50 border border-border p-1.5 h-auto rounded-2xl flex flex-wrap w-full justify-start gap-1.5">
+            <TabsTrigger value="solicitud" className="rounded-xl px-4 py-2 text-xs font-bold gap-1.5 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
+              <ClipboardList className="h-3.5 w-3.5" /> 1. Solicitud
+            </TabsTrigger>
+            <TabsTrigger value="despacho" className="rounded-xl px-4 py-2 text-xs font-bold gap-1.5 relative data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
+              <Truck className="h-3.5 w-3.5" /> 2. Despacho / Picking
+              {pendingDispatchTransfers.length > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black">
+                  {pendingDispatchTransfers.length}
+                </span>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="recepcion" className="rounded-xl px-4 py-2 text-xs font-bold gap-1.5 relative data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
+              <Package className="h-3.5 w-3.5" /> 3. Recepción
+              {inTransitTransfers.length > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black">
+                  {inTransitTransfers.length}
+                </span>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="reabastecimiento" className="rounded-xl px-4 py-2 text-xs font-bold gap-1.5 relative data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
+              <Zap className="h-3.5 w-3.5 text-amber-400" /> 4. Reabastecer
+              {replenishmentSuggestions.length > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black">
+                  {replenishmentSuggestions.length}
+                </span>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="historial" className="rounded-xl px-4 py-2 text-xs font-bold gap-1.5 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
+              <History className="h-3.5 w-3.5" /> 5. Historial ({transfers.length})
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
       </div>
 
       {/* 1. SUBPESTAÑA: SOLICITUD DE TRASLADO */}
@@ -1580,47 +1673,47 @@ export default function TransfersTab() {
           
           {/* Panel Izquierdo: Catálogo y Buscador */}
           <div className="xl:col-span-7 space-y-4">
-            <Card className="border-border/60 shadow-sm">
-              <CardHeader className="pb-3 border-b border-border/40">
-                <CardTitle className="text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
+            <Card className="border-border/70 shadow-sm rounded-2xl overflow-hidden">
+              <CardHeader className="p-5 pb-3.5 border-b border-border/50 bg-muted/15">
+                <CardTitle className="text-sm font-black flex flex-wrap items-center justify-between gap-2">
                   <span className="flex items-center gap-2">
                     <Boxes className="h-4 w-4 text-primary" /> Catálogo Disponible ({filteredProducts.length})
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="outline" className="text-[10px] font-mono">
+                    <Badge variant="outline" className="text-[11px] font-mono px-2 py-0.5">
                       Origen: {warehouses.find((w) => w.id === sourceWarehouseId)?.name || 'N/A'}
                     </Badge>
                     {destinationWarehouseId && (
-                      <Badge variant="secondary" className="text-[10px] font-mono">
+                      <Badge variant="secondary" className="text-[11px] font-mono px-2 py-0.5">
                         Destino: {warehouses.find((w) => w.id === destinationWarehouseId)?.name || 'N/A'}
                       </Badge>
                     )}
                   </div>
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Escanea un código o escribe SKU + <kbd className="px-1 py-0.5 rounded bg-muted border border-border font-mono text-[10px]">Enter</kbd> para agregar rápido, o toca (+).
+                  Escanea un código o escribe SKU + <kbd className="px-1.5 py-0.5 rounded bg-muted border border-border font-mono text-[10px]">Enter</kbd> para agregar rápido, o toca (+).
                 </CardDescription>
               </CardHeader>
-              <CardContent className="p-4 space-y-3">
-                <div className="flex flex-col sm:flex-row gap-2">
+              <CardContent className="p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row gap-2.5">
                   <div className="relative flex-1">
-                    <Search className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                    <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
                     <Input 
                       value={productSearch}
-                      onChange={e => setProductSearch(e.target.value)}
+                      onChange={e => setProductSearch(e.target.value.toUpperCase())}
                       onKeyDown={handleSearchKeyDown}
                       placeholder="Buscar por SKU, nombre o escanear código + Enter..."
-                      className="h-9 pl-8 pr-8 text-xs"
+                      className="h-10 pl-9 pr-9 text-xs font-semibold uppercase rounded-xl"
                     />
-                    <Barcode className="h-3.5 w-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
+                    <Barcode className="h-4 w-4 absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
                   </div>
-                  <div className="flex items-center gap-1.5 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <button
                       type="button"
                       onClick={() => setOnlyInStock((v) => !v)}
-                      className={`px-2.5 h-9 rounded-lg text-[11px] font-bold border transition-all ${
+                      className={`px-3 h-10 rounded-xl text-xs font-bold border transition-all ${
                         onlyInStock
-                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
                           : 'bg-background text-muted-foreground border-border hover:text-foreground'
                       }`}
                     >
@@ -1629,9 +1722,9 @@ export default function TransfersTab() {
                     <button
                       type="button"
                       onClick={() => setOnlyLowDestStock((v) => !v)}
-                      className={`px-2.5 h-9 rounded-lg text-[11px] font-bold border transition-all ${
+                      className={`px-3 h-10 rounded-xl text-xs font-bold border transition-all ${
                         onlyLowDestStock
-                          ? 'bg-amber-500 text-slate-950 border-amber-500'
+                          ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-sm'
                           : 'bg-background text-muted-foreground border-border hover:text-foreground'
                       }`}
                     >
@@ -1641,11 +1734,11 @@ export default function TransfersTab() {
                 </div>
 
                 <div
-                  className="max-h-[460px] overflow-y-auto space-y-2 pr-1 touch-pan-y"
+                  className="max-h-[540px] overflow-y-auto space-y-2.5 pr-1 touch-pan-y"
                   style={{ WebkitOverflowScrolling: 'touch' }}
                 >
                   {filteredProducts.length === 0 ? (
-                    <div className="py-10 text-center text-xs text-muted-foreground border border-dashed border-border/60 rounded-xl">
+                    <div className="py-12 text-center text-xs text-muted-foreground border border-dashed border-border/60 rounded-xl">
                       No hay productos que coincidan con el filtro actual en esta bodega origen.
                     </div>
                   ) : (
@@ -1655,46 +1748,54 @@ export default function TransfersTab() {
                       const isOutOfStock = stockInOrigin <= 0;
                       const inCartQty = cart.find((c) => c.sku === p.sku)?.quantity || 0;
                       const isDestLow = stockInDest <= Number(p.min_stock || 5);
+                      const loc = String(p?.location || '').trim();
 
                       return (
                         <div 
                           key={p.sku}
-                          className={`p-2.5 rounded-lg border transition-all flex items-center justify-between gap-2 ${
+                          className={`p-3.5 rounded-xl border transition-all flex items-center justify-between gap-3 ${
                             isOutOfStock 
                               ? 'bg-muted/20 border-border/40 opacity-60' 
                               : inCartQty > 0
-                              ? 'bg-primary/[0.04] border-primary/40'
-                              : 'bg-card border-border/60 hover:border-primary/40 hover:bg-muted/30'
+                              ? 'bg-primary/[0.05] border-primary/50 shadow-sm'
+                              : 'bg-card border-border/60 hover:border-primary/40 hover:bg-muted/20'
                           }`}
                         >
-                          <div className="flex-1 min-w-0 pr-2">
-                            <div className="text-xs font-semibold text-foreground flex flex-wrap items-center gap-1.5">
+                          <div className="flex-1 min-w-0 pr-2 space-y-1.5">
+                            <div className="text-xs sm:text-sm font-bold text-foreground flex flex-wrap items-center gap-1.5">
                               <span className="truncate">{p.name}</span>
-                              <Badge variant="outline" className="text-[9px] font-mono shrink-0">
+                              <Badge variant="outline" className="text-[10px] font-mono shrink-0">
                                 {p.sku}
                               </Badge>
+                              {loc && (
+                                <Badge variant="secondary" className="text-[10px] bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-0 px-1.5">
+                                  📍 {loc}
+                                </Badge>
+                              )}
                               {inCartQty > 0 && (
-                                <Badge className="text-[9px] bg-primary text-primary-foreground px-1.5 py-0 h-4">
+                                <Badge className="text-[10px] bg-primary text-primary-foreground px-2 py-0.5">
                                   En carrito: {inCartQty}
                                 </Badge>
                               )}
                             </div>
-                            <div className="text-[10px] text-muted-foreground mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                            <div className="text-[11px] text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1">
                               <span>
-                                Origen:{' '}
+                                Stock Origen:{' '}
                                 <strong className={stockInOrigin > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}>
                                   {stockInOrigin} uds
                                 </strong>
                               </span>
                               {destinationWarehouseId && (
                                 <span>
-                                  Destino:{' '}
+                                  Stock Destino:{' '}
                                   <strong className={isDestLow ? 'text-amber-600 dark:text-amber-400' : 'text-foreground'}>
-                                    {stockInDest} uds
+                                    {stockInDest} uds {isDestLow ? '(Bajo)' : ''}
                                   </strong>
                                 </span>
                               )}
-                              <span>Costo: ${Number(p.cost || 0).toFixed(2)}</span>
+                              {!isWarehouseRole && (
+                                <span>Costo u.: <strong>${Number(p.cost || 0).toFixed(2)}</strong></span>
+                              )}
                             </div>
                           </div>
 
@@ -1703,7 +1804,7 @@ export default function TransfersTab() {
                             variant={isOutOfStock ? 'outline' : 'default'}
                             disabled={isOutOfStock}
                             onClick={() => handleAddToCart(p)}
-                            className="h-8 text-xs px-3 gap-1 shrink-0 bg-primary hover:bg-primary/90 text-primary-foreground"
+                            className="h-9 text-xs font-bold px-3.5 gap-1.5 shrink-0 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground"
                           >
                             <Plus className="h-3.5 w-3.5" /> Agregar
                           </Button>
@@ -1718,18 +1819,23 @@ export default function TransfersTab() {
 
           {/* Panel Derecho: Configuración de Bodegas y Carrito */}
           <div className="xl:col-span-5 space-y-4 xl:sticky xl:top-4">
-            <Card className="border-border/60 shadow-md">
-              <CardHeader className="pb-3 border-b border-border/40 bg-muted/20">
-                <CardTitle className="text-sm font-semibold flex items-center justify-between">
+            <Card className="border-border/70 shadow-md rounded-2xl overflow-hidden">
+              <CardHeader className="p-5 pb-3.5 border-b border-border/50 bg-muted/20">
+                <CardTitle className="text-sm font-black flex items-center justify-between gap-2">
                   <span className="flex items-center gap-2">
                     <Truck className="h-4 w-4 text-primary" /> Resumen del Traslado
                   </span>
-                  <Badge variant="secondary" className="text-[10px]">
-                    {cart.reduce((sum, i) => sum + i.quantity, 0)} Unidades ({cart.length} SKUs)
+                  <Badge variant="secondary" className="text-[11px] font-bold px-2.5 py-0.5">
+                    {cart.reduce((sum, i) => sum + i.quantity, 0)} uds · {cart.length} SKUs
                   </Badge>
                 </CardTitle>
+                {!isWarehouseRole && cart.length > 0 && (
+                  <CardDescription className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                    Valor estimado de mercadería: ${cart.reduce((s, i) => s + i.quantity * Number(i.cost || 0), 0).toFixed(2)}
+                  </CardDescription>
+                )}
               </CardHeader>
-              <CardContent className="p-4 space-y-4">
+              <CardContent className="p-5 space-y-4">
                 
                 {/* Selector de Bodega Origen y Destino con botón Intercambiar */}
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2 p-3 rounded-lg bg-muted/20 border border-border/60">
@@ -1804,7 +1910,7 @@ export default function TransfersTab() {
                       Agrega productos desde el catálogo para solicitar el traslado.
                     </div>
                   ) : (
-                    <div className="max-h-[240px] overflow-y-auto space-y-2 pr-1">
+                    <div className="max-h-[340px] overflow-y-auto space-y-2.5 pr-1">
                       {cart.map(item => {
                         const avail = getStockInWarehouse(item.sku, sourceWarehouseId);
                         return (
@@ -1931,19 +2037,28 @@ export default function TransfersTab() {
       {/* 2. SUBPESTAÑA: MESA DE DESPACHO & PICKING GUIADO (BODEGUERO) */}
       {activeTab === 'despacho' && (
         <div className="space-y-4">
-          <div className="bg-card p-3 rounded-lg border border-border/60 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Truck className="h-4 w-4 text-amber-500" />
-              <span className="text-xs font-semibold text-foreground">Solicitudes Pendientes de Preparación y Despacho Físico</span>
+          <div className="bg-card p-4 rounded-2xl border border-border/70 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                <Truck className="h-4 w-4" />
+              </div>
+              <div>
+                <span className="text-sm font-black text-foreground block">
+                  Mesa de Preparación y Despacho Físico
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  Haz clic en cualquier tarjeta para abrir el checklist de picking con autoguardado y registrar chofer/placa.
+                </span>
+              </div>
             </div>
-            <Badge variant="outline" className="text-xs text-amber-500 bg-amber-500/10 border-amber-500/30">
-              {pendingDispatchTransfers.length} Pendientes
+            <Badge variant="outline" className="text-xs font-black px-3 py-1 text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/30">
+              {pendingDispatchTransfers.length} Solicitud(es) Pendiente(s)
             </Badge>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
             {pendingDispatchTransfers.length === 0 ? (
-              <div className="col-span-full py-12 text-center text-xs text-muted-foreground border border-dashed border-border/60 rounded-xl">
+              <div className="col-span-full py-16 text-center text-xs text-muted-foreground border border-dashed border-border/60 rounded-2xl bg-card/50">
                 No hay traslados pendientes de despacho en este momento.
               </div>
             ) : (
@@ -1953,44 +2068,84 @@ export default function TransfersTab() {
                   ? t.items.filter(it => draft.checklist?.[it.sku]).length
                   : 0;
                 const progressPct = t.items.length > 0 ? Math.round((checkedCount / t.items.length) * 100) : 0;
+                const totalUnits = t.items.reduce((s, i) => s + Number(i.quantity || 0), 0);
+                const estValue = t.items.reduce((s, i) => s + Number(i.quantity || 0) * Number(i.cost || 0), 0);
 
                 return (
                   <Card
                     key={t.id}
                     onClick={() => handleOpenDispatchModal(t)}
-                    className={`border-border/60 shadow-sm hover:border-amber-500/60 hover:shadow-md transition-all cursor-pointer flex flex-col justify-between ${checkedCount > 0 ? 'ring-1 ring-amber-500/40 bg-amber-500/[0.03]' : ''}`}
+                    className={`border-border/70 rounded-2xl shadow-sm hover:border-amber-500/70 hover:shadow-md transition-all cursor-pointer flex flex-col justify-between overflow-hidden ${
+                      checkedCount > 0 ? 'ring-1 ring-amber-500/50 bg-amber-500/[0.03]' : 'bg-card'
+                    }`}
                   >
-                    <CardHeader className="pb-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs font-bold text-primary">{t.correlativo}</span>
+                    <CardHeader className="p-5 pb-3.5 border-b border-border/50 bg-muted/15 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-sm font-black text-primary">{t.correlativo}</span>
+                          <Badge variant="secondary" className="text-[10px] font-bold">
+                            {t.tipo === 'INTERTIENDA' ? 'Intertienda' : 'Interno'}
+                          </Badge>
+                        </div>
                         {checkedCount > 0 ? (
-                          <Badge className="text-[10px] bg-amber-500/20 text-amber-600 dark:text-amber-300 border border-amber-500/40 font-black">
+                          <Badge className="text-[10px] bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40 font-black px-2.5">
                             EN PICKING ({checkedCount}/{t.items.length})
                           </Badge>
                         ) : (
-                          <Badge variant="outline" className="text-[10px] text-amber-500 bg-amber-500/10 border-amber-500/30">
+                          <Badge variant="outline" className="text-[10px] font-black text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/30 px-2.5">
                             {t.estado}
                           </Badge>
                         )}
                       </div>
-                      <CardTitle className="text-xs font-semibold flex items-center gap-1 mt-1">
-                        <span>{t.origen_nombre}</span>
-                        <ArrowRight className="h-3 w-3 text-muted-foreground shrink-0" />
-                        <span className="text-emerald-500">{t.destino_nombre}</span>
-                      </CardTitle>
-                      <CardDescription className="text-[10px]">
-                        Solicitado por: {t.solicitado_por} ({new Date(t.created_at).toLocaleDateString()})
-                      </CardDescription>
+
+                      {/* Bloque visual de Ruta Origen -> Destino */}
+                      <div className="p-3 rounded-xl bg-background border border-border/70 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs sm:text-sm font-black">
+                          <span className="text-foreground">{t.origen_nombre}</span>
+                          <ArrowRight className="h-4 w-4 text-amber-500 shrink-0" />
+                          <span className="text-emerald-600 dark:text-emerald-400">{t.destino_nombre}</span>
+                        </div>
+                        <Badge variant="secondary" className="font-mono text-[11px] font-black">
+                          {totalUnits} uds · {t.items.length} SKUs
+                        </Badge>
+                      </div>
+
+                      {/* Metadata completa */}
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] text-muted-foreground">
+                        <div className="flex items-center gap-1.5 truncate">
+                          <User className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          <span className="truncate"><strong>Solicitó:</strong> {t.solicitado_por}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 truncate">
+                          <History className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          <span className="truncate">
+                            {new Date(t.created_at).toLocaleDateString()} {new Date(t.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                        </div>
+                        {!isWarehouseRole && (
+                          <div className="flex items-center gap-1.5 truncate">
+                            <DollarSign className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                            <span>Valor est.: <strong>${estValue.toFixed(2)}</strong></span>
+                          </div>
+                        )}
+                      </div>
                     </CardHeader>
 
-                    <CardContent className="space-y-3 pt-0">
+                    <CardContent className="p-5 space-y-4">
+                      {t.observaciones && (
+                        <div className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-900/50 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                          <FileText className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-600" />
+                          <span><strong>Motivo / Nota:</strong> {t.observaciones}</span>
+                        </div>
+                      )}
+
                       {checkedCount > 0 && (
-                        <div className="space-y-1">
-                          <div className="flex justify-between text-[10px] font-bold text-amber-600 dark:text-amber-400">
-                            <span>Avance físico guardado</span>
-                            <span>{progressPct}%</span>
+                        <div className="space-y-1.5">
+                          <div className="flex justify-between text-xs font-bold text-amber-600 dark:text-amber-400">
+                            <span>Avance físico guardado en picking</span>
+                            <span>{checkedCount}/{t.items.length} ({progressPct}%)</span>
                           </div>
-                          <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                          <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
                             <div
                               className="h-full bg-emerald-500 transition-all duration-300"
                               style={{ width: `${progressPct}%` }}
@@ -1999,32 +2154,59 @@ export default function TransfersTab() {
                         </div>
                       )}
 
-                      <div className="p-2 rounded bg-muted/30 border border-border/40 text-[11px] space-y-1">
-                        <div className="font-bold text-foreground">Ítems a Despachar ({t.items.length}):</div>
-                        <div className="max-h-24 overflow-y-auto space-y-0.5">
+                      {/* Tabla interna amplia de productos */}
+                      <div className="rounded-xl border border-border/60 overflow-hidden bg-muted/20">
+                        <div className="px-3 py-2 bg-muted/40 border-b border-border/50 flex items-center justify-between text-[10px] font-black uppercase text-muted-foreground">
+                          <span>Detalle de Productos a Alistarse</span>
+                          <span>Cantidad</span>
+                        </div>
+                        <div className="max-h-48 overflow-y-auto divide-y divide-border/40">
                           {t.items.map(it => {
                             const isDone = !!draft?.checklist?.[it.sku];
+                            const loc = getProductLocation(it.sku);
                             return (
-                              <div key={it.sku} className={`flex justify-between text-[10px] ${isDone ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-muted-foreground'}`}>
-                                <span className="truncate">{isDone ? '✓ ' : ''}{it.quantity}x {it.name}</span>
-                                <span className="font-mono">[{it.sku}]</span>
+                              <div key={it.sku} className={`px-3 py-2 flex items-center justify-between gap-2 text-xs ${isDone ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold' : 'text-foreground'}`}>
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate font-semibold">{isDone ? '✓ ' : ''}{it.name}</p>
+                                  <div className="flex items-center gap-2 text-[10px] text-muted-foreground font-mono mt-0.5">
+                                    <span>SKU: {it.sku}</span>
+                                    {loc && <span className="text-indigo-600 dark:text-indigo-400 font-sans font-bold">📍 {loc}</span>}
+                                  </div>
+                                </div>
+                                <Badge variant="outline" className="font-mono font-black text-xs shrink-0 px-2.5">
+                                  {it.quantity} uds
+                                </Badge>
                               </div>
                             );
                           })}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
                         <Button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             handleOpenDispatchModal(t);
                           }}
-                          className="flex-1 h-9 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white gap-1.5 rounded-xl"
+                          className="flex-1 h-10 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white gap-1.5 rounded-xl shadow-sm"
                         >
-                          <ClipboardList className="h-3.5 w-3.5" />
-                          {checkedCount > 0 ? `Continuar Picking (${checkedCount}/${t.items.length})` : 'Picking & Despachar'}
+                          <ClipboardList className="h-4 w-4" />
+                          {checkedCount > 0 ? `Continuar Picking (${checkedCount}/${t.items.length})` : 'Abrir Mesa de Picking & Despachar'}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handlePrintTransferGuide(t);
+                          }}
+                          disabled={printingGuideId === t.id}
+                          title="Imprimir Lista / Guía de Picking"
+                          className="h-10 px-3 text-xs font-bold rounded-xl gap-1.5"
+                        >
+                          {printingGuideId === t.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Printer className="h-3.5 w-3.5" />}
+                          Guía
                         </Button>
                         <Button
                           type="button"
@@ -2036,7 +2218,7 @@ export default function TransfersTab() {
                             handleCancelTransfer(t);
                           }}
                           title="Cancelar solicitud (sin mover inventario)"
-                          className="h-9 w-9 rounded-xl text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 border-rose-500/30 shrink-0"
+                          className="h-10 w-10 rounded-xl text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 border-rose-500/30 shrink-0"
                         >
                           <XCircle className="h-4 w-4" />
                         </Button>
@@ -2053,92 +2235,145 @@ export default function TransfersTab() {
       {/* 3. SUBPESTAÑA: RECEPCIÓN EN DESTINO */}
       {activeTab === 'recepcion' && (
         <div className="space-y-4">
-          <div className="bg-card p-3 rounded-lg border border-border/60 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Package className="h-4 w-4 text-primary" />
-              <span className="text-xs font-semibold text-foreground">Cargas en Tránsito Pendientes de Ingreso Físico en Destino</span>
+          <div className="bg-card p-4 rounded-2xl border border-border/70 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+                <Package className="h-4 w-4" />
+              </div>
+              <div>
+                <span className="text-sm font-black text-foreground block">
+                  Cargas en Tránsito Pendientes de Recepción Física
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  Verifica las unidades recibidas en tienda, imprime la Guía o emite la Nota de Remisión Fiscal (DTE-04).
+                </span>
+              </div>
             </div>
-            <Badge variant="outline" className="text-xs text-primary bg-primary/10 border-primary/30">
-              {inTransitTransfers.length} En Tránsito
+            <Badge variant="outline" className="text-xs font-black px-3 py-1 text-primary bg-primary/10 border-primary/30">
+              {inTransitTransfers.length} Carga(s) En Tránsito
             </Badge>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
             {inTransitTransfers.length === 0 ? (
-              <div className="col-span-full py-12 text-center text-xs text-muted-foreground border border-dashed border-border/60 rounded-xl">
+              <div className="col-span-full py-16 text-center text-xs text-muted-foreground border border-dashed border-border/60 rounded-2xl bg-card/50">
                 No hay traslados en camino hacia ninguna sucursal.
               </div>
             ) : (
-              inTransitTransfers.map(t => (
-                <Card key={t.id} className="border-primary/30 bg-card shadow-sm flex flex-col justify-between">
-                  <CardHeader className="pb-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-bold text-primary">{t.correlativo}</span>
-                      <div className="flex items-center gap-1.5">
-                        <Badge variant="outline" className="text-[10px] text-primary bg-primary/10 border-primary/30">
-                          EN TRÁNSITO
+              inTransitTransfers.map(t => {
+                const totalUnits = t.items.reduce((s, i) => s + Number(i.quantity || 0), 0);
+                return (
+                  <Card key={t.id} className="border-primary/35 bg-card rounded-2xl shadow-sm flex flex-col justify-between overflow-hidden">
+                    <CardHeader className="p-5 pb-3.5 border-b border-border/50 bg-indigo-500/[0.04] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-sm font-black text-primary">{t.correlativo}</span>
+                          <Badge className="text-[10px] font-black bg-indigo-600 text-white px-2.5">
+                            EN TRÁNSITO
+                          </Badge>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handlePrintTransferGuide(t)}
+                            disabled={printingGuideId === t.id}
+                            className="h-8 px-2.5 text-[11px] font-bold rounded-xl gap-1"
+                          >
+                            {printingGuideId === t.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Printer className="h-3.5 w-3.5" />}
+                            Guía
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleEmitFiscalRemissionDte04(t)}
+                            disabled={printingGuideId === t.id}
+                            className="h-8 px-2.5 text-[11px] font-bold rounded-xl gap-1 border-indigo-400/50 text-indigo-700 dark:text-indigo-300"
+                            title="Emitir Nota de Remisión Electrónica (DTE-04)"
+                          >
+                            <FileText className="h-3.5 w-3.5" /> DTE-04
+                          </Button>
+                        </div>
+                      </div>
+
+                      {/* Bloque Ruta Origen -> Destino */}
+                      <div className="p-3 rounded-xl bg-background border border-border/70 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs sm:text-sm font-black">
+                          <span>{t.origen_nombre}</span>
+                          <ArrowRight className="h-4 w-4 text-indigo-500 shrink-0" />
+                          <span className="text-emerald-600 dark:text-emerald-400">{t.destino_nombre}</span>
+                        </div>
+                        <Badge variant="secondary" className="font-mono text-[11px] font-black">
+                          {totalUnits} uds · {t.items.length} SKUs
                         </Badge>
+                      </div>
+
+                      {/* Metadata de Despacho y Transporte */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-muted-foreground">
+                        <div className="truncate">
+                          <strong>Despachó:</strong> {t.despachado_por || 'Bodega'}
+                        </div>
+                        <div className="truncate">
+                          <strong>Chofer:</strong> {t.transportista || 'Interno'} {t.vehiculo_placa ? `(${t.vehiculo_placa})` : ''}
+                        </div>
+                        <div className="truncate">
+                          <strong>Salida:</strong> {t.despachado_at ? `${new Date(t.despachado_at).toLocaleDateString()} ${new Date(t.despachado_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : new Date(t.created_at).toLocaleDateString()}
+                        </div>
+                      </div>
+                    </CardHeader>
+
+                    <CardContent className="p-5 space-y-4">
+                      {t.observaciones && (
+                        <div className="p-2.5 rounded-xl bg-muted/40 border border-border text-xs text-foreground flex items-start gap-2">
+                          <FileText className="h-3.5 w-3.5 shrink-0 mt-0.5 text-indigo-500" />
+                          <span><strong>Observaciones:</strong> {t.observaciones}</span>
+                        </div>
+                      )}
+
+                      <div className="rounded-xl border border-border/60 overflow-hidden bg-muted/20">
+                        <div className="px-3 py-2 bg-muted/40 border-b border-border/50 flex items-center justify-between text-[10px] font-black uppercase text-muted-foreground">
+                          <span>Mercancía Enviada</span>
+                          <span>Cantidad</span>
+                        </div>
+                        <div className="max-h-48 overflow-y-auto divide-y divide-border/40">
+                          {t.items.map(it => (
+                            <div key={it.sku} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                              <div className="min-w-0 flex-1">
+                                <p className="font-semibold text-foreground truncate">{it.name}</p>
+                                <span className="text-[10px] text-muted-foreground font-mono">SKU: {it.sku}</span>
+                              </div>
+                              <Badge variant="outline" className="font-mono font-black text-xs shrink-0 px-2.5">
+                                {it.quantity} uds
+                              </Badge>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                        <Button
+                          onClick={() => handleConfirmReception(t)}
+                          disabled={isProcessing}
+                          className="w-full h-10 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 shadow-sm rounded-xl"
+                        >
+                          <CheckCircle2 className="h-4 w-4" /> Todo Conforme (Cargar Stock)
+                        </Button>
                         <Button
                           type="button"
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => handlePrintTransferGuide(t)}
-                          disabled={printingGuideId === t.id}
-                          title="Imprimir Guía de Remisión"
-                          className="h-7 w-7 rounded-lg"
+                          variant="outline"
+                          onClick={() => handleOpenReceptionModal(t)}
+                          disabled={isProcessing}
+                          className="w-full h-10 text-xs font-bold gap-1.5 rounded-xl border-amber-500/40 hover:bg-amber-500/10"
                         >
-                          {printingGuideId === t.id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Printer className="h-3.5 w-3.5" />
-                          )}
+                          <ClipboardCheck className="h-4 w-4 text-amber-500" /> Conteo / Reportar Faltante
                         </Button>
                       </div>
-                    </div>
-                    <CardTitle className="text-xs font-semibold flex items-center gap-1 mt-1">
-                      <span>{t.origen_nombre}</span>
-                      <ArrowRight className="h-3 w-3 text-muted-foreground shrink-0" />
-                      <span className="text-emerald-600 dark:text-emerald-400 font-bold">{t.destino_nombre}</span>
-                    </CardTitle>
-                    <CardDescription className="text-[10px]">
-                      Despachó: {t.despachado_por} • Chofer: {t.transportista || 'N/A'} {t.vehiculo_placa ? `(${t.vehiculo_placa})` : ''}
-                    </CardDescription>
-                  </CardHeader>
-
-                  <CardContent className="space-y-3 pt-0">
-                    <div className="p-2 rounded bg-muted/40 border border-border/40 text-[11px] space-y-1">
-                      <div className="font-bold text-foreground">Mercancía en Camino ({t.items.reduce((s, i) => s + i.quantity, 0)} uds):</div>
-                      <div className="max-h-24 overflow-y-auto space-y-0.5">
-                        {t.items.map(it => (
-                          <div key={it.sku} className="flex justify-between text-muted-foreground text-[10px]">
-                            <span className="truncate pr-2">{it.quantity}x {it.name}</span>
-                            <span className="font-mono shrink-0">[{it.sku}]</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col gap-1.5">
-                      <Button
-                        onClick={() => handleConfirmReception(t)}
-                        disabled={isProcessing}
-                        className="w-full h-9 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 shadow-sm rounded-xl"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" /> Todo Conforme (Cargar Stock)
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => handleOpenReceptionModal(t)}
-                        disabled={isProcessing}
-                        className="w-full h-8 text-[11px] font-semibold gap-1.5 rounded-xl"
-                      >
-                        <ClipboardCheck className="h-3.5 w-3.5 text-amber-500" /> Verificar Conteo / Reportar Faltante
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))
+                    </CardContent>
+                  </Card>
+                );
+              })
             )}
           </div>
         </div>
@@ -2198,7 +2433,35 @@ export default function TransfersTab() {
             </div>
           </div>
 
-          <Card className="border-border/60 shadow-sm overflow-hidden">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="p-3.5 rounded-xl bg-card border border-border/70 shadow-sm">
+              <span className="text-[10px] font-black uppercase text-muted-foreground">Trasladables Internamente Hoy</span>
+              <p className="text-xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
+                {filteredReplenishmentSuggestions.filter((s) => s.sourceAvailableStock > 0).length}
+              </p>
+              <p className="text-[11px] text-muted-foreground">Tienen stock disponible en otra bodega</p>
+            </div>
+            <div className="p-3.5 rounded-xl bg-card border border-border/70 shadow-sm">
+              <span className="text-[10px] font-black uppercase text-muted-foreground">Requieren Compra a Proveedor</span>
+              <p className="text-xl font-black text-amber-600 dark:text-amber-400 mt-0.5">
+                {filteredReplenishmentSuggestions.filter((s) => s.sourceAvailableStock <= 0).length}
+              </p>
+              <p className="text-[11px] text-muted-foreground">Sin existencia en otras sucursales</p>
+            </div>
+            <div className="p-3.5 rounded-xl bg-card border border-border/70 shadow-sm">
+              <span className="text-[10px] font-black uppercase text-muted-foreground">Unidades Sugeridas Totales</span>
+              <p className="text-xl font-black text-foreground mt-0.5">
+                {filteredReplenishmentSuggestions.reduce((s, x) => s + x.cantidad_sugerida, 0)} uds
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                {!isWarehouseRole
+                  ? `Valor est. $${filteredReplenishmentSuggestions.reduce((s, x) => s + x.total_estimado, 0).toFixed(2)}`
+                  : 'Según punto de reorden configurado'}
+              </p>
+            </div>
+          </div>
+
+          <Card className="border-border/70 shadow-sm rounded-2xl overflow-hidden">
             <div className="overflow-x-auto touch-pan-x" style={{ WebkitOverflowScrolling: 'touch' }}>
               <Table>
                 <TableHeader>
@@ -2307,25 +2570,25 @@ export default function TransfersTab() {
       {/* 5. SUBPESTAÑA: HISTORIAL & TRAZABILIDAD */}
       {activeTab === 'historial' && (
         <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-card p-3 rounded-lg border border-border/60">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-card p-4 rounded-2xl border border-border/70 shadow-sm">
             <div className="relative flex-1">
-              <Search className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input 
                 value={historySearchTerm}
-                onChange={e => setHistorySearchTerm(e.target.value)}
-                placeholder="Buscar por guía, sucursal, responsable o SKU..."
-                className="h-8 pl-8 text-xs"
+                onChange={e => setHistorySearchTerm(e.target.value.toUpperCase())}
+                placeholder="Buscar por guía, sucursal, chofer, responsable o SKU..."
+                className="h-9 pl-9 text-xs font-semibold uppercase rounded-xl"
               />
             </div>
 
             <div className="flex items-center gap-2">
-              <Filter className="h-3.5 w-3.5 text-muted-foreground" />
+              <Filter className="h-4 w-4 text-muted-foreground" />
               <Select value={historyFilterState} onValueChange={setHistoryFilterState}>
-                <SelectTrigger className="h-8 text-xs w-44">
+                <SelectTrigger className="h-9 text-xs font-bold w-48 rounded-xl">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="ALL" className="text-xs">Todos los estados</SelectItem>
+                  <SelectItem value="ALL" className="text-xs">Todos los estados ({transfers.length})</SelectItem>
                   <SelectItem value="SOLICITADO" className="text-xs">Solicitados</SelectItem>
                   <SelectItem value="DESPACHADO" className="text-xs">En Tránsito</SelectItem>
                   <SelectItem value="RECIBIDO" className="text-xs">Recibidos</SelectItem>
@@ -2335,89 +2598,128 @@ export default function TransfersTab() {
             </div>
           </div>
 
-          <Card className="border-border/60 shadow-sm overflow-hidden">
+          <Card className="border-border/70 shadow-sm rounded-2xl overflow-hidden">
             <div className="overflow-x-auto touch-pan-x" style={{ WebkitOverflowScrolling: 'touch' }}>
               <Table>
                 <TableHeader>
-                  <TableRow className="bg-muted/40 text-[11px]">
-                    <TableHead>N° Guía</TableHead>
-                    <TableHead>Fecha</TableHead>
-                    <TableHead>Origen → Destino</TableHead>
-                    <TableHead>Estado</TableHead>
-                    <TableHead>Ítems</TableHead>
-                    <TableHead>Solicitado Por</TableHead>
-                    <TableHead>Despacho / Chofer</TableHead>
-                    <TableHead className="text-right">Acciones</TableHead>
+                  <TableRow className="bg-muted/40 text-[11px] uppercase">
+                    <TableHead className="px-4 font-black">N° Guía / Fecha</TableHead>
+                    <TableHead className="font-black">Ruta (Origen → Destino)</TableHead>
+                    <TableHead className="font-black">Estado</TableHead>
+                    <TableHead className="font-black">Mercadería</TableHead>
+                    <TableHead className="font-black">Responsables / Chofer</TableHead>
+                    <TableHead className="text-right px-4 font-black">Acciones</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {filteredHistory.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={8} className="text-center py-8 text-xs text-muted-foreground">
+                      <TableCell colSpan={6} className="text-center py-12 text-xs text-muted-foreground">
                         No se encontraron traslados en el historial.
                       </TableCell>
                     </TableRow>
                   ) : (
-                    filteredHistory.map(tr => (
-                      <TableRow key={tr.id} className="text-xs hover:bg-muted/30">
-                        <TableCell className="font-mono font-bold text-primary">{tr.correlativo}</TableCell>
-                        <TableCell className="text-muted-foreground text-[11px]">
-                          {new Date(tr.created_at).toLocaleDateString()}
-                        </TableCell>
-                        <TableCell>
-                          <div className="font-medium">{tr.origen_nombre} → <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{tr.destino_nombre}</span></div>
-                        </TableCell>
-                        <TableCell>
-                          <Badge 
-                            variant="outline"
-                            className={`text-[10px] font-semibold ${
-                              tr.estado === 'RECIBIDO' 
-                                ? 'text-emerald-600 dark:text-emerald-400 border-emerald-500/30 bg-emerald-500/10' 
-                                : tr.estado === 'DESPACHADO' 
-                                ? 'text-primary border-primary/30 bg-primary/10' 
-                                : tr.estado === 'CANCELADO'
-                                ? 'text-rose-500 border-rose-500/30 bg-rose-500/10'
-                                : 'text-amber-600 dark:text-amber-400 border-amber-500/30 bg-amber-500/10'
-                            }`}
-                          >
-                            {tr.estado}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-muted-foreground">
-                          {tr.items.reduce((s, i) => s + i.quantity, 0)} uds ({tr.items.length} líneas)
-                        </TableCell>
-                        <TableCell className="text-muted-foreground text-[11px]">{tr.solicitado_por}</TableCell>
-                        <TableCell className="text-muted-foreground text-[11px]">
-                          {tr.transportista ? `${tr.transportista}${tr.vehiculo_placa ? ` (${tr.vehiculo_placa})` : ''}` : '-'}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1">
-                            <Button 
-                              variant="ghost" 
-                              size="sm"
-                              onClick={() => setViewingTransfer(tr)}
-                              className="h-7 text-xs px-2 gap-1 text-primary hover:text-primary"
-                            >
-                              <Eye className="h-3.5 w-3.5" /> Ver
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => handlePrintTransferGuide(tr)}
-                              disabled={printingGuideId === tr.id}
-                              title="Imprimir Guía de Remisión"
-                              className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                            >
-                              {printingGuideId === tr.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Printer className="h-3.5 w-3.5" />
+                    filteredHistory.map(tr => {
+                      const hasShortage = String(tr.observaciones || '').includes('FALTANTE');
+                      const isPartial = String(tr.observaciones || '').includes('PARCIAL');
+                      return (
+                        <TableRow key={tr.id} className="text-xs hover:bg-muted/30">
+                          <TableCell className="px-4 py-3 align-top">
+                            <div className="font-mono font-black text-primary">{tr.correlativo}</div>
+                            <div className="text-[10px] text-muted-foreground mt-0.5">
+                              {new Date(tr.created_at).toLocaleDateString()} · {new Date(tr.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </div>
+                          </TableCell>
+                          <TableCell className="py-3 align-top">
+                            <div className="font-bold text-foreground">
+                              {tr.origen_nombre} → <span className="text-emerald-600 dark:text-emerald-400">{tr.destino_nombre}</span>
+                            </div>
+                            {tr.observaciones && (
+                              <p className="text-[10px] text-muted-foreground line-clamp-1 mt-0.5 max-w-xs">
+                                {tr.observaciones}
+                              </p>
+                            )}
+                          </TableCell>
+                          <TableCell className="py-3 align-top">
+                            <div className="flex flex-col gap-1 items-start">
+                              <Badge 
+                                variant="outline"
+                                className={`text-[10px] font-black ${
+                                  tr.estado === 'RECIBIDO' 
+                                    ? 'text-emerald-600 dark:text-emerald-400 border-emerald-500/30 bg-emerald-500/10' 
+                                    : tr.estado === 'DESPACHADO' 
+                                    ? 'text-primary border-primary/30 bg-primary/10' 
+                                    : tr.estado === 'CANCELADO'
+                                    ? 'text-rose-500 border-rose-500/30 bg-rose-500/10'
+                                    : 'text-amber-600 dark:text-amber-400 border-amber-500/30 bg-amber-500/10'
+                                }`}
+                              >
+                                {tr.estado}
+                              </Badge>
+                              {hasShortage && (
+                                <Badge className="bg-rose-600 text-white text-[9px] px-1.5 h-4">FALTANTE</Badge>
                               )}
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))
+                              {isPartial && (
+                                <Badge className="bg-amber-500 text-slate-950 text-[9px] px-1.5 h-4">PARCIAL</Badge>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="py-3 align-top">
+                            <div className="font-bold text-foreground">
+                              {tr.items.reduce((s, i) => s + i.quantity, 0)} uds
+                            </div>
+                            <div className="text-[10px] text-muted-foreground">
+                              {tr.items.length} SKU(s)
+                            </div>
+                          </TableCell>
+                          <TableCell className="py-3 align-top text-[11px] text-muted-foreground space-y-0.5">
+                            <div><strong>Sol:</strong> {tr.solicitado_por}</div>
+                            {tr.transportista && (
+                              <div><strong>Chofer:</strong> {tr.transportista}{tr.vehiculo_placa ? ` (${tr.vehiculo_placa})` : ''}</div>
+                            )}
+                            {tr.recibido_por && (
+                              <div className="text-emerald-600 dark:text-emerald-400"><strong>Recibió:</strong> {tr.recibido_por}</div>
+                            )}
+                          </TableCell>
+                          <TableCell className="px-4 py-3 align-top text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <Button 
+                                variant="outline" 
+                                size="sm"
+                                onClick={() => setViewingTransfer(tr)}
+                                className="h-8 text-xs font-bold px-2.5 gap-1 rounded-xl"
+                              >
+                                <Eye className="h-3.5 w-3.5" /> Detalle
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="icon"
+                                onClick={() => handlePrintTransferGuide(tr)}
+                                disabled={printingGuideId === tr.id}
+                                title="Imprimir Guía de Remisión"
+                                className="h-8 w-8 rounded-xl"
+                              >
+                                {printingGuideId === tr.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Printer className="h-3.5 w-3.5" />
+                                )}
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="icon"
+                                onClick={() => handleEmitFiscalRemissionDte04(tr)}
+                                disabled={printingGuideId === tr.id}
+                                title="Emitir Nota de Remisión Electrónica (DTE-04)"
+                                className="h-8 w-8 rounded-xl text-indigo-600 dark:text-indigo-400 border-indigo-400/40"
+                              >
+                                <FileText className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
                   )}
                 </TableBody>
               </Table>

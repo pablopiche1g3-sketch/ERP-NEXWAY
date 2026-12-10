@@ -1,11 +1,11 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { MapLocation, MapRoute } from '@/contexts/BmsContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { MapPin, Navigation, Car, Plus, Trash2, Check, CheckCircle2, UserCheck, Phone, Crosshair, Loader2, Store, LocateFixed } from 'lucide-react';
+import { MapPin, Navigation, Car, Plus, Trash2, Check, CheckCircle2, UserCheck, Phone, Crosshair, Loader2, Store, LocateFixed, Search, X } from 'lucide-react';
 
 export function parseCoordsFromText(input: string): { lat: number; lng: number } | null {
   const clean = (input || '').trim();
@@ -108,6 +108,75 @@ export function CrmMap({
   const [newLocationPhone, setNewLocationPhone] = useState<string>('');
   const [newLocationSeller, setNewLocationSeller] = useState<string>('all');
   const [newLocationNotes, setNewLocationNotes] = useState<string>('');
+
+  // Buscador compacto del directorio de clientes (reemplaza botones gigantes y dropdown largo)
+  const [directorySearch, setDirectorySearch] = useState<string>('');
+  const [showDirectoryResults, setShowDirectoryResults] = useState<boolean>(false);
+  const [modalClientSearch, setModalClientSearch] = useState<string>('');
+
+  const directoryMatches = useMemo(() => {
+    const q = directorySearch.trim().toLowerCase();
+    if (!q) return [];
+    const results: Array<{
+      id: string;
+      name: string;
+      phone?: string;
+      address?: string;
+      pinnedLoc?: SellerRouteStop;
+    }> = [];
+
+    // 1. Buscar primero en pines ya ubicados
+    locations.forEach((loc) => {
+      if (
+        loc.name.toLowerCase().includes(q) ||
+        (loc.address || '').toLowerCase().includes(q) ||
+        (loc.phone || '').toLowerCase().includes(q)
+      ) {
+        results.push({
+          id: loc.customerId || loc.id,
+          name: loc.name,
+          phone: loc.phone,
+          address: loc.address,
+          pinnedLoc: loc,
+        });
+      }
+    });
+
+    // 2. Buscar en el directorio completo de clientes (aún no ubicados)
+    customers.forEach((c) => {
+      const alreadyAdded = results.some(
+        (r) => r.id === c.id || r.name.toLowerCase() === c.name.toLowerCase()
+      );
+      if (alreadyAdded) return;
+      if (
+        c.name.toLowerCase().includes(q) ||
+        (c.phone || '').toLowerCase().includes(q) ||
+        (c.address || '').toLowerCase().includes(q)
+      ) {
+        results.push({
+          id: c.id,
+          name: c.name,
+          phone: c.phone,
+          address: c.address,
+        });
+      }
+    });
+
+    return results.slice(0, 8);
+  }, [directorySearch, locations, customers]);
+
+  const modalCustomerMatches = useMemo(() => {
+    const q = modalClientSearch.trim().toLowerCase();
+    if (!q) return customers.slice(0, 6);
+    return customers
+      .filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          (c.phone || '').toLowerCase().includes(q) ||
+          (c.address || '').toLowerCase().includes(q)
+      )
+      .slice(0, 6);
+  }, [modalClientSearch, customers]);
 
   // Centrar mapa cuando el usuario hace clic en una tarjeta del panel lateral
   useEffect(() => {
@@ -340,83 +409,199 @@ export function CrmMap({
 
   return (
     <div className="w-full h-full relative rounded-2xl overflow-hidden bg-slate-950 flex flex-col">
-      {/* Barra Superior de Herramientas del Mapa */}
-      <div className="absolute top-3 left-14 right-3 z-20 flex flex-wrap items-center gap-1.5 bg-slate-900/90 backdrop-blur-md p-1.5 rounded-xl border border-white/10 shadow-lg w-fit">
-        <Button
-          type="button"
-          size="sm"
-          variant={mapMode === 'add_client' ? 'default' : 'outline'}
-          onClick={() => {
-            setMapMode(mapMode === 'add_client' ? 'idle' : 'add_client');
-            setPendingCoords(null);
-          }}
-          className={`h-8 text-[11px] font-bold rounded-lg transition-all flex items-center gap-1.5 ${
-            mapMode === 'add_client'
-              ? 'bg-amber-500 hover:bg-amber-600 text-slate-950 font-black'
-              : 'bg-slate-950/80 text-white border-white/15 hover:bg-white/10'
-          }`}
-        >
-          <Plus size={14} />
-          {mapMode === 'add_client' ? 'Clic en Mapa (Cliente)...' : 'Agregar Cliente'}
-        </Button>
+      {/* Barra Superior Compacta: Buscador de Directorio + Acciones Rápidas */}
+      <div className="absolute top-3 left-14 right-3 z-20 flex flex-wrap items-center gap-1.5 bg-slate-900/92 backdrop-blur-md p-1.5 rounded-xl border border-white/10 shadow-lg max-w-2xl">
+        {/* Buscador escrito del directorio de clientes */}
+        <div className="relative flex-1 min-w-[200px]">
+          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+          <input
+            type="text"
+            value={directorySearch}
+            onFocus={() => setShowDirectoryResults(true)}
+            onChange={(e) => {
+              setDirectorySearch(e.target.value.toUpperCase());
+              setShowDirectoryResults(true);
+            }}
+            placeholder="Buscar cliente del directorio para ubicar..."
+            className="w-full h-8 pl-8 pr-7 rounded-lg bg-slate-950/90 border border-white/15 text-[11px] font-semibold text-white placeholder:text-slate-400 focus:outline-none focus:border-indigo-400 uppercase"
+          />
+          {directorySearch && (
+            <button
+              type="button"
+              onClick={() => {
+                setDirectorySearch('');
+                setShowDirectoryResults(false);
+              }}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+            >
+              <X size={12} />
+            </button>
+          )}
 
-        <Button
-          type="button"
-          size="sm"
-          variant={mapMode === 'add_branch' ? 'default' : 'outline'}
-          onClick={() => {
-            setMapMode(mapMode === 'add_branch' ? 'idle' : 'add_branch');
-            setPendingCoords(null);
-          }}
-          className={`h-8 text-[11px] font-bold rounded-lg transition-all flex items-center gap-1.5 ${
-            mapMode === 'add_branch'
-              ? 'bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black'
-              : 'bg-slate-950/80 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/20'
-          }`}
-        >
-          <Store size={13} />
-          {mapMode === 'add_branch' ? 'Clic en Mapa (Sucursal)...' : 'Fijar Sucursal / Tienda'}
-        </Button>
+          {showDirectoryResults && directorySearch.trim().length > 0 && (
+            <div className="absolute left-0 right-0 top-9 bg-slate-950 border border-white/15 rounded-xl shadow-2xl overflow-hidden z-40 max-h-64 overflow-y-auto">
+              {directoryMatches.length === 0 ? (
+                <div className="p-3 text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                  <span>Sin coincidencias exactas</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCustomerId('custom');
+                      setNewLocationName(directorySearch.trim());
+                      setMapMode('add_client');
+                      setPendingCoords(null);
+                      setShowDirectoryResults(false);
+                    }}
+                    className="text-amber-400 font-bold hover:underline shrink-0"
+                  >
+                    + Ubicar en mapa
+                  </button>
+                </div>
+              ) : (
+                directoryMatches.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setShowDirectoryResults(false);
+                      setDirectorySearch(item.name);
+                      if (item.pinnedLoc) {
+                        setSelectedLocation(item.pinnedLoc);
+                        if (onSelectLocation) onSelectLocation(item.pinnedLoc);
+                        if (mapInstanceRef.current) {
+                          mapInstanceRef.current.flyTo([item.pinnedLoc.lat, item.pinnedLoc.lng], 16, { duration: 0.65 });
+                        }
+                      } else {
+                        setSelectedCustomerId(item.id);
+                        setNewLocationName(item.name);
+                        setNewLocationAddress(item.address || '');
+                        setNewLocationPhone(item.phone || '');
+                        setPendingPinType('client');
+                        setPendingCoords(null);
+                        setMapMode('add_client');
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-left hover:bg-white/10 border-b border-white/5 last:border-b-0 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-bold text-white truncate">{item.name}</p>
+                      <p className="text-[10px] text-slate-400 truncate">
+                        {item.address || item.phone || 'Cliente del directorio'}
+                      </p>
+                    </div>
+                    {item.pinnedLoc ? (
+                      <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
+                        En mapa
+                      </span>
+                    ) : (
+                      <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 shrink-0">
+                        + Fijar pin
+                      </span>
+                    )}
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
 
-        {onSetManualOrigin && (
+        {/* Botones compactos de acción */}
+        <div className="flex items-center gap-1">
           <Button
             type="button"
             size="sm"
-            variant={mapMode === 'set_origin' ? 'default' : 'outline'}
+            variant={mapMode === 'add_client' ? 'default' : 'outline'}
             onClick={() => {
-              setMapMode(mapMode === 'set_origin' ? 'idle' : 'set_origin');
+              setMapMode(mapMode === 'add_client' ? 'idle' : 'add_client');
               setPendingCoords(null);
             }}
-            className={`h-8 text-[11px] font-bold rounded-lg transition-all flex items-center gap-1.5 ${
-              mapMode === 'set_origin'
-                ? 'bg-sky-400 hover:bg-sky-500 text-slate-950 font-black'
-                : 'bg-slate-950/80 text-sky-300 border-sky-500/35 hover:bg-sky-500/20'
+            title="Hacer clic en el mapa para fijar un cliente"
+            className={`h-8 px-2.5 text-[11px] font-bold rounded-lg transition-all flex items-center gap-1 ${
+              mapMode === 'add_client'
+                ? 'bg-amber-500 hover:bg-amber-600 text-slate-950 font-black'
+                : 'bg-slate-950/80 text-white border-white/15 hover:bg-white/10'
             }`}
-            title="Si el GPS de tu PC da otra ubicación, haz clic en el mapa para fijar dónde estás realmente"
           >
-            <LocateFixed size={13} />
-            {mapMode === 'set_origin' ? 'Clic donde estás...' : 'Corregir Mi Ubicación'}
+            <Plus size={13} />
+            <span className="hidden sm:inline">{mapMode === 'add_client' ? 'Toca el mapa...' : 'Pin'}</span>
           </Button>
-        )}
 
-        {onRequestGps && (
           <Button
             type="button"
             size="sm"
+            variant={mapMode === 'add_branch' ? 'default' : 'outline'}
             onClick={() => {
-              onRequestGps();
-              if (userLocation && mapInstanceRef.current) {
-                mapInstanceRef.current.flyTo([userLocation.lat, userLocation.lng], 15, { duration: 0.7 });
-              }
+              setMapMode(mapMode === 'add_branch' ? 'idle' : 'add_branch');
+              setPendingCoords(null);
             }}
-            disabled={gpsLoading}
-            className="h-8 text-[11px] font-bold rounded-lg flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white"
+            title="Fijar Sucursal / Tienda en el mapa"
+            className={`h-8 px-2.5 text-[11px] font-bold rounded-lg transition-all flex items-center gap-1 ${
+              mapMode === 'add_branch'
+                ? 'bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black'
+                : 'bg-slate-950/80 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/20'
+            }`}
           >
-            {gpsLoading ? <Loader2 size={13} className="animate-spin" /> : <Crosshair size={13} />}
-            GPS
+            <Store size={13} />
+            <span className="hidden md:inline">Sucursal</span>
           </Button>
-        )}
+
+          {onSetManualOrigin && (
+            <Button
+              type="button"
+              size="sm"
+              variant={mapMode === 'set_origin' ? 'default' : 'outline'}
+              onClick={() => {
+                setMapMode(mapMode === 'set_origin' ? 'idle' : 'set_origin');
+                setPendingCoords(null);
+              }}
+              title="Corregir mi ubicación de partida en el mapa"
+              className={`h-8 px-2 text-[11px] font-bold rounded-lg transition-all flex items-center gap-1 ${
+                mapMode === 'set_origin'
+                  ? 'bg-sky-400 hover:bg-sky-500 text-slate-950 font-black'
+                  : 'bg-slate-950/80 text-sky-300 border-sky-500/35 hover:bg-sky-500/20'
+              }`}
+            >
+              <LocateFixed size={13} />
+            </Button>
+          )}
+
+          {onRequestGps && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                onRequestGps();
+                if (userLocation && mapInstanceRef.current) {
+                  mapInstanceRef.current.flyTo([userLocation.lat, userLocation.lng], 15, { duration: 0.7 });
+                }
+              }}
+              disabled={gpsLoading}
+              title="Centrar en mi ubicación GPS actual"
+              className="h-8 px-2.5 text-[11px] font-bold rounded-lg flex items-center gap-1 bg-sky-600 hover:bg-sky-700 text-white"
+            >
+              {gpsLoading ? <Loader2 size={13} className="animate-spin" /> : <Crosshair size={13} />}
+              <span className="hidden sm:inline">GPS</span>
+            </Button>
+          )}
+        </div>
       </div>
+
+      {/* Aviso discreto cuando está activo el modo de colocación en el mapa */}
+      {mapMode !== 'idle' && !pendingCoords && (
+        <div className="absolute top-16 left-14 z-20 bg-amber-500 text-slate-950 px-3 py-1.5 rounded-lg text-[11px] font-black shadow-lg flex items-center gap-2">
+          <MapPin size={13} />
+          {mapMode === 'add_client'
+            ? newLocationName
+              ? `Toca el mapa para ubicar a: ${newLocationName}`
+              : 'Toca cualquier punto del mapa para fijar al cliente'
+            : mapMode === 'add_branch'
+            ? 'Toca el mapa donde se encuentra tu Sucursal / Tienda'
+            : 'Toca el mapa para fijar tu punto de partida'}
+          <button type="button" onClick={() => setMapMode('idle')} className="ml-1 underline">
+            Cancelar
+          </button>
+        </div>
+      )}
 
       {/* Formulario Emergente para Vincular Cliente o Sucursal / Tienda */}
       {pendingCoords && (
@@ -497,29 +682,39 @@ export function CrmMap({
             <>
               {customers.length > 0 && (
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase text-muted-foreground">Cliente del Directorio (Opcional)</label>
-                  <Select
-                    value={selectedCustomerId}
-                    onValueChange={(val) => {
-                      setSelectedCustomerId(val);
-                      const found = customers.find(c => c.id === val);
-                      if (found) {
-                        setNewLocationName(found.name);
-                        setNewLocationAddress(found.address || '');
-                        setNewLocationPhone(found.phone || '');
-                      }
-                    }}
-                  >
-                    <SelectTrigger className="h-8 text-xs rounded-xl">
-                      <SelectValue placeholder="Elegir cliente existente..." />
-                    </SelectTrigger>
-                    <SelectContent className="max-h-48">
-                      <SelectItem value="custom">-- Escribir Nombre Manualmente --</SelectItem>
-                      {customers.map(c => (
-                        <SelectItem key={c.id} value={c.id} className="text-xs">{c.name}</SelectItem>
+                  <label className="text-[10px] font-bold uppercase text-muted-foreground">
+                    Buscar Cliente en Directorio
+                  </label>
+                  <div className="relative">
+                    <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      placeholder="Escribe nombre o teléfono del cliente..."
+                      value={modalClientSearch}
+                      onChange={(e) => setModalClientSearch(e.target.value.toUpperCase())}
+                      className="h-8 pl-7 text-xs rounded-xl uppercase"
+                    />
+                  </div>
+                  {modalClientSearch.trim().length > 0 && modalCustomerMatches.length > 0 && (
+                    <div className="border border-border rounded-xl max-h-32 overflow-y-auto bg-background divide-y divide-border/50">
+                      {modalCustomerMatches.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCustomerId(c.id);
+                            setNewLocationName(c.name);
+                            setNewLocationAddress(c.address || '');
+                            setNewLocationPhone(c.phone || '');
+                            setModalClientSearch('');
+                          }}
+                          className="w-full px-2.5 py-1.5 text-left hover:bg-muted/60 text-xs flex items-center justify-between gap-2"
+                        >
+                          <span className="font-semibold truncate">{c.name}</span>
+                          {c.phone && <span className="text-[10px] text-muted-foreground shrink-0">{c.phone}</span>}
+                        </button>
                       ))}
-                    </SelectContent>
-                  </Select>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -564,7 +759,7 @@ export function CrmMap({
               )}
 
               <Input
-                placeholder="Objetivo de visita (Ej. Cotizar pintura, cobrar CCF...)"
+                placeholder="Objetivo de visita (Ej. Cotizar pedido, cobrar CCF...)"
                 value={newLocationNotes}
                 onChange={e => setNewLocationNotes(e.target.value)}
                 className="h-8 text-xs rounded-xl"

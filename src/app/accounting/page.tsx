@@ -51,6 +51,10 @@ import { useToast } from '@/hooks/use-toast';
 import { SettingsTab } from './components/settings-tab';
 import FiscalReportsTab from './components/FiscalReportsTab';
 import ManualAuditTab from './components/ManualAuditTab';
+import UtilityBillsTab, {
+  UTILITY_BILLS_CONFIG_KEY,
+  type UtilityBillRecord,
+} from './components/UtilityBillsTab';
 import { Badge } from '@/components/ui/badge';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription, DialogTrigger } from '@/components/ui/dialog';
@@ -278,8 +282,23 @@ export default function AccountingPage() {
   });
 
   const [activeSubTab, setActiveSubTab] = useState<'movimientos' | 'mayor' | 'auditoria' | 'catalogo'>('movimientos');
+  const [cajaChicaSubTab, setCajaChicaSubTab] = useState<'caja' | 'consumos'>('caja');
+  const [utilityBills, setUtilityBills] = useState<UtilityBillRecord[]>([]);
   const [selectedLedgerAccount, setSelectedLedgerAccount] = useState<string>('1101');
-  const [closedPeriods, setClosedPeriods] = useState<Record<string, { closedAt: string; totalDebe: number; totalHaber: number }>>({});
+  const [closedPeriods, setClosedPeriods] = useState<
+    Record<
+      string,
+      {
+        closedAt: string;
+        totalDebe: number;
+        totalHaber: number;
+        ivaDebito?: number;
+        ivaCredito?: number;
+        ivaNeto?: number;
+        f14Total?: number;
+      }
+    >
+  >({});
   const [togglingClose, setTogglingClose] = useState(false);
   const [journalSearch, setJournalSearch] = useState('');
   const [activeTaxTab, setActiveTaxTab] = useState<'vcf' | 'vc' | 'compras'>('vcf');
@@ -307,12 +326,17 @@ export default function AccountingPage() {
     }
     supabase
       .from('system_config')
-      .select('value')
-      .eq('key', 'accounting_closed_periods')
-      .maybeSingle()
+      .select('key, value')
+      .in('key', ['accounting_closed_periods', UTILITY_BILLS_CONFIG_KEY])
       .then(({ data }) => {
-        if (data?.value && typeof data.value === 'object') {
-          setClosedPeriods(data.value as any);
+        if (!Array.isArray(data)) return;
+        for (const row of data) {
+          if (row.key === 'accounting_closed_periods' && row.value && typeof row.value === 'object') {
+            setClosedPeriods(row.value as any);
+          }
+          if (row.key === UTILITY_BILLS_CONFIG_KEY && Array.isArray(row.value)) {
+            setUtilityBills(row.value as UtilityBillRecord[]);
+          }
         }
       });
   }, []);
@@ -614,9 +638,25 @@ export default function AccountingPage() {
   }, [instProjects, instPurchases]);
 
   // --- BASE DE DATOS Y FLUJOS CONTABLES GENERALES ---
+  const getPeriodKeyFromDate = (dateLike?: string | Date | null) => {
+    const d = dateLike ? new Date(dateLike) : new Date();
+    if (isNaN(d.getTime())) return `${filterYear}-${filterMonth}`;
+    const y = d.getFullYear().toString();
+    const m = (d.getMonth() + 1).toString().padStart(2, '0');
+    return `${y}-${m}`;
+  };
 
   const handleAddJournalEntry = async () => {
     if (!newEntry.description || !newEntry.amount) return;
+    const todayPeriodKey = getPeriodKeyFromDate(new Date());
+    if (closedPeriods[todayPeriodKey] || isCurrentPeriodClosed) {
+      toast({
+        variant: 'destructive',
+        title: `Período ${closedPeriods[todayPeriodKey] ? todayPeriodKey : currentPeriodKey} Cerrado 🔒`,
+        description: 'No se pueden registrar nuevos asientos en un mes tributario cerrado. Reábrelo si necesitas un ajuste.',
+      });
+      return;
+    }
     try {
       const { error } = await supabase
         .from('journal')
@@ -642,6 +682,15 @@ export default function AccountingPage() {
   const handleAddAdvancedEntry = async () => {
     if (!isBalanced) {
       toast({ variant: "destructive", title: "Asiento Descuadrado", description: "El debe y el haber deben ser iguales." });
+      return;
+    }
+    const targetPeriodKey = advDate ? advDate.slice(0, 7) : getPeriodKeyFromDate(new Date());
+    if (closedPeriods[targetPeriodKey]) {
+      toast({
+        variant: 'destructive',
+        title: `Período ${targetPeriodKey} Cerrado 🔒`,
+        description: 'La fecha del asiento corresponde a un mes tributario cerrado. Selecciona un mes abierto o reabre el período.',
+      });
       return;
     }
     try {
@@ -704,6 +753,16 @@ export default function AccountingPage() {
   };
 
   const handleDeleteEntry = async (id: string) => {
+    const targetEntry = journal.find((j) => j.id === id);
+    const entryPeriodKey = getPeriodKeyFromDate(targetEntry?.timestamp);
+    if (closedPeriods[entryPeriodKey]) {
+      toast({
+        variant: 'destructive',
+        title: `Período ${entryPeriodKey} Cerrado 🔒`,
+        description: 'No se pueden eliminar partidas de un mes tributario cerrado. Reabre el período para realizar ajustes.',
+      });
+      return;
+    }
     try {
       const { error } = await supabase
         .from('journal')
@@ -745,16 +804,38 @@ export default function AccountingPage() {
     });
   }, [sales, filterMonth, filterYear]);
 
+  const filteredUtilityCcf = useMemo(() => {
+    return (utilityBills || []).filter((b) => {
+      if (!b.isCcf) return false;
+      const y = (b.issueDate || '').slice(0, 4);
+      const m = (b.issueDate || '').slice(5, 7);
+      return y === filterYear && m === filterMonth;
+    });
+  }, [utilityBills, filterMonth, filterYear]);
+
   const filteredPurchases = useMemo(() => {
-    if (!purchases) return [];
-    return purchases.filter(p => {
+    const invPurchases = (purchases || []).filter((p) => {
       if (p.status !== 'CERRADA') return false;
       const purchaseDate = new Date(p.timestamp || p.date);
       const pMonth = (purchaseDate.getMonth() + 1).toString().padStart(2, '0');
       const pYear = purchaseDate.getFullYear().toString();
       return pMonth === filterMonth && pYear === filterYear;
     });
-  }, [purchases, filterMonth, filterYear]);
+    const utilityAsPurchases = filteredUtilityCcf.map((b) => ({
+      id: b.id,
+      timestamp: `${b.issueDate}T12:00:00`,
+      date: b.issueDate,
+      supplier: `${b.providerName} (${b.category})`,
+      provider: b.providerName,
+      nrc: b.providerNrc || 'N/A',
+      total: Number(b.totalAmount || 0),
+      explicitNet: Number(b.netAmount || 0),
+      explicitIva: Number(b.ivaAmount || 0),
+      isUtilityBill: true,
+      source: b.source,
+    }));
+    return [...invPurchases, ...utilityAsPurchases];
+  }, [purchases, filteredUtilityCcf, filterMonth, filterYear]);
 
   // IVA Libros
   const libVcfTotal = filteredSalesCF.reduce((acc, s) => acc + (s.total || 0), 0);
@@ -776,8 +857,14 @@ export default function AccountingPage() {
   }, [filteredSalesCCF, settings.taxProfile, settings.ivaRate]);
 
   const libComprasTotal = filteredPurchases.reduce((acc, p) => acc + (p.total || 0), 0);
-  const libComprasIVA = libComprasTotal - (libComprasTotal / (1 + settings.ivaRate / 100));
-  const libComprasNeto = libComprasTotal / (1 + settings.ivaRate / 100);
+  const libComprasIVA = filteredPurchases.reduce((acc, p: any) => {
+    if (typeof p.explicitIva === 'number') return acc + p.explicitIva;
+    return acc + ((p.total || 0) - (p.total || 0) / (1 + settings.ivaRate / 100));
+  }, 0);
+  const libComprasNeto = filteredPurchases.reduce((acc, p: any) => {
+    if (typeof p.explicitNet === 'number') return acc + p.explicitNet;
+    return acc + (p.total || 0) / (1 + settings.ivaRate / 100);
+  }, 0);
   const libComprasRetenido = useMemo(() => {
     return filteredPurchases.reduce((acc, p) => {
       const net = p.total / (1 + settings.ivaRate / 100);
@@ -792,8 +879,10 @@ export default function AccountingPage() {
   const totalCreditFiscal = libComprasIVA;
   const f07TaxBalance = totalDebitFiscal - totalCreditFiscal;
 
-  const f14PagoCuenta = activeIncome * (settings.pagoCuentaRate / 100);
-  const f14Total = f14PagoCuenta + libVcRetenido;
+  // Base mensual real para Pago a Cuenta (F-14) del período tributario seleccionado
+  const monthlyTaxableIncome = libVcfNeto + libVcNeto;
+  const f14PagoCuenta = monthlyTaxableIncome * (settings.pagoCuentaRate / 100);
+  const f14Total = Math.max(0, f14PagoCuenta - libVcRetenido);
 
   // Balance de comprobación dinámico calculado por partida doble real
   const trialBalanceAccounts = useMemo(() => {
@@ -982,22 +1071,36 @@ export default function AccountingPage() {
       } else {
         const totalDebe = trialBalanceAccounts.reduce((s, a) => s + (a.debit || 0), 0);
         const totalHaber = trialBalanceAccounts.reduce((s, a) => s + (a.credit || 0), 0);
+        const diff = Math.abs(totalDebe - totalHaber);
+        if (diff >= 0.05) {
+          toast({
+            variant: 'destructive',
+            title: `No se puede cerrar ${filterMonth}/${filterYear} ⚠️`,
+            description: `El Balance de Comprobación tiene un descuadre de $${diff.toFixed(2)} (Debe $${totalDebe.toFixed(2)} vs Haber $${totalHaber.toFixed(2)}). Cuadra las partidas antes de cerrar el mes tributario.`,
+          });
+          setTogglingClose(false);
+          return;
+        }
         next[currentPeriodKey] = {
           closedAt: new Date().toISOString(),
           totalDebe: Number(totalDebe.toFixed(2)),
           totalHaber: Number(totalHaber.toFixed(2)),
+          ivaDebito: Number(totalDebitFiscal.toFixed(2)),
+          ivaCredito: Number(totalCreditFiscal.toFixed(2)),
+          ivaNeto: Number(f07TaxBalance.toFixed(2)),
+          f14Total: Number(f14Total.toFixed(2)),
         };
       }
       const { error } = await supabase
         .from('system_config')
-        .upsert({ key: 'accounting_closed_periods', value: next });
+        .upsert({ key: 'accounting_closed_periods', value: next }, { onConflict: 'key' });
       if (error) throw error;
       setClosedPeriods(next);
       toast({
-        title: isCurrentPeriodClosed ? `Período ${filterMonth}/${filterYear} Reabierto` : `Período ${filterMonth}/${filterYear} Cerrado 🔒`,
+        title: isCurrentPeriodClosed ? `Período ${filterMonth}/${filterYear} Reabierto 🔓` : `Período Tributario ${filterMonth}/${filterYear} Cerrado 🔒`,
         description: isCurrentPeriodClosed
-          ? 'El período contable vuelve a estar abierto para ajustes.'
-          : 'El período quedó marcado como cerrado y cuadrado para auditoría.',
+          ? 'El mes tributario vuelve a estar abierto para ajustes y nuevas partidas.'
+          : `Cerrado y bloqueado contra cambios. IVA F-07: $${f07TaxBalance.toFixed(2)} · Pago a Cuenta F-14: $${f14Total.toFixed(2)}.`,
       });
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Error', description: err?.message || 'No se pudo actualizar el cierre.' });
@@ -1430,13 +1533,60 @@ export default function AccountingPage() {
 
       <div className="max-w-7xl mx-auto space-y-6 relative z-10">
         
-        {/* Selector de Canal / Vista Contable */}
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between bg-card border-border shadow-sm p-5 rounded-2xl gap-4 transition-all duration-300">
-          <div className="space-y-1">
-            <h3 className="font-bold text-xs uppercase tracking-wider text-slate-400 dark:text-muted-foreground">Canal Contable de Evaluación</h3>
-            <p className="text-xs text-slate-400 leading-none">Filtre y compare las ventas e inventarios por canal de distribución.</p>
+        {/* Selector de Canal + Período Tributario Activo */}
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between bg-card border-border shadow-sm p-4 md:p-5 rounded-2xl gap-4 transition-all duration-300">
+          <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
+            <div className="flex items-center gap-2">
+              <Calendar size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Mes Tributario:
+              </span>
+            </div>
+            <Select value={filterMonth} onValueChange={setFilterMonth}>
+              <SelectTrigger className="w-32 h-9 text-xs font-bold rounded-xl">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Array.from({ length: 12 }, (_, i) => (
+                  <SelectItem key={i + 1} value={(i + 1).toString().padStart(2, '0')} className="text-xs font-semibold">
+                    {new Date(2026, i, 1).toLocaleString('es', { month: 'long' }).toUpperCase()}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={filterYear} onValueChange={setFilterYear}>
+              <SelectTrigger className="w-24 h-9 text-xs font-bold rounded-xl">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="2025" className="text-xs">2025</SelectItem>
+                <SelectItem value="2026" className="text-xs">2026</SelectItem>
+                <SelectItem value="2027" className="text-xs">2027</SelectItem>
+              </SelectContent>
+            </Select>
+            <Badge
+              className={
+                isCurrentPeriodClosed
+                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border-0 text-[10px] font-black px-2.5 py-1'
+                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border-0 text-[10px] font-black px-2.5 py-1'
+              }
+            >
+              {isCurrentPeriodClosed ? `🔒 Cerrado (${filterMonth}/${filterYear})` : `🔓 Abierto (${filterMonth}/${filterYear})`}
+            </Badge>
+            <Button
+              type="button"
+              size="sm"
+              disabled={togglingClose}
+              variant={isCurrentPeriodClosed ? 'outline' : 'secondary'}
+              onClick={handleTogglePeriodClose}
+              className="rounded-xl h-8 text-[11px] font-bold gap-1.5"
+              title="Bloquear o reabrir el mes tributario seleccionado"
+            >
+              {isCurrentPeriodClosed ? <Unlock size={13} /> : <Lock size={13} />}
+              {isCurrentPeriodClosed ? 'Reabrir Mes' : 'Cerrar Mes'}
+            </Button>
           </div>
-          <div className="flex bg-slate-100 dark:bg-slate-950 p-1 rounded-2xl w-full sm:w-auto">
+          <div className="flex bg-slate-100 dark:bg-slate-950 p-1 rounded-2xl w-full lg:w-auto">
             <Button 
               variant={selectedChannel === 'consolidado' ? 'default' : 'ghost'} 
               size="sm" 
@@ -1519,7 +1669,7 @@ export default function AccountingPage() {
             )}
             {config?.['accounting_caja-chica'] !== false && (
               <TabsTrigger value="caja-chica" className="rounded-xl px-4 py-2 font-bold data-[state=active]:bg-blue-600 data-[state=active]:text-white dark:data-[state=active]:text-white text-xs md:text-sm text-slate-600 dark:text-slate-400">
-                <Briefcase size={14} className="mr-1.5"/> 2. Caja Chica
+                <Briefcase size={14} className="mr-1.5"/> 2. Caja Chica y Consumos
               </TabsTrigger>
             )}
             {config?.['accounting_auditoria'] !== false && (
@@ -2333,8 +2483,8 @@ export default function AccountingPage() {
                     <div className="p-3 bg-slate-50/50 dark:bg-muted/30 border dark:border-border rounded-xl space-y-3">
                       <p className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-widest border-b border-slate-100 dark:border-border pb-1">Sección A: Pago a Cuenta del Impuesto sobre la Renta</p>
                       <div className="flex justify-between items-center text-xs">
-                        <span className="text-slate-500 dark:text-slate-400 font-semibold">Base de Ingresos Operativos del ERP</span>
-                        <span className="font-bold text-foreground">${activeIncome.toFixed(2)}</span>
+                        <span className="text-slate-500 dark:text-slate-400 font-semibold">Base de Ventas Gravadas del Mes ({filterMonth}/{filterYear})</span>
+                        <span className="font-bold text-foreground">${monthlyTaxableIncome.toFixed(2)}</span>
                       </div>
                       <div className="flex justify-between items-center text-xs">
                         <span className="text-slate-500 dark:text-slate-400 font-semibold">Tasa del Pago a Cuenta Mensual</span>
@@ -2694,8 +2844,47 @@ export default function AccountingPage() {
             </div>
           </TabsContent>
 
-          {/* TAB CAJA CHICA */}
+          {/* TAB CAJA CHICA Y FACTURAS DE CONSUMO */}
           <TabsContent value="caja-chica" className="space-y-6 outline-none animate-in fade-in duration-300">
+            <div className="flex flex-wrap items-center gap-2 bg-card border border-border p-1.5 rounded-2xl w-fit shadow-sm">
+              <Button
+                type="button"
+                size="sm"
+                variant={cajaChicaSubTab === 'caja' ? 'default' : 'ghost'}
+                onClick={() => setCajaChicaSubTab('caja')}
+                className="rounded-xl h-8 text-xs font-bold gap-1.5"
+              >
+                <Briefcase size={13} /> Caja Chica Menor
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={cajaChicaSubTab === 'consumos' ? 'default' : 'ghost'}
+                onClick={() => setCajaChicaSubTab('consumos')}
+                className="rounded-xl h-8 text-xs font-bold gap-1.5"
+              >
+                <FileText size={13} /> Facturas de Consumo (Luz · Agua · Internet · JSON)
+                {utilityBills.length > 0 && (
+                  <Badge variant="secondary" className="ml-1 text-[10px] h-4 px-1.5">
+                    {utilityBills.length}
+                  </Badge>
+                )}
+              </Button>
+            </div>
+
+            {cajaChicaSubTab === 'consumos' ? (
+              <UtilityBillsTab
+                bills={utilityBills}
+                onBillsChange={setUtilityBills}
+                onRefreshAccounting={loadAccountingData}
+                filterMonth={filterMonth}
+                filterYear={filterYear}
+                closedPeriods={closedPeriods}
+                ivaRate={settings.ivaRate}
+                branches={branches}
+                toast={toast}
+              />
+            ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               <div className="lg:col-span-5 space-y-4">
                 <Card className="bg-card border-border shadow-sm rounded-2xl border-slate-100 dark:border-border">
@@ -2809,6 +2998,7 @@ export default function AccountingPage() {
                 </Card>
               </div>
             </div>
+            )}
           </TabsContent>
 
           <TabsContent value="cuentas-pagar" className="space-y-6 outline-none animate-in fade-in duration-300">

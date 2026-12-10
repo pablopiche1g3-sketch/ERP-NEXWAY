@@ -49,6 +49,11 @@ export interface AuditRecord {
   thirdPartyNrc?: string;
   paymentMethod?: string;
   amount: number;
+  netAmount: number;
+  ivaDebito: number;
+  ivaCredito: number;
+  ivaAmount: number;
+  ivaKind: 'DEBITO' | 'CREDITO' | 'EXENTO';
   branchName?: string;
   items?: any[];
   // Datos contables
@@ -113,6 +118,44 @@ export default function ManualAuditTab({
     catalog.forEach(c => map.set(c.code, c.name));
     return map;
   }, [catalog]);
+
+  // Helper: extrae IVA Débito / IVA Crédito exacto desde las líneas contables o el documento
+  const computeRecordIva = (
+    sourceType: 'SALE' | 'PURCHASE' | 'EXPENSE' | 'MANUAL',
+    amount: number,
+    lines: Array<{ accountCode: string; accountName: string; debit: number; credit: number }>
+  ) => {
+    let ivaDebito = 0;
+    let ivaCredito = 0;
+    for (const l of lines || []) {
+      const code = String(l.accountCode || '').trim();
+      const nameLow = String(l.accountName || '').toLowerCase();
+      if (code === '2102' || nameLow.includes('iva débito') || nameLow.includes('iva debito')) {
+        ivaDebito += Number(l.credit || l.debit || 0);
+      } else if (code === '1104' || nameLow.includes('iva crédito') || nameLow.includes('iva credito')) {
+        ivaCredito += Number(l.debit || l.credit || 0);
+      }
+    }
+    const rate = (Number(settings?.ivaRate) || 13) / 100;
+    if (ivaDebito === 0 && ivaCredito === 0 && amount > 0) {
+      if (sourceType === 'SALE') {
+        ivaDebito = amount - amount / (1 + rate);
+      } else if (sourceType === 'PURCHASE') {
+        ivaCredito = amount - amount / (1 + rate);
+      }
+    }
+    const ivaAmount = ivaDebito > 0 ? ivaDebito : ivaCredito;
+    const ivaKind: 'DEBITO' | 'CREDITO' | 'EXENTO' =
+      ivaDebito > 0.005 ? 'DEBITO' : ivaCredito > 0.005 ? 'CREDITO' : 'EXENTO';
+    const netAmount = Math.max(0, amount - ivaAmount);
+    return {
+      netAmount: Number(netAmount.toFixed(2)),
+      ivaDebito: Number(ivaDebito.toFixed(2)),
+      ivaCredito: Number(ivaCredito.toFixed(2)),
+      ivaAmount: Number(ivaAmount.toFixed(2)),
+      ivaKind,
+    };
+  };
 
   // Consolidación de transacciones auditables
   const auditRecords = useMemo<AuditRecord[]>(() => {
@@ -181,6 +224,14 @@ export default function ManualAuditTab({
 
       const branch = (branches || []).find(b => b.id === sale.branchId);
 
+      const mappedLines = lines.map((l: any) => ({
+        accountCode: l.accountCode || l.account_code,
+        accountName: l.accountName || l.account_name || catalogMap.get(l.accountCode || l.account_code) || 'Cuenta Contable',
+        debit: Number(l.debit) || 0,
+        credit: Number(l.credit) || 0
+      }));
+      const ivaInfo = computeRecordIva('SALE', Number(sale.total || 0), mappedLines);
+
       records.push({
         id: `sale-${sale.id}`,
         sourceType: 'SALE',
@@ -193,17 +244,13 @@ export default function ManualAuditTab({
         thirdPartyNrc: sale.nrc,
         paymentMethod: sale.paymentMethod || 'EFECTIVO',
         amount: sale.total || 0,
+        ...ivaInfo,
         branchName: branch?.name || 'Casa Matriz',
         items: sale.items || [],
         hasJournalEntry: !!matchedJournal,
         journalId: matchedJournal?.id,
         journalDescription: matchedJournal?.description || `Venta POS ${sale.docType || 'CF'} ${sale.correlative || sale.id?.slice(0, 8)}`,
-        lines: lines.map((l: any) => ({
-          accountCode: l.accountCode || l.account_code,
-          accountName: l.accountName || l.account_name || catalogMap.get(l.accountCode || l.account_code) || 'Cuenta Contable',
-          debit: Number(l.debit) || 0,
-          credit: Number(l.credit) || 0
-        })),
+        lines: mappedLines,
         totalDebit,
         totalCredit,
         isBalanced,
@@ -260,6 +307,14 @@ export default function ManualAuditTab({
       const balanceDiff = Math.abs(totalDebit - totalCredit);
       const isBalanced = balanceDiff < 0.01;
 
+      const mappedPurchaseLines = lines.map((l: any) => ({
+        accountCode: l.accountCode || l.account_code,
+        accountName: l.accountName || l.account_name || catalogMap.get(l.accountCode || l.account_code) || 'Cuenta Contable',
+        debit: Number(l.debit) || 0,
+        credit: Number(l.credit) || 0
+      }));
+      const purchaseIvaInfo = computeRecordIva('PURCHASE', Number(p.total || 0), mappedPurchaseLines);
+
       records.push({
         id: `purchase-${p.id}`,
         sourceType: 'PURCHASE',
@@ -272,17 +327,13 @@ export default function ManualAuditTab({
         thirdPartyNrc: p.nrc,
         paymentMethod: p.paymentMethod || 'CONTADO',
         amount: p.total || 0,
+        ...purchaseIvaInfo,
         branchName: 'Almacén Central',
         items: p.items || [],
         hasJournalEntry: !!matchedJournal,
         journalId: matchedJournal?.id,
         journalDescription: matchedJournal?.description || `Compra a Proveedor ${p.supplier} (OC: ${p.orderId || p.id?.slice(0, 8)})`,
-        lines: lines.map((l: any) => ({
-          accountCode: l.accountCode || l.account_code,
-          accountName: l.accountName || l.account_name || catalogMap.get(l.accountCode || l.account_code) || 'Cuenta Contable',
-          debit: Number(l.debit) || 0,
-          credit: Number(l.credit) || 0
-        })),
+        lines: mappedPurchaseLines,
         totalDebit,
         totalCredit,
         isBalanced,
@@ -292,12 +343,17 @@ export default function ManualAuditTab({
       });
     });
 
-    // 3. Partidas de Diario Restantes (Manuales, Caja Chica, Egresos, Cierres de Caja)
+    // 3. Partidas de Diario Restantes (Manuales, Caja Chica, Facturas de Consumo, Egresos, Cierres de Caja)
     (journal || []).forEach(j => {
       if (claimedJournalIds.has(j.id)) return;
 
       const desc = j.description || '';
-      const isExpense = j.type === 'Egreso' || desc.toLowerCase().includes('caja chica') || desc.toLowerCase().includes('gasto');
+      const isExpense =
+        j.type === 'Egreso' ||
+        desc.toLowerCase().includes('caja chica') ||
+        desc.toLowerCase().includes('gasto') ||
+        desc.toLowerCase().includes('consumo') ||
+        desc.toLowerCase().includes('servicio');
       
       let lines = j.lines || [];
       if (lines.length === 0) {
@@ -318,25 +374,29 @@ export default function ManualAuditTab({
       const totalCredit = lines.reduce((acc: number, l: any) => acc + (Number(l.credit) || 0), 0);
       const balanceDiff = Math.abs(totalDebit - totalCredit);
       const isBalanced = balanceDiff < 0.01;
+      const mappedJournalLines = lines.map((l: any) => ({
+        accountCode: l.accountCode || l.account_code,
+        accountName: l.accountName || l.account_name || catalogMap.get(l.accountCode || l.account_code) || 'Cuenta Contable',
+        debit: Number(l.debit) || 0,
+        credit: Number(l.credit) || 0
+      }));
+      const srcType = isExpense ? 'EXPENSE' : 'MANUAL';
+      const journalIvaInfo = computeRecordIva(srcType, Number(j.amount || totalDebit || 0), mappedJournalLines);
 
       records.push({
         id: `journal-${j.id}`,
-        sourceType: isExpense ? 'EXPENSE' : 'MANUAL',
-        sourceTitle: isExpense ? 'Gasto / Caja Chica' : 'Partida de Diario Manual',
+        sourceType: srcType,
+        sourceTitle: isExpense ? 'Gasto / Consumo / Caja Chica' : 'Partida de Diario Manual',
         sourceDocNumber: `ASIENTO #${(j.id || '').slice(0, 8)}`,
         docType: j.type || 'Avanzado',
         timestamp: j.timestamp || new Date().toISOString(),
-        thirdPartyName: isExpense ? 'Responsable Caja / Proveedor' : 'Contabilidad Interna',
-        amount: j.amount || 0,
+        thirdPartyName: isExpense ? 'Proveedor Servicio / Caja' : 'Contabilidad Interna',
+        amount: j.amount || totalDebit || 0,
+        ...journalIvaInfo,
         hasJournalEntry: true,
         journalId: j.id,
         journalDescription: j.description || 'Partida de ajuste contable',
-        lines: lines.map((l: any) => ({
-          accountCode: l.accountCode || l.account_code,
-          accountName: l.accountName || l.account_name || catalogMap.get(l.accountCode || l.account_code) || 'Cuenta Contable',
-          debit: Number(l.debit) || 0,
-          credit: Number(l.credit) || 0
-        })),
+        lines: mappedJournalLines,
         totalDebit,
         totalCredit,
         isBalanced,
@@ -390,7 +450,7 @@ export default function ManualAuditTab({
     });
   }, [auditRecords, sourceFilter, statusFilter, startDate, endDate, searchTerm]);
 
-  // Contadores y KPIs
+  // Contadores y KPIs (incluyendo resumen fiscal de IVA sobre los registros filtrados)
   const stats = useMemo(() => {
     const total = auditRecords.length;
     const cuadradas = auditRecords.filter(r => r.status === 'CUADRADA').length;
@@ -399,8 +459,22 @@ export default function ManualAuditTab({
     const sumDebe = auditRecords.reduce((acc, r) => acc + r.totalDebit, 0);
     const sumHaber = auditRecords.reduce((acc, r) => acc + r.totalCredit, 0);
 
-    return { total, cuadradas, descuadradas, pendientes, sumDebe, sumHaber };
-  }, [auditRecords]);
+    const ivaDebitoTotal = filteredRecords.reduce((acc, r) => acc + (r.ivaDebito || 0), 0);
+    const ivaCreditoTotal = filteredRecords.reduce((acc, r) => acc + (r.ivaCredito || 0), 0);
+    const ivaNeto = ivaDebitoTotal - ivaCreditoTotal;
+
+    return {
+      total,
+      cuadradas,
+      descuadradas,
+      pendientes,
+      sumDebe,
+      sumHaber,
+      ivaDebitoTotal,
+      ivaCreditoTotal,
+      ivaNeto,
+    };
+  }, [auditRecords, filteredRecords]);
 
   // Manejador de Refresco
   const handleRefresh = async () => {
@@ -482,6 +556,9 @@ export default function ManualAuditTab({
       'Modulo/Origen',
       'Documento',
       'Tercero',
+      'Neto Gravado',
+      'IVA Debito (13%)',
+      'IVA Credito (13%)',
       'Monto Transaccion',
       'Partida Contable ID',
       'Descripcion Partida',
@@ -503,6 +580,9 @@ export default function ManualAuditTab({
         r.sourceTitle,
         r.sourceDocNumber,
         r.thirdPartyName,
+        r.netAmount.toFixed(2),
+        r.ivaDebito.toFixed(2),
+        r.ivaCredito.toFixed(2),
         r.amount.toFixed(2),
         r.journalId || 'SIN ASENTAR',
         r.journalDescription || '',
@@ -623,6 +703,62 @@ export default function ManualAuditTab({
         </Card>
       </div>
 
+      {/* RESUMEN FISCAL DE IVA EN AUDITORÍA (SEGÚN FILTROS ACTIVOS) */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <Card className="bg-card border border-blue-500/25 rounded-2xl p-4 shadow-sm">
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-[10px] font-black uppercase tracking-wider text-blue-600 dark:text-blue-400">
+              IVA Débito Fiscal (Ventas 13%)
+            </span>
+            <ArrowUpRight size={15} className="text-blue-500" />
+          </div>
+          <p className="text-xl font-black font-mono text-foreground">
+            ${stats.ivaDebitoTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </p>
+          <p className="text-[10px] text-muted-foreground mt-0.5">Cuenta 2102 · Acumulado en operaciones filtradas</p>
+        </Card>
+
+        <Card className="bg-card border border-purple-500/25 rounded-2xl p-4 shadow-sm">
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-[10px] font-black uppercase tracking-wider text-purple-600 dark:text-purple-400">
+              IVA Crédito Fiscal (Compras y Consumos)
+            </span>
+            <ArrowDownLeft size={15} className="text-purple-500" />
+          </div>
+          <p className="text-xl font-black font-mono text-foreground">
+            ${stats.ivaCreditoTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </p>
+          <p className="text-[10px] text-muted-foreground mt-0.5">Cuenta 1104 · Compras y facturas de servicios CCF</p>
+        </Card>
+
+        <Card
+          className={`bg-card rounded-2xl p-4 shadow-sm border ${
+            stats.ivaNeto > 0
+              ? 'border-amber-500/35 bg-amber-500/5'
+              : 'border-emerald-500/35 bg-emerald-500/5'
+          }`}
+        >
+          <div className="flex items-center justify-between mb-1">
+            <span
+              className={`text-[10px] font-black uppercase tracking-wider ${
+                stats.ivaNeto > 0
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {stats.ivaNeto >= 0 ? 'IVA Neto a Pagar (Débito - Crédito)' : 'Remanente de IVA a Favor'}
+            </span>
+            <DollarSign size={15} className={stats.ivaNeto > 0 ? 'text-amber-500' : 'text-emerald-500'} />
+          </div>
+          <p className="text-xl font-black font-mono text-foreground">
+            ${Math.abs(stats.ivaNeto).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </p>
+          <p className="text-[10px] text-muted-foreground mt-0.5">
+            {stats.ivaNeto >= 0 ? 'Proyección fiscal del período auditado' : 'Crédito fiscal disponible para próximo mes'}
+          </p>
+        </Card>
+      </div>
+
       {/* BARRA DE FILTROS */}
       <Card className="bg-card border-border shadow-sm rounded-2xl p-4 border border-slate-100 dark:border-border space-y-4">
         <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
@@ -715,6 +851,7 @@ export default function ManualAuditTab({
                 <TableHead className="text-[10px] font-black uppercase text-muted-foreground tracking-wider">Módulo / Referencia</TableHead>
                 <TableHead className="text-[10px] font-black uppercase text-muted-foreground tracking-wider">Tercero (Cliente / Proveedor)</TableHead>
                 <TableHead className="text-[10px] font-black uppercase text-muted-foreground tracking-wider">Cuentas Afectadas (Debe / Haber)</TableHead>
+                <TableHead className="text-[10px] font-black uppercase text-muted-foreground tracking-wider text-right">IVA (13%)</TableHead>
                 <TableHead className="text-[10px] font-black uppercase text-muted-foreground tracking-wider text-right">Total Transacción</TableHead>
                 <TableHead className="text-[10px] font-black uppercase text-muted-foreground tracking-wider text-center">Estado Auditoría</TableHead>
                 <TableHead className="px-5 py-4 text-[10px] font-black uppercase text-muted-foreground tracking-wider text-right">Acción</TableHead>
@@ -723,7 +860,7 @@ export default function ManualAuditTab({
             <TableBody>
               {filteredRecords.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="text-center py-16 text-muted-foreground text-xs italic">
+                  <TableCell colSpan={8} className="text-center py-16 text-muted-foreground text-xs italic">
                     No se encontraron transacciones con los filtros seleccionados.
                   </TableCell>
                 </TableRow>
@@ -805,9 +942,35 @@ export default function ManualAuditTab({
                         </div>
                       </TableCell>
 
+                      {/* IVA (13%) */}
+                      <TableCell className="py-3 text-right whitespace-nowrap">
+                        {record.ivaKind === 'DEBITO' ? (
+                          <div className="inline-flex flex-col items-end">
+                            <span className="text-xs font-mono font-black text-blue-600 dark:text-blue-400">
+                              ${record.ivaDebito.toFixed(2)}
+                            </span>
+                            <span className="text-[9px] font-bold uppercase text-blue-500/80">Débito</span>
+                          </div>
+                        ) : record.ivaKind === 'CREDITO' ? (
+                          <div className="inline-flex flex-col items-end">
+                            <span className="text-xs font-mono font-black text-purple-600 dark:text-purple-400">
+                              ${record.ivaCredito.toFixed(2)}
+                            </span>
+                            <span className="text-[9px] font-bold uppercase text-purple-500/80">Crédito</span>
+                          </div>
+                        ) : (
+                          <span className="text-[10px] font-mono text-muted-foreground">$0.00</span>
+                        )}
+                      </TableCell>
+
                       {/* Monto */}
                       <TableCell className="py-3 text-right">
                         <span className="text-xs font-black text-foreground">${record.amount.toFixed(2)}</span>
+                        {record.ivaAmount > 0 && (
+                          <span className="block text-[9px] font-mono text-muted-foreground">
+                            Neto: ${record.netAmount.toFixed(2)}
+                          </span>
+                        )}
                       </TableCell>
 
                       {/* Estado */}
