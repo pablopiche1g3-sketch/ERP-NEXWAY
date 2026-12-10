@@ -189,6 +189,24 @@ export default function BillingPage() {
 
   const { activeTab, setActiveTab } = useTabs(config, billingTabs, 'facturacion');
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const rawTab = (params.get('tab') || '').toLowerCase().trim();
+    if (!rawTab) return;
+    const normalized =
+      rawTab === 'cotizaciones'
+        ? 'cotizacion'
+        : rawTab === 'cxc'
+        ? 'creditos'
+        : rawTab === 'corte'
+        ? 'arqueo'
+        : rawTab;
+    if (billingTabs.some((t) => t.id === normalized)) {
+      setActiveTab(normalized);
+    }
+  }, [billingTabs, setActiveTab]);
+
   const [searchTerm, setSearchTerm] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
   const [cart, setCart] = useState<CartItem[]>([]);

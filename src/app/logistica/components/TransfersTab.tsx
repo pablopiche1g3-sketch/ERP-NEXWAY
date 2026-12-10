@@ -128,6 +128,14 @@ export default function TransfersTab() {
   const { auditSystem } = useBms();
 
   const [activeTab, setActiveTab] = useState<'solicitud' | 'despacho' | 'recepcion' | 'reabastecimiento' | 'historial'>('solicitud');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const step = (new URLSearchParams(window.location.search).get('step') || '').toLowerCase().trim();
+    if (step === 'solicitud' || step === 'despacho' || step === 'recepcion' || step === 'reabastecimiento' || step === 'historial') {
+      setActiveTab(step);
+    }
+  }, []);
   const [loading, setLoading] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
 

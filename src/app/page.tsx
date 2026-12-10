@@ -34,7 +34,15 @@ import {
   Tag,
   Command,
   BrainCircuit,
-  Bot
+  Bot,
+  Wallet,
+  Calculator,
+  Scissors,
+  MapPin,
+  Bike,
+  Factory,
+  PackageCheck,
+  Plus
 } from 'lucide-react';
 import Link from 'next/link';
 import { useUser, hasPermission, isAdminRole } from '@/supabase/compat';
@@ -50,9 +58,15 @@ import { useUiStyle } from '@/components/theme-provider';
 import { useToast } from '@/hooks/use-toast';
 import { useRouter } from 'next/navigation';
 import { AsistenteGuiaERP } from '@/components/AsistenteGuiaERP';
+import { RoleOperationalAssistant, type RoleLiveMetrics } from '@/components/RoleOperationalAssistant';
 import { PwaInstallButton } from '@/components/PwaInstallButton';
 import { useBms } from '@/contexts/BmsContext';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
+import {
+  resolveUserWorkspace,
+  type RoleActionIconName,
+  type WorkspaceAccent,
+} from '@/lib/role-dashboard-config';
 
 interface ModuleConfig {
   id: string;
@@ -265,6 +279,111 @@ export default function Home() {
 
   const userRole = role ? role.toLowerCase().trim() : 'pedidos';
   const isUserAdmin = isAdmin || isAdminRole(role);
+  const [roleMetrics, setRoleMetrics] = useState<RoleLiveMetrics | null>(null);
+
+  const workspace = useMemo(
+    () =>
+      resolveUserWorkspace({
+        role,
+        isAdmin,
+        permissions,
+        isModuleAllowed,
+      }),
+    [role, isAdmin, permissions, isModuleAllowed]
+  );
+
+  const displayName = useMemo(() => {
+    const metaName =
+      (user?.user_metadata?.full_name as string) ||
+      (user?.user_metadata?.name as string) ||
+      '';
+    if (metaName.trim()) return metaName.trim().split(' ')[0];
+    const emailLocal = (user?.email || '').split('@')[0] || 'Usuario';
+    return emailLocal.charAt(0).toUpperCase() + emailLocal.slice(1);
+  }, [user]);
+
+  const renderRoleActionIcon = (name: RoleActionIconName) => {
+    switch (name) {
+      case 'shopping-cart': return <ShoppingCart size={22} />;
+      case 'file-text': return <FileText size={22} />;
+      case 'wallet': return <Wallet size={22} />;
+      case 'calculator': return <Calculator size={22} />;
+      case 'truck': return <Truck size={22} />;
+      case 'package-check': return <PackageCheck size={22} />;
+      case 'scissors': return <Scissors size={22} />;
+      case 'boxes': return <Boxes size={22} />;
+      case 'sparkles': return <Sparkles size={22} />;
+      case 'map-pin': return <MapPin size={22} />;
+      case 'bike': return <Bike size={22} />;
+      case 'users': return <Users size={22} />;
+      case 'clipboard-list': return <ClipboardList size={22} />;
+      case 'bar-chart': return <BarChart3 size={22} />;
+      case 'building': return <Building size={22} />;
+      case 'calendar-clock': return <CalendarClock size={22} />;
+      case 'arrow-left-right': return <ArrowLeftRight size={22} />;
+      case 'factory': return <Factory size={22} />;
+      default: return <ShieldCheck size={22} />;
+    }
+  };
+
+  const getAccentClasses = (accent: WorkspaceAccent) => {
+    switch (accent) {
+      case 'sky':
+        return {
+          icon: 'bg-sky-500/15 text-sky-500 dark:text-sky-400 border-sky-500/35 shadow-[0_0_16px_-3px_rgba(56,189,248,0.45)]',
+          hover: 'hover:border-sky-500/50 hover:bg-sky-50/40 dark:hover:bg-sky-900/10',
+          badge: 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30',
+        };
+      case 'emerald':
+        return {
+          icon: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/35 shadow-[0_0_16px_-3px_rgba(52,211,153,0.45)]',
+          hover: 'hover:border-emerald-500/50 hover:bg-emerald-50/40 dark:hover:bg-emerald-900/10',
+          badge: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+        };
+      case 'amber':
+        return {
+          icon: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/35 shadow-[0_0_16px_-3px_rgba(251,191,36,0.45)]',
+          hover: 'hover:border-amber-500/50 hover:bg-amber-50/40 dark:hover:bg-amber-900/10',
+          badge: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
+        };
+      case 'orange':
+        return {
+          icon: 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/35 shadow-[0_0_16px_-3px_rgba(251,146,60,0.45)]',
+          hover: 'hover:border-orange-500/50 hover:bg-orange-50/40 dark:hover:bg-orange-900/10',
+          badge: 'bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30',
+        };
+      case 'violet':
+        return {
+          icon: 'bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-500/35 shadow-[0_0_16px_-3px_rgba(167,139,250,0.45)]',
+          hover: 'hover:border-violet-500/50 hover:bg-violet-50/40 dark:hover:bg-violet-900/10',
+          badge: 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30',
+        };
+      case 'rose':
+        return {
+          icon: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/35 shadow-[0_0_16px_-3px_rgba(251,113,133,0.45)]',
+          hover: 'hover:border-rose-500/50 hover:bg-rose-50/40 dark:hover:bg-rose-900/10',
+          badge: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
+        };
+      case 'red':
+        return {
+          icon: 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/40 shadow-[0_0_16px_-3px_rgba(239,68,68,0.5)]',
+          hover: 'hover:border-red-500/60 hover:bg-red-50/40 dark:hover:bg-red-900/10',
+          badge: 'bg-red-600 text-white border-red-500',
+        };
+      case 'cyan':
+        return {
+          icon: 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border-cyan-500/35 shadow-[0_0_16px_-3px_rgba(34,211,238,0.45)]',
+          hover: 'hover:border-cyan-500/50 hover:bg-cyan-50/40 dark:hover:bg-cyan-900/10',
+          badge: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30',
+        };
+      default:
+        return {
+          icon: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-500/35 shadow-[0_0_16px_-3px_rgba(129,140,248,0.45)]',
+          hover: 'hover:border-indigo-500/50 hover:bg-indigo-50/40 dark:hover:bg-indigo-900/10',
+          badge: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
+        };
+    }
+  };
 
   const hasAccess = (moduleId: string) => {
     if (!isModuleAllowed(moduleId)) return false;
@@ -290,16 +409,37 @@ export default function Home() {
     <div className="min-h-screen bg-background p-4 md:p-8 lg:p-10 font-body select-none transition-colors duration-300 relative overflow-hidden">
 
       
-      {/* Header Dashboard al Estilo Mockup */}
-      <header className="flex flex-col gap-5 mb-8 relative z-10">
-        <div className="flex justify-between items-start gap-4">
-          <div>
-            <h1 className="text-xl md:text-2xl font-black text-foreground font-headline">
-              ¡Bienvenido de vuelta! 👋
-            </h1>
-            <p className="text-muted-foreground text-xs md:text-sm mt-0.5">
-              Centro de operaciones NexWay
-            </p>
+      {/* Header Dashboard Adaptativo por Rol */}
+      <header className="flex flex-col gap-5 mb-7 relative z-10">
+        <div className="flex flex-col md:flex-row justify-between items-start gap-4">
+          <div className="space-y-1">
+            {workspace.mode === 'role_workspace' ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h1 className="text-xl md:text-2xl font-black text-foreground font-headline">
+                    Hola, {displayName} · <span className="text-primary">Puesto: {workspace.roleLabel}</span>
+                  </h1>
+                  <Badge
+                    variant="outline"
+                    className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${getAccentClasses(workspace.statusTone).badge}`}
+                  >
+                    {workspace.statusBadge}
+                  </Badge>
+                </div>
+                <p className="text-muted-foreground text-xs md:text-sm">
+                  {workspace.workspaceTitle}
+                </p>
+              </>
+            ) : (
+              <>
+                <h1 className="text-xl md:text-2xl font-black text-foreground font-headline">
+                  ¡Bienvenido de vuelta! 👋
+                </h1>
+                <p className="text-muted-foreground text-xs md:text-sm mt-0.5">
+                  Centro de operaciones NexWay
+                </p>
+              </>
+            )}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button
@@ -317,22 +457,24 @@ export default function Home() {
               </kbd>
             </Button>
 
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => window.dispatchEvent(new CustomEvent('nexway:open-bms'))}
-              title="Abrir BMS Agenda"
-              className="h-9 px-3 bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-bold text-xs rounded-xl shadow-sm flex items-center gap-1.5"
-            >
-              <CheckCircle2 size={15} className="text-emerald-500" />
-              <span>BMS Agenda</span>
-              {bmsPendingCount > 0 && (
-                <span className="ml-0.5 px-1.5 py-0.5 text-[10px] font-black rounded-full bg-rose-500 text-white leading-none">
-                  {bmsPendingCount}
-                </span>
-              )}
-            </Button>
+            {workspace.mode === 'executive' && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => window.dispatchEvent(new CustomEvent('nexway:open-bms'))}
+                title="Abrir BMS Agenda"
+                className="h-9 px-3 bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-bold text-xs rounded-xl shadow-sm flex items-center gap-1.5"
+              >
+                <CheckCircle2 size={15} className="text-emerald-500" />
+                <span>BMS Agenda</span>
+                {bmsPendingCount > 0 && (
+                  <span className="ml-0.5 px-1.5 py-0.5 text-[10px] font-black rounded-full bg-rose-500 text-white leading-none">
+                    {bmsPendingCount}
+                  </span>
+                )}
+              </Button>
+            )}
 
             <Button
               type="button"
@@ -381,11 +523,11 @@ export default function Home() {
               }`} />
               <Input 
                 type="text" 
-                placeholder="🔍 Búsqueda rápida de existencia (Nombre, SKU, Código de Barras)..." 
+                placeholder={`🔍 ${workspace.searchPlaceholder}`}
                 value={stockQuery}
-                onChange={(e) => setStockQuery(e.target.value)}
+                onChange={(e) => setStockQuery(e.target.value.toUpperCase())}
                 onFocus={() => setIsSearchFocused(true)}
-                className={`h-12 pl-10 pr-10 bg-card text-xs font-bold rounded-2xl transition-all w-full border-border shadow-md ${
+                className={`h-12 pl-10 pr-10 bg-card text-xs font-bold rounded-2xl transition-all w-full border-border shadow-md uppercase ${
                   isEnterprise ? 'focus-visible:ring-primary' : 'focus-visible:ring-indigo-500'
                 }`}
               />
@@ -453,7 +595,11 @@ export default function Home() {
                             </span>
                           </div>
                           <div className="flex items-center gap-3 text-[11px] text-muted-foreground mt-1">
-                            <span>Precio: <strong className="text-foreground font-mono">${parseFloat(p.price || 0).toFixed(2)}</strong></span>
+                            {!workspace.hidePricesInQuickSearch ? (
+                              <span>Precio: <strong className="text-foreground font-mono">${parseFloat(p.price || 0).toFixed(2)}</strong></span>
+                            ) : (
+                              <span>Ubicación: <strong className="text-indigo-500 font-semibold">{p.location || 'Sin pasillo'}</strong></span>
+                            )}
                             {p.category && <span>• {p.category}</span>}
                           </div>
                         </div>
@@ -468,18 +614,20 @@ export default function Home() {
                               {isAvailable ? 'Disponible' : isLow ? 'Stock Bajo' : 'Agotado'}
                             </Badge>
                           </div>
-                          <Button 
-                            size="sm" 
-                            variant="ghost" 
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              router.push(`/billing?addSku=${p.sku}`);
-                            }}
-                            className="h-8 w-8 p-0 rounded-lg text-indigo-500 hover:bg-indigo-500/10"
-                            title="Facturar en POS"
-                          >
-                            <ShoppingCart size={15} />
-                          </Button>
+                          {workspace.canQuickBillFromSearch && (
+                            <Button 
+                              size="sm" 
+                              variant="ghost" 
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                router.push(`/billing?addSku=${p.sku}`);
+                              }}
+                              className="h-8 w-8 p-0 rounded-lg text-indigo-500 hover:bg-indigo-500/10"
+                              title="Facturar en POS"
+                            >
+                              <ShoppingCart size={15} />
+                            </Button>
+                          )}
                         </div>
                       </div>
                     );
@@ -491,61 +639,195 @@ export default function Home() {
         </div>
       </header>
 
-      {/* Asistente de Puesta en Marcha y Control */}
-      <AsistenteGuiaERP />
+      {workspace.mode === 'executive' ? (
+        <>
+          {/* Asistente de Puesta en Marcha y Control (Vista Ejecutiva Admin / Gerencia) */}
+          <AsistenteGuiaERP />
 
-      {/* Contenedor central: Módulos principales con glows */}
-      <Card className="bg-card rounded-2xl mb-8 overflow-hidden relative z-10 border-border shadow-sm">
-        <div className="p-6 border-b border-border flex items-center justify-between flex-wrap gap-4">
-          <div>
-            <h2 className="text-sm font-bold text-foreground uppercase tracking-wider font-headline">Módulos principales</h2>
-            <p className="text-[11px] text-muted-foreground leading-normal mt-0.5">Accede rápidamente a las funciones más utilizadas.</p>
-          </div>
-          <Button 
-            variant="outline" 
-            onClick={() => router.push('/management')}
-            className="h-9 px-4 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
-          >
-            <ShieldCheck size={14} /> Ajustar Módulos
-          </Button>
-        </div>
-        <CardContent className="p-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {modulesList.filter((m) => isModuleAllowed(m.id)).map((m) => {
-              const hasModuleAccess = hasAccess(m.id);
-              return (
-                <div 
-                  key={m.id}
-                  onClick={() => handleModuleClick(m.id, m.path, m.title)}
-                  className={`bg-card border border-border shadow-sm p-5 rounded-xl flex items-center justify-between gap-4 cursor-pointer group transition-all duration-200 relative overflow-hidden ${
-                    isEnterprise
-                      ? 'hover:border-primary/40 hover:bg-accent/40'
-                      : m.glowClass
-                  }`}
-                >
-                  <div className="flex items-center gap-4 min-w-0">
-                    <div className={`w-12 h-12 shrink-0 rounded-xl flex items-center justify-center transition-all duration-200 group-hover:scale-105 ${m.iconBg}`}>
-                      {m.icon}
+          {/* Contenedor central: Módulos principales con glows */}
+          <Card className="bg-card rounded-2xl mb-8 overflow-hidden relative z-10 border-border shadow-sm">
+            <div className="p-6 border-b border-border flex items-center justify-between flex-wrap gap-4">
+              <div>
+                <h2 className="text-sm font-bold text-foreground uppercase tracking-wider font-headline">Módulos principales</h2>
+                <p className="text-[11px] text-muted-foreground leading-normal mt-0.5">Accede rápidamente a las funciones más utilizadas.</p>
+              </div>
+              <Button 
+                variant="outline" 
+                onClick={() => router.push('/management')}
+                className="h-9 px-4 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
+              >
+                <ShieldCheck size={14} /> Ajustar Módulos
+              </Button>
+            </div>
+            <CardContent className="p-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {modulesList.filter((m) => isModuleAllowed(m.id)).map((m) => {
+                  const hasModuleAccess = hasAccess(m.id);
+                  return (
+                    <div 
+                      key={m.id}
+                      onClick={() => handleModuleClick(m.id, m.path, m.title)}
+                      className={`bg-card border border-border shadow-sm p-5 rounded-xl flex items-center justify-between gap-4 cursor-pointer group transition-all duration-200 relative overflow-hidden ${
+                        isEnterprise
+                          ? 'hover:border-primary/40 hover:bg-accent/40'
+                          : m.glowClass
+                      }`}
+                    >
+                      <div className="flex items-center gap-4 min-w-0">
+                        <div className={`w-12 h-12 shrink-0 rounded-xl flex items-center justify-center transition-all duration-200 group-hover:scale-105 ${m.iconBg}`}>
+                          {m.icon}
+                        </div>
+                        <div className="min-w-0">
+                          <h3 className="text-xs font-black text-foreground group-hover:text-primary transition-colors leading-snug flex items-center gap-1.5">
+                            {m.title}
+                            {!hasModuleAccess && (
+                              <Badge variant="outline" className="text-[7px] px-1 h-3.5 border-amber-500/20 text-amber-500 bg-amber-500/5">
+                                Cerrado
+                              </Badge>
+                            )}
+                          </h3>
+                          <p className="text-[10px] text-muted-foreground truncate leading-normal mt-0.5">{m.description}</p>
+                        </div>
+                      </div>
+                      <ChevronRight size={14} className="text-muted-foreground group-hover:text-primary group-hover:translate-x-0.5 transition-all duration-300 shrink-0" />
                     </div>
-                    <div className="min-w-0">
-                      <h3 className="text-xs font-black text-foreground group-hover:text-primary transition-colors leading-snug flex items-center gap-1.5">
-                        {m.title}
-                        {!hasModuleAccess && (
-                          <Badge variant="outline" className="text-[7px] px-1 h-3.5 border-amber-500/20 text-amber-500 bg-amber-500/5">
-                            Cerrado
-                          </Badge>
-                        )}
-                      </h3>
-                      <p className="text-[10px] text-muted-foreground truncate leading-normal mt-0.5">{m.description}</p>
-                    </div>
-                  </div>
-                  <ChevronRight size={14} className="text-muted-foreground group-hover:text-primary group-hover:translate-x-0.5 transition-all duration-300 shrink-0" />
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        </>
+      ) : (
+        <>
+          {/* Asistente Operativo Inteligente adaptado al Puesto */}
+          <RoleOperationalAssistant
+            workspace={workspace}
+            inventoryList={inventoryList}
+            stockMap={stockMap}
+            onMetricsChange={setRoleMetrics}
+          />
+
+          {/* Estación de Trabajo del Puesto (Solo funciones activas, cero módulos cerrados) */}
+          <Card className="bg-card rounded-2xl mb-8 overflow-hidden relative z-10 border-border shadow-sm">
+            <div className="p-5 md:p-6 border-b border-border flex items-center justify-between flex-wrap gap-3">
+              <div>
+                <h2 className="text-xs md:text-sm font-black text-foreground uppercase tracking-wider font-headline">
+                  Tus Funciones del Puesto
+                </h2>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Accesos directos a las operaciones asignadas a tu cargo de <strong>{workspace.roleLabel}</strong>.
+                </p>
+              </div>
+              <Badge variant="secondary" className="text-[10px] font-bold px-2.5 py-1 rounded-full">
+                {workspace.primaryActions.length + workspace.extraActions.length} función(es) habilitada(s)
+              </Badge>
+            </div>
+
+            <CardContent className="p-5 md:p-6 space-y-6">
+              {workspace.primaryActions.length === 0 && workspace.extraActions.length === 0 ? (
+                <div className="py-12 text-center space-y-2 border border-dashed border-border rounded-2xl">
+                  <ShieldCheck className="mx-auto h-8 w-8 text-muted-foreground/50" />
+                  <p className="text-sm font-bold text-foreground">Aún no tienes funciones operativas asignadas</p>
+                  <p className="text-xs text-muted-foreground">
+                    Solicita al administrador que active tus permisos en Gerencia → Control de Usuarios.
+                  </p>
                 </div>
-              );
-            })}
-          </div>
-        </CardContent>
-      </Card>
+              ) : (
+                <>
+                  {workspace.primaryActions.length > 0 && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-5">
+                      {workspace.primaryActions.map((act) => {
+                        const styles = getAccentClasses(act.accent);
+                        const liveCount =
+                          act.liveBadgeKey && roleMetrics ? roleMetrics[act.liveBadgeKey] : 0;
+
+                        return (
+                          <button
+                            key={act.id}
+                            type="button"
+                            onClick={() => router.push(act.path)}
+                            className={`text-left bg-card border border-border shadow-sm p-5 rounded-2xl flex items-center justify-between gap-4 cursor-pointer group transition-all duration-200 ${
+                              isEnterprise ? 'hover:border-primary/40 hover:bg-accent/40' : styles.hover
+                            }`}
+                          >
+                            <div className="flex items-start gap-4 min-w-0">
+                              <div
+                                className={`w-12 h-12 shrink-0 rounded-xl border flex items-center justify-center transition-transform duration-200 group-hover:scale-105 ${styles.icon}`}
+                              >
+                                {renderRoleActionIcon(act.icon)}
+                              </div>
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h3 className="text-sm font-black text-foreground group-hover:text-primary transition-colors leading-snug">
+                                    {act.title}
+                                  </h3>
+                                  {liveCount > 0 && (
+                                    <Badge
+                                      variant="outline"
+                                      className={`text-[10px] font-black px-2 py-0.5 rounded-full ${styles.badge}`}
+                                    >
+                                      {liveCount} {act.liveBadgeSuffix || 'activos'}
+                                    </Badge>
+                                  )}
+                                </div>
+                                <p className="text-xs text-muted-foreground leading-relaxed">
+                                  {act.description}
+                                </p>
+                              </div>
+                            </div>
+                            <ChevronRight
+                              size={16}
+                              className="text-muted-foreground group-hover:text-primary group-hover:translate-x-1 transition-all shrink-0"
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Funciones adicionales habilitadas dinámicamente desde Control de Usuarios */}
+                  {workspace.extraActions.length > 0 && (
+                    <div className="pt-4 border-t border-border/70 space-y-3">
+                      <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-muted-foreground">
+                        <Plus size={13} className="text-primary" />
+                        <span>Funciones adicionales asignadas</span>
+                      </div>
+                      <div className="flex flex-wrap gap-2.5">
+                        {workspace.extraActions.map((extra) => {
+                          const styles = getAccentClasses(extra.accent);
+                          return (
+                            <button
+                              key={extra.id}
+                              type="button"
+                              onClick={() => router.push(extra.path)}
+                              className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-muted/35 hover:bg-muted/70 border border-border hover:border-primary/40 transition-all text-left group"
+                            >
+                              <span
+                                className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 [&>svg]:w-4 [&>svg]:h-4 ${styles.icon}`}
+                              >
+                                {renderRoleActionIcon(extra.icon)}
+                              </span>
+                              <div>
+                                <p className="text-xs font-bold text-foreground group-hover:text-primary leading-tight">
+                                  {extra.title}
+                                </p>
+                                <p className="text-[10px] text-muted-foreground leading-tight mt-0.5">
+                                  {extra.description}
+                                </p>
+                              </div>
+                              <ChevronRight size={13} className="text-muted-foreground group-hover:text-primary ml-1" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </CardContent>
+          </Card>
+        </>
+      )}
 
       {/* ─── MODAL 1: CONSULTA RÁPIDA DE EXISTENCIAS (LUPA DE STOCK) ─── */}
       <Dialog open={isStockSearchOpen} onOpenChange={setIsStockSearchOpen}>
@@ -579,7 +861,11 @@ export default function Home() {
                 <tr>
                   <th className="p-3">Producto / SKU</th>
                   <th className="p-3 text-center">Categoría</th>
-                  <th className="p-3 text-right">Precio Venta</th>
+                  {!workspace.hidePricesInQuickSearch ? (
+                    <th className="p-3 text-right">Precio Venta</th>
+                  ) : (
+                    <th className="p-3 text-center">Ubicación</th>
+                  )}
                   <th className="p-3 text-center">Stock Total</th>
                   <th className="p-3 text-center">Estado</th>
                   <th className="p-3 text-right">Acciones</th>
@@ -604,9 +890,15 @@ export default function Home() {
                       <td className="p-3 text-center">
                         <span className="text-[11px] text-muted-foreground">{prod.category || 'General'}</span>
                       </td>
-                      <td className="p-3 text-right font-mono font-bold text-foreground">
-                        ${parseFloat(prod.price || 0).toFixed(2)}
-                      </td>
+                      {!workspace.hidePricesInQuickSearch ? (
+                        <td className="p-3 text-right font-mono font-bold text-foreground">
+                          ${parseFloat(prod.price || 0).toFixed(2)}
+                        </td>
+                      ) : (
+                        <td className="p-3 text-center text-[11px] font-bold text-indigo-500">
+                          {prod.location || 'Sin pasillo'}
+                        </td>
+                      )}
                       <td className="p-3 text-center font-mono font-black text-sm text-foreground">
                         {total} unds
                       </td>
@@ -619,17 +911,28 @@ export default function Home() {
                       </td>
                       <td className="p-3 text-right">
                         <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
-                          <Button 
-                            size="sm" 
-                            variant="outline" 
-                            onClick={() => {
-                              setIsStockSearchOpen(false);
-                              router.push(`/billing?addSku=${prod.sku}`);
-                            }}
-                            className="h-8 text-[11px] font-bold rounded-xl text-indigo-600 dark:text-indigo-400"
-                          >
-                            <ShoppingCart size={13} className="mr-1" /> Facturar
-                          </Button>
+                          {workspace.canQuickBillFromSearch ? (
+                            <Button 
+                              size="sm" 
+                              variant="outline" 
+                              onClick={() => {
+                                setIsStockSearchOpen(false);
+                                router.push(`/billing?addSku=${prod.sku}`);
+                              }}
+                              className="h-8 text-[11px] font-bold rounded-xl text-indigo-600 dark:text-indigo-400"
+                            >
+                              <ShoppingCart size={13} className="mr-1" /> Facturar
+                            </Button>
+                          ) : (
+                            <Button 
+                              size="sm" 
+                              variant="outline" 
+                              onClick={() => setSelectedProductStock(prod)}
+                              className="h-8 text-[11px] font-bold rounded-xl"
+                            >
+                              Ver Bodegas
+                            </Button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -662,7 +965,11 @@ export default function Home() {
                   <span className="text-[10px] font-mono text-muted-foreground">SKU: {selectedProductStock.sku}</span>
                 </div>
                 <div className="flex justify-between items-center pt-2 border-t text-[11px]">
-                  <span>Precio de Venta: <strong className="font-mono text-foreground font-bold">${parseFloat(selectedProductStock.price || 0).toFixed(2)}</strong></span>
+                  {!workspace.hidePricesInQuickSearch ? (
+                    <span>Precio de Venta: <strong className="font-mono text-foreground font-bold">${parseFloat(selectedProductStock.price || 0).toFixed(2)}</strong></span>
+                  ) : (
+                    <span>Ubicación física: <strong className="text-indigo-500 font-bold">{selectedProductStock.location || 'Sin pasillo'}</strong></span>
+                  )}
                   <span>Stock Global: <strong className="font-mono text-indigo-600 dark:text-indigo-400 font-black text-sm">{getProductTotalStock(selectedProductStock.sku)} unds</strong></span>
                 </div>
               </div>
@@ -689,17 +996,19 @@ export default function Home() {
               </div>
 
               <div className="flex gap-2 pt-2 border-t">
-                <Button 
-                  onClick={() => {
-                    const sku = selectedProductStock.sku;
-                    setSelectedProductStock(null);
-                    setIsStockSearchOpen(false);
-                    router.push(`/billing?addSku=${sku}`);
-                  }}
-                  className="flex-1 h-10 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black"
-                >
-                  <ShoppingCart size={14} className="mr-1.5" /> Facturar Producto en POS
-                </Button>
+                {workspace.canQuickBillFromSearch && (
+                  <Button 
+                    onClick={() => {
+                      const sku = selectedProductStock.sku;
+                      setSelectedProductStock(null);
+                      setIsStockSearchOpen(false);
+                      router.push(`/billing?addSku=${sku}`);
+                    }}
+                    className="flex-1 h-10 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black"
+                  >
+                    <ShoppingCart size={14} className="mr-1.5" /> Facturar Producto en POS
+                  </Button>
+                )}
                 <Button 
                   variant="outline" 
                   onClick={() => {
@@ -707,7 +1016,7 @@ export default function Home() {
                     setIsStockSearchOpen(false);
                     router.push('/logistica?tab=inventario');
                   }}
-                  className="h-10 rounded-xl text-xs font-bold"
+                  className={`${workspace.canQuickBillFromSearch ? '' : 'flex-1'} h-10 rounded-xl text-xs font-bold`}
                 >
                   Ver en Logística
                 </Button>

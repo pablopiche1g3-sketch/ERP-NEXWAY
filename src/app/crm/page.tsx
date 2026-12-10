@@ -134,8 +134,22 @@ export default function CRMPage() {
   const [isCreatingQuotation, setIsCreatingQuotation] = useState(false);
 
   // Estado persistente de Rutas de Vendedores y Motociclistas (Mapa CRM)
+  const [crmActiveTab, setCrmActiveTab] = useState<string>('agenda');
   const [mapSubTab, setMapSubTab] = useState<'vendedores' | 'motociclistas'>('vendedores');
   const [sellerRouteStops, setSellerRouteStops] = useState<SellerRouteStop[]>([]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const t = (params.get('tab') || '').toLowerCase().trim();
+    const st = (params.get('subtab') || '').toLowerCase().trim();
+    if (t && ['agenda', 'promociones', 'tablero', 'lista', 'estancados', 'mapa'].includes(t)) {
+      setCrmActiveTab(t);
+    }
+    if (st === 'motociclistas' || st === 'vendedores') {
+      setMapSubTab(st);
+    }
+  }, []);
   const [crmSellers, setCrmSellers] = useState<{ id: string; full_name: string; email: string }[]>([]);
   const [crmBranches, setCrmBranches] = useState<{ id: string; name: string }[]>([]);
   const [selectedRouteSeller, setSelectedRouteSeller] = useState<string>('all');
@@ -774,7 +788,7 @@ export default function CRMPage() {
           </div>
         </div>
 
-        <Tabs defaultValue="agenda" className="w-full mt-6">
+        <Tabs value={crmActiveTab} onValueChange={setCrmActiveTab} className="w-full mt-6">
           <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-auto rounded-[22px] flex flex-wrap w-fit max-w-full justify-start gap-1 mb-5">
             <TabsTrigger value="agenda" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
               <Calendar size={14} /> 1. Agenda Diaria (Vendedores)
