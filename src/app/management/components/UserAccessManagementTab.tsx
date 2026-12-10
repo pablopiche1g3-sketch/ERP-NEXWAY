@@ -14,6 +14,12 @@ import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { saveManagerCreditPin } from '@/lib/credit-authorization';
 import { isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
+import {
+  ActiveDeviceSession,
+  getOrCreateLocalDeviceId,
+  kickTenantDeviceSeat,
+  listActiveTenantDevices,
+} from '@/lib/device-sessions';
 import { 
   Users, 
   UserPlus, 
@@ -73,11 +79,14 @@ export const MODULE_CATALOG: ModuleDefinition[] = [
     id: 'logistica',
     name: 'Logística, Producción e Inventarios',
     tabs: [
-      { id: 'inventario', name: 'Inventario General' },
-      { id: 'produccion', name: 'Producción & Fórmulas (BOM)' },
-      { id: 'fraccionamiento', name: 'Fraccionamiento & Salidas Especiales' },
-      { id: 'kardex-valued', name: 'Kardex Valorizado FIFO' },
-      { id: 'traslados', name: 'Traslados entre Bodegas' },
+      { id: 'inventario', name: '1. Inventario y Catálogo' },
+      { id: 'bodegas', name: '2. Bodegas, Sucursales y Cajas (Admin)' },
+      { id: 'fraccionamiento', name: '3. Fraccionamiento & Envasado' },
+      { id: 'produccion', name: '4. Producción & Fórmulas (BOM)' },
+      { id: 'traslados', name: '5. Traslados entre Bodegas' },
+      { id: 'kardex-valued', name: '6. Kardex (Existencias / Valorizado)' },
+      { id: 'ver_costos_precios', name: '🔐 Permiso: Ver y Editar Costos / Precios PVP' },
+      { id: 'aprobar_ajustes', name: '🔐 Permiso: Aprobar Toma Física / Ajustes' },
     ]
   },
   {
@@ -138,12 +147,10 @@ export const ROLE_PRESETS: Record<string, { label: string; modules: string[]; ta
     ]
   },
   bodeguero: {
-    label: '📦 Bodeguero / Logística',
-    modules: ['logistica', 'compras', 'management'],
+    label: '📦 Bodeguero / Logística (Modo Operativo)',
+    modules: ['logistica'],
     tabs: [
-      'logistica_inventario', 'logistica_produccion', 'logistica_fraccionamiento', 'logistica_traslados', 'logistica_kardex-valued',
-      'compras_compras', 'compras_mappings', 'compras_historial',
-      'management_usuarios'
+      'logistica_inventario', 'logistica_fraccionamiento', 'logistica_produccion', 'logistica_traslados'
     ]
   },
   compras: {
@@ -151,7 +158,7 @@ export const ROLE_PRESETS: Record<string, { label: string; modules: string[]; ta
     modules: ['compras', 'logistica', 'management'],
     tabs: [
       'compras_compras', 'compras_ordenes', 'compras_credito', 'compras_mappings', 'compras_historial',
-      'logistica_inventario', 'logistica_produccion', 'logistica_fraccionamiento',
+      'logistica_inventario', 'logistica_produccion', 'logistica_fraccionamiento', 'logistica_traslados', 'logistica_kardex-valued', 'logistica_ver_costos_precios',
       'management_usuarios'
     ]
   },
@@ -205,7 +212,30 @@ export default function UserAccessManagementTab() {
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
+  const [emailEditedManually, setEmailEditedManually] = useState(false);
   const [password, setPassword] = useState('');
+
+  const buildAutoLocalEmail = (rawName: string): string => {
+    const cleanSlug = String(rawName || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9\s._-]/g, '')
+      .replace(/\s+/g, '.')
+      .replace(/\.+/g, '.')
+      .replace(/^\.+|\.+$/g, '');
+    if (!cleanSlug) return '';
+    const baseEmail = `${cleanSlug}@nexway.local`;
+    if (editingUserId) return baseEmail;
+    const existingSet = new Set(users.map((u) => (u.email || '').toLowerCase().trim()));
+    if (!existingSet.has(baseEmail)) return baseEmail;
+    let suffix = 2;
+    while (existingSet.has(`${cleanSlug}${suffix}@nexway.local`) && suffix < 99) {
+      suffix++;
+    }
+    return `${cleanSlug}${suffix}@nexway.local`;
+  };
   const [showPassword, setShowPassword] = useState(false);
   const [pinCode, setPinCode] = useState('1234');
   const [role, setRole] = useState('cajero');
@@ -339,8 +369,53 @@ export default function UserAccessManagementTab() {
     }
   };
 
+  const [activeDevices, setActiveDevices] = useState<ActiveDeviceSession[]>([]);
+  const [maxDevicesAllowed, setMaxDevicesAllowed] = useState<number>(10);
+  const [loadingDevices, setLoadingDevices] = useState(false);
+  const [kickingDeviceId, setKickingDeviceId] = useState<string | null>(null);
+  const currentLocalDeviceId = typeof window !== 'undefined' ? getOrCreateLocalDeviceId() : '';
+
+  const loadActiveDevices = async () => {
+    setLoadingDevices(true);
+    try {
+      const res = await listActiveTenantDevices();
+      if (res && res.ok) {
+        setActiveDevices(Array.isArray(res.devices) ? res.devices : []);
+        setMaxDevicesAllowed(res.max_devices || 10);
+      }
+    } finally {
+      setLoadingDevices(false);
+    }
+  };
+
+  const handleKickDevice = async (dev: ActiveDeviceSession) => {
+    if (!window.confirm(`¿Desconectar el dispositivo "${dev.device_label}" (${dev.user_name || dev.user_email}) para liberar su cupo?`)) {
+      return;
+    }
+    setKickingDeviceId(dev.device_id);
+    try {
+      const res = await kickTenantDeviceSeat(dev.device_id);
+      if (!res.ok) {
+        toast({
+          variant: 'destructive',
+          title: 'No se pudo desconectar',
+          description: res.error || 'Intenta nuevamente.',
+        });
+        return;
+      }
+      setActiveDevices(res.devices || []);
+      toast({
+        title: 'Dispositivo desconectado ✓',
+        description: `Se liberó el cupo de ${dev.device_label}.`,
+      });
+    } finally {
+      setKickingDeviceId(null);
+    }
+  };
+
   useEffect(() => {
     loadUsers();
+    loadActiveDevices();
   }, []);
 
   const handleApplyRolePreset = (presetKey: string) => {
@@ -360,6 +435,7 @@ export default function UserAccessManagementTab() {
     setEditingOriginalEmail(user.email);
     setFullName(user.full_name);
     setEmail(user.email);
+    setEmailEditedManually(true);
     setPinCode(user.pin_code || '1234');
     setRole(user.role || 'cajero');
     setBranchId(user.branch_id || '__none');
@@ -420,14 +496,27 @@ export default function UserAccessManagementTab() {
   };
 
   const handleSaveUser = async () => {
-    if (!fullName || !email) {
-      toast({ variant: 'destructive', title: 'Campos Incompletos', description: 'Por favor ingresa nombre y correo o usuario.' });
+    if (!fullName.trim()) {
+      toast({ variant: 'destructive', title: 'Nombre Requerido', description: 'Por favor ingresa el nombre del colaborador.' });
       return;
     }
 
-    const formattedEmail = email.includes('@')
-      ? email.toLowerCase().trim()
-      : `${email.toLowerCase().trim().replace(/\s+/g, '.')}@nexway.local`;
+    const rawEmailInput = email.trim();
+    const formattedEmail = !rawEmailInput
+      ? buildAutoLocalEmail(fullName)
+      : rawEmailInput.includes('@')
+      ? rawEmailInput.toLowerCase()
+      : `${rawEmailInput
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9._-\s]/g, '')
+          .replace(/\s+/g, '.')}@nexway.local`;
+
+    if (!formattedEmail || !formattedEmail.includes('@')) {
+      toast({ variant: 'destructive', title: 'Usuario / Correo Inválido', description: 'No se pudo generar un usuario válido a partir del nombre.' });
+      return;
+    }
 
     const cleanPin = pinCode.replace(/\D/g, '').slice(0, 6);
     if (cleanPin.length < 4) {
@@ -639,6 +728,7 @@ export default function UserAccessManagementTab() {
     setEditingOriginalEmail(null);
     setFullName('');
     setEmail('');
+    setEmailEditedManually(false);
     setPassword('');
     setPinCode('1234');
     setRole('cajero');
@@ -820,6 +910,86 @@ export default function UserAccessManagementTab() {
         </div>
       </div>
 
+      {/* Monitor de Dispositivos Conectados Simultáneos */}
+      <Card className="border shadow-sm rounded-2xl bg-card overflow-hidden">
+        <div className="p-4 border-b flex flex-wrap items-center justify-between gap-2 bg-muted/20">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+              <Laptop size={16} />
+            </div>
+            <div>
+              <h4 className="text-xs font-black text-foreground flex items-center gap-2">
+                Dispositivos Conectados Ahora
+                <Badge className="bg-indigo-600 text-white text-[10px] font-black">
+                  {activeDevices.length} / {maxDevicesAllowed}
+                </Badge>
+              </h4>
+              <p className="text-[11px] text-muted-foreground">
+                Al cerrar sesión se libera al instante; si cierran el navegador sin salir, se libera automáticamente en 3 horas.
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={loadingDevices}
+            onClick={loadActiveDevices}
+            className="h-8 text-[11px] font-bold rounded-xl gap-1.5"
+          >
+            <RefreshCw size={12} className={loadingDevices ? 'animate-spin' : ''} />
+            Actualizar Equipos
+          </Button>
+        </div>
+
+        {activeDevices.length === 0 ? (
+          <div className="px-4 py-3 text-xs text-muted-foreground">
+            Sin equipos adicionales ocupando cupo en este momento (la cuenta Super Admin no consume cupos).
+          </div>
+        ) : (
+          <div className="p-3 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            {activeDevices.map((dev) => {
+              const isThisDevice = dev.device_id === currentLocalDeviceId;
+              return (
+                <div
+                  key={dev.device_id}
+                  className="p-3 rounded-xl border border-border bg-muted/20 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-foreground truncate flex items-center gap-1.5">
+                      <span className="truncate">{dev.device_label}</span>
+                      {isThisDevice && (
+                        <Badge variant="outline" className="text-[9px] font-black text-emerald-600 border-emerald-500/30">
+                          Este equipo
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground truncate mt-0.5">
+                      {dev.user_name || dev.user_email} · Último pulso:{' '}
+                      {new Date(dev.last_seen_at).toLocaleTimeString('es-SV', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={kickingDeviceId === dev.device_id}
+                    onClick={() => handleKickDevice(dev)}
+                    className="h-7 px-2 text-[10px] font-bold text-rose-600 hover:bg-rose-500/10 rounded-lg shrink-0 gap-1"
+                    title="Desconectar este dispositivo y liberar cupo"
+                  >
+                    <LogOut size={12} /> Liberar
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+
       {/* Buscador y Tabla Principal de Usuarios */}
       <Card className="border shadow-sm rounded-2xl bg-card overflow-hidden">
         <div className="p-4 border-b flex items-center gap-3">
@@ -973,19 +1143,41 @@ export default function UserAccessManagementTab() {
                 <Label className="text-xs font-bold">Nombre Completo</Label>
                 <Input
                   value={fullName}
-                  onChange={e => setFullName(e.target.value)}
-                  placeholder="Ej. Carlos Mendoza"
+                  onChange={e => {
+                    const nextName = e.target.value;
+                    setFullName(nextName);
+                    if (!editingUserId && !emailEditedManually) {
+                      setEmail(buildAutoLocalEmail(nextName));
+                    }
+                  }}
+                  placeholder="Ej. Andrés López"
                   className="text-xs h-9 rounded-xl"
                 />
               </div>
 
               <div className="space-y-1">
-                <Label className="text-xs font-bold">Correo Electrónico</Label>
+                <div className="flex items-center justify-between gap-1">
+                  <Label className="text-xs font-bold">Usuario / Correo (Automático)</Label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmailEditedManually(false);
+                      setEmail(buildAutoLocalEmail(fullName));
+                    }}
+                    className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                    title="Generar correo automático @nexway.local desde el nombre"
+                  >
+                    Auto
+                  </button>
+                </div>
                 <Input
                   value={email}
-                  onChange={e => setEmail(e.target.value)}
-                  placeholder="ejemplo@empresa.com"
-                  className="text-xs h-9 rounded-xl"
+                  onChange={e => {
+                    setEmailEditedManually(true);
+                    setEmail(e.target.value);
+                  }}
+                  placeholder="andres@nexway.local (se llena solo)"
+                  className="text-xs h-9 rounded-xl font-mono"
                 />
               </div>
 

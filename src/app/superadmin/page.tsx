@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Laptop,
   Loader2,
   PauseCircle,
   PlayCircle,
@@ -83,6 +84,7 @@ interface EditFormState {
   storage_limit_mb: number;
   max_branches: number;
   max_users: number;
+  max_devices: number;
   resetMonthlyAiUsage: boolean;
 }
 
@@ -245,6 +247,7 @@ export default function SuperAdminPage() {
       storage_limit_mb: entry.plan.storage_limit_mb,
       max_branches: entry.plan.max_branches,
       max_users: entry.plan.max_users,
+      max_devices: entry.plan.max_devices || 10,
       resetMonthlyAiUsage: false,
     });
     setModalOpen(true);
@@ -329,6 +332,7 @@ export default function SuperAdminPage() {
             storage_limit_mb: Math.max(0, Number(form.storage_limit_mb) || 0),
             max_branches: Math.max(1, Number(form.max_branches) || 1),
             max_users: Math.max(1, Number(form.max_users) || 1),
+            max_devices: Math.max(1, Number(form.max_devices) || 1),
           } as Partial<TenantPlan>,
           resetMonthlyAiUsage: form.resetMonthlyAiUsage,
         }),
@@ -701,6 +705,10 @@ export default function SuperAdminPage() {
                           <Building2 className="h-3 w-3" />
                           {entry.branchesCount ?? 0}/{entry.plan.max_branches} suc
                         </div>
+                        <div className="flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-semibold">
+                          <Laptop className="h-3 w-3" />
+                          {entry.activeDevicesCount ?? 0}/{entry.plan.max_devices || 10} disp
+                        </div>
                       </TableCell>
                       <TableCell className="text-xs whitespace-nowrap">
                         {entry.plan.expires_at
@@ -971,7 +979,7 @@ export default function SuperAdminPage() {
             </div>
 
             {/* Límites de Infraestructura */}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1">
                 <Label className="text-xs">Máx. Sucursales</Label>
                 <Input
@@ -993,6 +1001,22 @@ export default function SuperAdminPage() {
                     setForm({ ...form, max_users: Math.max(1, Number(e.target.value) || 1) })
                   }
                 />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                  Máx. Dispositivos Simultáneos
+                </Label>
+                <Input
+                  type="number"
+                  min={1}
+                  value={form.max_devices}
+                  onChange={(e) =>
+                    setForm({ ...form, max_devices: Math.max(1, Number(e.target.value) || 1) })
+                  }
+                />
+                <p className="text-[10px] text-muted-foreground">
+                  PC / tablets a la vez (libera en 3h si cierran sin salir).
+                </p>
               </div>
             </div>
 

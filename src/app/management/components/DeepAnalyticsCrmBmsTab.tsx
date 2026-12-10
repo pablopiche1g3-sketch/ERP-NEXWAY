@@ -65,6 +65,7 @@ import {
   computeSalesForecast,
   computeStockReorderPredictions,
 } from '@/lib/erp-neural-engine';
+import { loadStandbyExcludedSkuSet } from '@/lib/standby-catalog';
 
 type AnalyticsPeriod = 'today' | 'week' | 'month' | 'quarter' | 'all';
 type SubTabId = 'panorama' | 'crm' | 'bms' | 'neural' | 'team' | 'products';
@@ -108,6 +109,15 @@ export default function DeepAnalyticsCrmBmsTab() {
   const [cxpPaidByPurchase, setCxpPaidByPurchase] = useState<Record<string, number>>({});
   const [cxpAuthMap, setCxpAuthMap] = useState<Record<string, any>>({});
   const [followUpsMap, setFollowUpsMap] = useState<Record<string, CollectionFollowUp>>({});
+  const [standbyExcludedSkus, setStandbyExcludedSkus] = useState<Set<string>>(new Set());
+
+  const rotationInventory = useMemo(
+    () =>
+      (inventory || []).filter(
+        (p: any) => !standbyExcludedSkus.has(String(p?.sku || '').trim().toUpperCase())
+      ),
+    [inventory, standbyExcludedSkus]
+  );
 
   const stockMap = useMemo(() => {
     const agg: Record<string, number> = {};
@@ -134,7 +144,7 @@ export default function DeepAnalyticsCrmBmsTab() {
   const loadAllData = async () => {
     setLoading(true);
     try {
-      const [salesRes, itemsRes, invRes, custRes, stockRes, whRes, crmRes, purchRes, alerts, banksList, followUps, treasuryCfgRes] = await Promise.all([
+      const [salesRes, itemsRes, invRes, custRes, stockRes, whRes, crmRes, purchRes, alerts, banksList, followUps, treasuryCfgRes, standbyExcl] = await Promise.all([
         supabase
           .from('sales')
           .select('*')
@@ -171,11 +181,13 @@ export default function DeepAnalyticsCrmBmsTab() {
           .from('system_config')
           .select('key, value')
           .in('key', ['cxc_payments_registry', 'cxp_payments_registry', 'cxp_payment_authorizations']),
+        loadStandbyExcludedSkuSet().catch(() => new Set<string>()),
       ]);
 
       setSales(salesRes.data || []);
       setSaleItems(itemsRes.data || []);
       setInventory(invRes.data || []);
+      setStandbyExcludedSkus(standbyExcl);
       setCustomers(custRes.data || []);
       setWarehouses((whRes.data || []).map((w: any) => ({ id: String(w.id), name: String(w.name || 'Bodega') })));
       setCrmOpportunities(crmRes.data || []);
@@ -421,8 +433,8 @@ export default function DeepAnalyticsCrmBmsTab() {
   );
   const forecast = useMemo(() => computeSalesForecast(validSales, 21), [validSales]);
   const stockPredictions = useMemo(
-    () => computeStockReorderPredictions(inventory, stockMap, validSales, saleItems),
-    [inventory, stockMap, validSales, saleItems]
+    () => computeStockReorderPredictions(rotationInventory, stockMap, validSales, saleItems),
+    [rotationInventory, stockMap, validSales, saleItems]
   );
   const creditRiskScores = useMemo(
     () => computeCreditDefaultRiskScores(validSales, customers, cxcPaidBySale, followUpsMap),
@@ -454,8 +466,8 @@ export default function DeepAnalyticsCrmBmsTab() {
     ]
   );
   const abcStats = useMemo(
-    () => computeAbcClassification(validSales, saleItems, inventory),
-    [validSales, saleItems, inventory]
+    () => computeAbcClassification(validSales, saleItems, rotationInventory),
+    [validSales, saleItems, rotationInventory]
   );
   const peakHeatmap = useMemo(() => computePeakHoursHeatmap(validSales), [validSales]);
 

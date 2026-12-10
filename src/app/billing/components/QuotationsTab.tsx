@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Calculator,
   Search,
@@ -20,7 +21,9 @@ import {
   RefreshCw,
   ShieldCheck,
   UserCheck,
-  Calendar
+  Calendar,
+  Layers,
+  Truck
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -50,6 +53,13 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import StandbyCatalogPanel from '@/components/shared/StandbyCatalogPanel';
+import {
+  loadStandbyCatalog,
+  normalizeStandbySku,
+  queueStandbyItemsForPurchaseOrder,
+  StandbyCatalogItem,
+} from '@/lib/standby-catalog';
 
 interface QuoteItem {
   id: string;
@@ -65,6 +75,9 @@ interface QuoteItem {
   fractionFactor?: number;
   fixedSupplies?: any;
   suppliesCost?: number;
+  isStandby?: boolean;
+  standbyCost?: number;
+  standbySupplier?: string;
 }
 
 interface QuotationsTabProps {
@@ -73,8 +86,11 @@ interface QuotationsTabProps {
 }
 
 export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: QuotationsTabProps = {}) {
+  const router = useRouter();
   const { toast } = useToast();
   const { user } = useUser();
+  const [quoteSubTab, setQuoteSubTab] = useState<'cotizador' | 'catalogo'>('cotizador');
+  const [standbyCatalog, setStandbyCatalog] = useState<StandbyCatalogItem[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [quoteItems, setQuoteItems] = useState<QuoteItem[]>([]);
   const [savedQuotes, setSavedQuotes] = useState<any[]>([]);
@@ -90,6 +106,12 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
     loadProductFractionRules()
       .then((rules) => setProductFractionRules(rules || {}))
       .catch(() => {});
+    loadStandbyCatalog().then(setStandbyCatalog).catch(() => {});
+    const onStandbyUpdated = () => {
+      loadStandbyCatalog().then(setStandbyCatalog).catch(() => {});
+    };
+    window.addEventListener('nexway:standby-catalog-updated', onStandbyUpdated);
+    return () => window.removeEventListener('nexway:standby-catalog-updated', onStandbyUpdated);
   }, []);
   const [quoteCreditDays, setQuoteCreditDays] = useState<string>('30');
   const [quoteSellerMeta, setQuoteSellerMeta] = useState<
@@ -252,14 +274,41 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
         });
       }
 
-      setInventory((data || []).map(p => ({
-        id: p.sku,
-        sku: p.sku,
-        name: p.name,
-        category: p.category,
-        price: parseFloat(p.price) || 0,
-        stock: Number((stockBySku[p.sku] ?? 0).toFixed(2))
-      })));
+      const invSkuSet = new Set((data || []).map((p: any) => normalizeStandbySku(p.sku)));
+      const qUp = searchTerm.trim().toUpperCase();
+      const standbyMatches = standbyCatalog
+        .filter(
+          (st) =>
+            !invSkuSet.has(normalizeStandbySku(st.sku)) &&
+            (st.sku.toUpperCase().includes(qUp) ||
+              st.name.toUpperCase().includes(qUp) ||
+              st.supplierName.toUpperCase().includes(qUp))
+        )
+        .slice(0, 20)
+        .map((st) => ({
+          id: st.sku,
+          sku: st.sku,
+          name: st.name,
+          category: st.category || 'Catálogo Bajo Pedido',
+          price: Number(st.suggestedPrice || 0),
+          stock: 0,
+          isStandby: st.status === 'EN_ESPERA',
+          standbyCost: Number(st.cost || 0),
+          standbySupplier: st.supplierName,
+        }));
+
+      setInventory([
+        ...(data || []).map((p: any) => ({
+          id: p.sku,
+          sku: p.sku,
+          name: p.name,
+          category: p.category,
+          price: parseFloat(p.price) || 0,
+          stock: Number((stockBySku[p.sku] ?? 0).toFixed(2)),
+          isStandby: false,
+        })),
+        ...standbyMatches,
+      ]);
     } catch (e) {
       console.error(e);
       toast({ variant: 'destructive', title: 'Error', description: 'No se pudo realizar la búsqueda de productos.' });
@@ -284,13 +333,89 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
           sku: product.sku,
           price: product.price || 0,
           quantity: 1,
-          availableStock: typeof product.stock === 'number' ? product.stock : null
+          availableStock: product.isStandby ? null : (typeof product.stock === 'number' ? product.stock : null),
+          isStandby: Boolean(product.isStandby),
+          standbyCost: typeof product.standbyCost === 'number' ? product.standbyCost : undefined,
+          standbySupplier: product.standbySupplier,
         }
       ];
     });
     setSearchTerm('');
     setInventory([]);
-    toast({ title: 'Agregado', description: `${product.name} añadido a la pre-factura.` });
+    toast({
+      title: product.isStandby ? 'Agregado (Bajo Pedido)' : 'Agregado',
+      description: product.isStandby
+        ? `${product.name} añadido a cotización sin activar rotación de inventario.`
+        : `${product.name} añadido a la pre-factura.`,
+    });
+  };
+
+  const handleAddStandbyItemsToQuote = (items: StandbyCatalogItem[]) => {
+    if (!items.length) return;
+    setQuoteItems((prev) => {
+      const next = [...prev];
+      for (const st of items) {
+        const normSku = normalizeStandbySku(st.sku);
+        const existingIdx = next.findIndex((i) => normalizeStandbySku(i.sku) === normSku);
+        if (existingIdx >= 0) {
+          next[existingIdx] = { ...next[existingIdx], quantity: Number(next[existingIdx].quantity || 0) + 1 };
+        } else {
+          next.push({
+            id: normSku,
+            sku: normSku,
+            name: st.name,
+            price: Number(st.suggestedPrice || 0),
+            quantity: 1,
+            availableStock: null,
+            isStandby: st.status === 'EN_ESPERA',
+            standbyCost: Number(st.cost || 0),
+            standbySupplier: st.supplierName,
+          });
+        }
+      }
+      return next;
+    });
+    setQuoteSubTab('cotizador');
+    toast({
+      title: `${items.length} producto(s) Bajo Pedido añadidos`,
+      description: 'Se agregaron a la cotización sin afectar rotación de inventario.',
+    });
+  };
+
+  const standbyQuoteItems = useMemo(() => {
+    const standbyBySku = new Map<string, StandbyCatalogItem>();
+    standbyCatalog.forEach((s) => standbyBySku.set(normalizeStandbySku(s.sku), s));
+    return quoteItems.filter((it) => it.isStandby || standbyBySku.get(normalizeStandbySku(it.sku))?.status === 'EN_ESPERA');
+  }, [quoteItems, standbyCatalog]);
+
+  const handleSendStandbyItemsToPurchaseOrder = () => {
+    if (standbyQuoteItems.length === 0) return;
+    const standbyBySku = new Map<string, StandbyCatalogItem>();
+    standbyCatalog.forEach((s) => standbyBySku.set(normalizeStandbySku(s.sku), s));
+    const firstSup =
+      standbyQuoteItems[0].standbySupplier ||
+      standbyBySku.get(normalizeStandbySku(standbyQuoteItems[0].sku))?.supplierName;
+
+    queueStandbyItemsForPurchaseOrder({
+      supplierName: firstSup,
+      sourceQuoteNumber: quoteNumber,
+      items: standbyQuoteItems.map((it) => {
+        const ref = standbyBySku.get(normalizeStandbySku(it.sku));
+        return {
+          sku: normalizeStandbySku(it.sku),
+          name: it.name,
+          quantity: Math.max(1, Number(it.quantity) || 1),
+          cost: Number(it.standbyCost ?? ref?.cost ?? Number((it.price * 0.7).toFixed(2))),
+          suggestedPrice: it.price,
+        };
+      }),
+      createdAt: new Date().toISOString(),
+    });
+    toast({
+      title: 'Enviando a Orden de Compra...',
+      description: 'Al emitir la orden, estos productos pasarán automáticamente a Rotación de Inventario.',
+    });
+    router.push('/compras?tab=ordenes');
   };
 
   const addFractionToQuote = (product: any, frac: ProductFractionOption) => {
@@ -592,10 +717,66 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
     }
   };
 
+  const standbyEnEsperaCount = useMemo(
+    () => standbyCatalog.filter((c) => c.status === 'EN_ESPERA').length,
+    [standbyCatalog]
+  );
+
   return (
     <>
       {/* VISTA EN PANTALLA — MISMO DISEÑO POS QUE FACTURACIÓN */}
-      <div className="space-y-6 print:hidden animate-in fade-in duration-300">
+      <div className="space-y-5 print:hidden animate-in fade-in duration-300">
+        {/* SUBPESTAÑAS: COTIZADOR vs CATÁLOGO BAJO PEDIDO */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white/50 dark:bg-white/5 border border-slate-200 dark:border-white/10">
+            <button
+              type="button"
+              onClick={() => setQuoteSubTab('cotizador')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                quoteSubTab === 'cotizador'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-foreground'
+              }`}
+            >
+              <FileText size={13} /> Armar Cotización
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuoteSubTab('catalogo')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                quoteSubTab === 'catalogo'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-foreground'
+              }`}
+            >
+              <Layers size={13} /> Catálogo Bajo Pedido (Pre-cargado)
+              {standbyEnEsperaCount > 0 && (
+                <span
+                  className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                    quoteSubTab === 'catalogo'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {standbyEnEsperaCount}
+                </span>
+              )}
+            </button>
+          </div>
+          <span className="text-[11px] text-muted-foreground font-medium">
+            {quoteSubTab === 'catalogo'
+              ? 'Cotizar productos En Espera no activa rotación de inventario hasta que se pidan en Compras.'
+              : 'El buscador de productos incluye inventario actual y listas Bajo Pedido.'}
+          </span>
+        </div>
+
+        {quoteSubTab === 'catalogo' ? (
+          <StandbyCatalogPanel
+            mode="quotations"
+            onSelectForQuotation={handleAddStandbyItemsToQuote}
+          />
+        ) : (
+        <>
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
 
           {/* COLUMNA IZQUIERDA (5/12): RESUMEN DE PRE-FACTURA / CARRITO (IDÉNTICO A FACTURACIÓN) */}
@@ -746,6 +927,16 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                   <Printer size={14} /> Solo Imprimir
                 </button>
               </div>
+
+              {standbyQuoteItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSendStandbyItemsToPurchaseOrder}
+                  className="w-full rounded-[11px] p-[11px] text-[12px] font-bold text-amber-800 dark:text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 transition-colors flex items-center justify-center gap-2"
+                >
+                  <Truck size={14} /> Pedir {standbyQuoteItems.length} ítem(s) Bajo Pedido en Orden de Compra
+                </button>
+              )}
             </div>
           </div>
 
@@ -1114,7 +1305,11 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                                 <span className="text-[9.5px] text-slate-500 dark:text-white/40 font-mono">
                                   SKU: {p.sku} {p.category ? `• ${p.category}` : ''}
                                 </span>
-                                {p.stock > 0 ? (
+                                {p.isStandby ? (
+                                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                                    📋 Bajo Pedido · Sin Rotación ({p.standbySupplier || 'Catálogo'})
+                                  </span>
+                                ) : p.stock > 0 ? (
                                   <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
                                     ✓ En existencia ({p.stock})
                                   </span>
@@ -1407,6 +1602,8 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
             </div>
           )}
         </div>
+        </>
+        )}
       </div>
 
       {/* PLANTILLA DE IMPRESIÓN CORPORATIVA PROFESIONAL (VISIBLE SOLO AL IMPRIMIR) */}

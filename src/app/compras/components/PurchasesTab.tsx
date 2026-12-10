@@ -47,6 +47,7 @@ import { useRouter } from 'next/navigation';
 import { ModeToggle } from '@/components/mode-toggle';
 import { fetchSystemAppUsers, SystemUserOption } from '@/lib/session-operator';
 import { postDoubleEntryJournal } from '@/lib/accounting-journal';
+import { promoteStandbySkusToActiveRotation } from '@/lib/standby-catalog';
 import {
   loadPendingCreditNoteAlerts,
   addPendingCreditNoteAlert,
@@ -1490,6 +1491,20 @@ export default function PurchasesTab({
           }
         } catch (kardexErr) {
           console.warn('No se pudo registrar entrada de compra en kardex:', kardexErr);
+        }
+
+        // 3.3 Promover a Rotación Activa cualquier SKU del Catálogo Bajo Pedido ingresado en Compra directa
+        try {
+          await promoteStandbySkusToActiveRotation({
+            items: purchaseItems.map((it) => ({
+              sku: it.sku,
+              name: it.name,
+              cost: Number(it.cost || 0),
+            })),
+            orderCode: docNumber.trim() || `COMPRA-${String(purchaseIdToUse).slice(0, 8).toUpperCase()}`,
+          });
+        } catch (standbyErr) {
+          console.warn('No se pudo sincronizar estado del catálogo bajo pedido:', standbyErr);
         }
 
         // Marcar cualquier DTE pendiente coincidente (por ID, N° Control o UUID) como PROCESADO y quitarlo de la bandeja activa

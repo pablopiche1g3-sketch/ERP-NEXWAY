@@ -42,6 +42,7 @@ import { supabase } from '@/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
 import { loadLinkableSupplySkus, loadProductFractionRules } from '@/lib/product-fraction-rules';
+import { loadStandbyExcludedSkuSet } from '@/lib/standby-catalog';
 import RetentionTab from './components/RetentionTab';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -305,9 +306,10 @@ export default function CRMPage() {
         stockMap[st.sku] = (stockMap[st.sku] || 0) + (parseFloat(st.quantity) || 0);
       });
 
-      const [linkableSkus, fractionRulesMap] = await Promise.all([
+      const [linkableSkus, fractionRulesMap, standbyExcludedSkus] = await Promise.all([
         loadLinkableSupplySkus().catch(() => []),
         loadProductFractionRules().catch(() => ({} as Record<string, any>)),
+        loadStandbyExcludedSkuSet().catch(() => new Set<string>()),
       ]);
       const linkedSupplySet = new Set<string>(linkableSkus.map((s) => String(s).trim().toUpperCase()));
       Object.values(fractionRulesMap || {}).forEach((rule: any) => {
@@ -325,7 +327,7 @@ export default function CRMPage() {
         .filter((p: any) => {
           if (!p?.sku || p.is_service) return false;
           const skuUp = String(p.sku).trim().toUpperCase();
-          if (linkedSupplySet.has(skuUp)) return false;
+          if (linkedSupplySet.has(skuUp) || standbyExcludedSkus.has(skuUp)) return false;
           const catNorm = String(p.category || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
           const typeNorm = String(p.product_type || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
           if (catNorm.includes('insumo') || catNorm.includes('envase') || typeNorm.includes('insumo') || typeNorm.includes('envase')) {

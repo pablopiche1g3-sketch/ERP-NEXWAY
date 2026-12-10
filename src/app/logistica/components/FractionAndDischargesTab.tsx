@@ -201,7 +201,11 @@ function detectUnitFromName(name: string): string {
   return 'Unidad';
 }
 
-export default function FractionAndDischargesTab() {
+export default function FractionAndDischargesTab({
+  canViewCostsAndPrices = true,
+}: {
+  canViewCostsAndPrices?: boolean;
+} = {}) {
   const { toast } = useToast();
   const { user } = useUser();
 
@@ -1958,7 +1962,7 @@ export default function FractionAndDischargesTab() {
                             const hasRule = !!productRules[p.sku];
                             return (
                               <SelectItem key={p.sku} value={p.sku} className="text-xs">
-                                {hasRule ? '★ ' : ''}[{p.sku}] {p.name} (Stock: {(Number(stockInWh) || 0).toFixed(2)}) — PVP: ${Number(p.price || 0).toFixed(2)}
+                                {hasRule ? '★ ' : ''}[{p.sku}] {p.name} (Stock: {(Number(stockInWh) || 0).toFixed(2)}){canViewCostsAndPrices ? ` — PVP: $${Number(p.price || 0).toFixed(2)}` : ''}
                               </SelectItem>
                             );
                           })}
@@ -1984,10 +1988,17 @@ export default function FractionAndDischargesTab() {
 
                   {selectedSourceProduct && (
                     <div className="flex items-center justify-between p-2.5 rounded-lg bg-card border border-border/50 text-xs">
-                      <div>
-                        <span className="text-[10px] text-muted-foreground block uppercase font-semibold">Costo por {sourceUnit}:</span>
-                        <span className="font-bold text-foreground font-mono">${sourceUnitCost.toFixed(2)}</span>
-                      </div>
+                      {canViewCostsAndPrices ? (
+                        <div>
+                          <span className="text-[10px] text-muted-foreground block uppercase font-semibold">Costo por {sourceUnit}:</span>
+                          <span className="font-bold text-foreground font-mono">${sourceUnitCost.toFixed(2)}</span>
+                        </div>
+                      ) : (
+                        <div>
+                          <span className="text-[10px] text-muted-foreground block uppercase font-semibold">Producto Base:</span>
+                          <span className="font-bold text-foreground">{selectedSourceProduct.sku}</span>
+                        </div>
+                      )}
                       <div className="text-right">
                         <span className="text-[10px] text-muted-foreground block uppercase font-semibold">Unidad de Medida:</span>
                         <Badge variant="secondary" className="text-[10px] font-bold">{sourceUnit}</Badge>
@@ -2286,8 +2297,12 @@ export default function FractionAndDischargesTab() {
                                 <TableHead className="text-[10px] font-black uppercase py-2 px-2">Envase / Bote</TableHead>
                                 <TableHead className="text-[10px] font-black uppercase py-2 px-2">Tapa / Cierre</TableHead>
                                 <TableHead className="text-[10px] font-black uppercase py-2 px-2">Extra / Aditivo</TableHead>
-                                <TableHead className="text-right text-[10px] font-black uppercase py-2 px-2 w-20">Insumos</TableHead>
-                                <TableHead className="text-right text-[10px] font-black uppercase py-2 px-3 w-28">PVP Final ($)</TableHead>
+                                {canViewCostsAndPrices && (
+                                  <>
+                                    <TableHead className="text-right text-[10px] font-black uppercase py-2 px-2 w-20">Insumos</TableHead>
+                                    <TableHead className="text-right text-[10px] font-black uppercase py-2 px-3 w-28">PVP Final ($)</TableHead>
+                                  </>
+                                )}
                               </TableRow>
                             </TableHeader>
                             <TableBody>
@@ -2314,7 +2329,7 @@ export default function FractionAndDischargesTab() {
                                             .filter(p => p.sku !== sourceSku)
                                             .map(p => (
                                               <SelectItem key={p.sku} value={p.sku} className="text-xs">
-                                                [{p.sku}] {p.name} (+${Number(p.cost || 0).toFixed(2)})
+                                                [{p.sku}] {p.name}{canViewCostsAndPrices ? ` (+$${Number(p.cost || 0).toFixed(2)})` : ''}
                                               </SelectItem>
                                             ))}
                                         </SelectContent>
@@ -2334,7 +2349,7 @@ export default function FractionAndDischargesTab() {
                                             .filter(p => p.sku !== sourceSku)
                                             .map(p => (
                                               <SelectItem key={p.sku} value={p.sku} className="text-xs">
-                                                [{p.sku}] {p.name} (+${Number(p.cost || 0).toFixed(2)})
+                                                [{p.sku}] {p.name}{canViewCostsAndPrices ? ` (+$${Number(p.cost || 0).toFixed(2)})` : ''}
                                               </SelectItem>
                                             ))}
                                         </SelectContent>
@@ -2354,26 +2369,30 @@ export default function FractionAndDischargesTab() {
                                             .filter(p => p.sku !== sourceSku)
                                             .map(p => (
                                               <SelectItem key={p.sku} value={p.sku} className="text-xs">
-                                                [{p.sku}] {p.name} (+${Number(p.cost || 0).toFixed(2)})
+                                                [{p.sku}] {p.name}{canViewCostsAndPrices ? ` (+$${Number(p.cost || 0).toFixed(2)})` : ''}
                                               </SelectItem>
                                             ))}
                                         </SelectContent>
                                       </Select>
                                     </TableCell>
-                                    <TableCell className="py-2 px-2 text-right font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
-                                      +${supCost.toFixed(2)}
-                                    </TableCell>
-                                    <TableCell className="py-2 px-3 text-right">
-                                      <Input
-                                        type="number"
-                                        step="0.01"
-                                        min="0"
-                                        value={currentPvp}
-                                        onFocus={e => e.target.select()}
-                                        onChange={e => handleUpdateFractionRowPrice(opt.fractionText, e.target.value)}
-                                        className="h-8 w-24 text-right font-mono font-black text-xs text-emerald-600 dark:text-emerald-400 rounded-lg ml-auto"
-                                      />
-                                    </TableCell>
+                                    {canViewCostsAndPrices && (
+                                      <>
+                                        <TableCell className="py-2 px-2 text-right font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
+                                          +${supCost.toFixed(2)}
+                                        </TableCell>
+                                        <TableCell className="py-2 px-3 text-right">
+                                          <Input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            value={currentPvp}
+                                            onFocus={e => e.target.select()}
+                                            onChange={e => handleUpdateFractionRowPrice(opt.fractionText, e.target.value)}
+                                            className="h-8 w-24 text-right font-mono font-black text-xs text-emerald-600 dark:text-emerald-400 rounded-lg ml-auto"
+                                          />
+                                        </TableCell>
+                                      </>
+                                    )}
                                   </TableRow>
                                 );
                               })}
@@ -2636,7 +2655,8 @@ export default function FractionAndDischargesTab() {
                       </div>
                     )}
 
-                    {/* Panel Financiero & Costeo Real */}
+                    {/* Panel Financiero & Costeo Real (solo si tiene permiso Ver Costos/Precios) */}
+                    {canViewCostsAndPrices && (
                     <div className="space-y-2.5 pt-2 border-t border-border/40">
                       <div className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5">
                         <DollarSign className="h-3.5 w-3.5 text-primary" /> Costeo Unitario Real & Rentabilidad
@@ -2681,6 +2701,7 @@ export default function FractionAndDischargesTab() {
                         </div>
                       )}
                     </div>
+                    )}
 
                     {/* Botón de Ejecución */}
                     <div className="pt-2">

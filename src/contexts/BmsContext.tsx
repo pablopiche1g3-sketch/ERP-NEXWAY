@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, ReactNode } from 'react';
 import { supabase } from '@/supabase/client';
 import { loadLinkableSupplySkus, loadProductFractionRules } from '@/lib/product-fraction-rules';
+import { loadStandbyExcludedSkuSet } from '@/lib/standby-catalog';
 
 export const logNexbotEvent = async (modulo: string, tipo_evento: string, payload: any, descripcion: string) => {
   try {
@@ -396,11 +397,13 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         return false;
       };
 
+      const standbyExcludedSkus = await loadStandbyExcludedSkuSet().catch(() => new Set<string>());
+
       const criticalProductsList: CriticalProductItem[] = [];
       allInventory.forEach((prod: any) => {
         if (!prod?.sku || prod.is_service || isManufacturedSku(prod)) return;
         const skuUpper = String(prod.sku).trim().toUpperCase();
-        if (skusAlreadyOrdered.has(skuUpper)) return;
+        if (skusAlreadyOrdered.has(skuUpper) || standbyExcludedSkus.has(skuUpper)) return;
 
         const currentStock = skuStockMap[prod.sku] ?? 0;
         const explicitReorder = Math.max(parseFloat(prod.reorder_point) || 0, parseFloat(prod.min_stock) || 0);
@@ -490,7 +493,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       allInventory.forEach((p: any) => {
         if (!p?.sku || p.is_service) return;
         const skuUp = String(p.sku).trim().toUpperCase();
-        if (linkedSupplySet.has(skuUp) || isManufacturedSku(p)) return;
+        if (linkedSupplySet.has(skuUp) || isManufacturedSku(p) || standbyExcludedSkus.has(skuUp)) return;
         const catNorm = String(p.category || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
         const typeNorm = String(p.product_type || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
         if (catNorm.includes('insumo') || catNorm.includes('envase') || typeNorm.includes('insumo') || typeNorm.includes('envase')) return;

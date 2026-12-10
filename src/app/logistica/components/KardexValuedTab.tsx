@@ -31,7 +31,11 @@ interface ValuedRow {
   warehouse: string;
 }
 
-export default function KardexValuedTab() {
+export default function KardexValuedTab({
+  canViewCostsAndPrices = true,
+}: {
+  canViewCostsAndPrices?: boolean;
+} = {}) {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -242,8 +246,13 @@ export default function KardexValuedTab() {
   );
 
   const handleExportExcel = () => {
-    const headers = ['SKU', 'Producto', 'Bodega', 'Existencia', 'Último Costo Compra ($)', 'Costo Promedio FIFO ($)', 'Valor Inventario ($)', 'PVP ($)', 'Margen %'];
+    const headers = canViewCostsAndPrices
+      ? ['SKU', 'Producto', 'Bodega', 'Existencia', 'Último Costo Compra ($)', 'Costo Promedio FIFO ($)', 'Valor Inventario ($)', 'PVP ($)', 'Margen %']
+      : ['SKU', 'Producto', 'Bodega', 'Existencia'];
     const rows = filteredStock.map(s => {
+      if (!canViewCostsAndPrices) {
+        return [s.sku, s.description, s.warehouse, s.quantity.toFixed(2)];
+      }
       const val = s.quantity * s.avg_cost;
       const margin = s.sale_price > 0 && s.avg_cost > 0 ? ((s.sale_price - s.avg_cost) / s.sale_price) * 100 : 0;
       return [
@@ -263,10 +272,15 @@ export default function KardexValuedTab() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `Kardex_Valorizado_FIFO_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `${canViewCostsAndPrices ? 'Kardex_Valorizado_FIFO' : 'Kardex_Existencias'}_${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
     URL.revokeObjectURL(url);
-    toast({ title: 'Kardex Exportado 📊', description: `Se exportaron ${filteredStock.length} productos con costos de compra.` });
+    toast({
+      title: 'Kardex Exportado 📊',
+      description: canViewCostsAndPrices
+        ? `Se exportaron ${filteredStock.length} productos con costos de compra.`
+        : `Se exportaron ${filteredStock.length} productos (solo cantidades operativas).`,
+    });
   };
 
   const totalInventoryValue = filteredStock.reduce((sum, s) => sum + s.quantity * s.avg_cost, 0);
@@ -280,10 +294,14 @@ export default function KardexValuedTab() {
         <div>
           <h3 className="text-base font-black text-foreground flex items-center gap-2">
             <Layers size={18} className="text-indigo-500" />
-            Kardex Valorizado FIFO (Sincronizado con Compras)
+            {canViewCostsAndPrices
+              ? 'Kardex Valorizado FIFO (Sincronizado con Compras)'
+              : 'Kardex de Existencias por Bodega (Modo Operativo)'}
           </h3>
           <p className="text-xs text-muted-foreground">
-            Costos calculados directamente desde facturas de compra (`purchase_items`) y existencias por bodega (`inventory_stock`).
+            {canViewCostsAndPrices
+              ? 'Costos calculados directamente desde facturas de compra y existencias por bodega.'
+              : 'Consulta rápida de unidades disponibles y bodega asignada por SKU (costos protegidos).'}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -297,19 +315,23 @@ export default function KardexValuedTab() {
       </div>
 
       {/* KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="bg-card border-border rounded-2xl p-4 shadow-sm">
-          <p className="text-[10px] font-black uppercase text-muted-foreground">Valor Inventario (Costo Compra)</p>
-          <p className="text-2xl font-black font-mono text-foreground mt-1">
-            ${totalInventoryValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </p>
-        </Card>
-        <Card className="bg-card border-border rounded-2xl p-4 shadow-sm">
-          <p className="text-[10px] font-black uppercase text-muted-foreground">Valor Potencial Venta (PVP)</p>
-          <p className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400 mt-1">
-            ${totalSaleValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </p>
-        </Card>
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${canViewCostsAndPrices ? 'lg:grid-cols-4' : 'lg:grid-cols-2'} gap-4`}>
+        {canViewCostsAndPrices && (
+          <>
+            <Card className="bg-card border-border rounded-2xl p-4 shadow-sm">
+              <p className="text-[10px] font-black uppercase text-muted-foreground">Valor Inventario (Costo Compra)</p>
+              <p className="text-2xl font-black font-mono text-foreground mt-1">
+                ${totalInventoryValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+            </Card>
+            <Card className="bg-card border-border rounded-2xl p-4 shadow-sm">
+              <p className="text-[10px] font-black uppercase text-muted-foreground">Valor Potencial Venta (PVP)</p>
+              <p className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400 mt-1">
+                ${totalSaleValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+            </Card>
+          </>
+        )}
         <Card className="bg-card border-border rounded-2xl p-4 shadow-sm">
           <p className="text-[10px] font-black uppercase text-muted-foreground">Unidades en Bodegas</p>
           <p className="text-2xl font-black font-mono text-indigo-600 dark:text-indigo-400 mt-1">
@@ -317,9 +339,17 @@ export default function KardexValuedTab() {
           </p>
         </Card>
         <Card className="bg-card border-border rounded-2xl p-4 shadow-sm">
-          <p className="text-[10px] font-black uppercase text-muted-foreground">SKUs con Costo de Compra</p>
+          <p className="text-[10px] font-black uppercase text-muted-foreground">
+            {canViewCostsAndPrices ? 'SKUs con Costo de Compra' : 'SKUs Activos en Catálogo'}
+          </p>
           <p className="text-2xl font-black font-mono text-foreground mt-1">
-            {withPurchaseCostCount} <span className="text-xs font-normal text-muted-foreground">/ {filteredStock.length}</span>
+            {canViewCostsAndPrices ? (
+              <>
+                {withPurchaseCostCount} <span className="text-xs font-normal text-muted-foreground">/ {filteredStock.length}</span>
+              </>
+            ) : (
+              filteredStock.length
+            )}
           </p>
         </Card>
       </div>
@@ -335,28 +365,34 @@ export default function KardexValuedTab() {
               className="pl-9 h-9 text-xs rounded-xl"
             />
           </div>
-          <span className="text-[11px] text-muted-foreground">
-            Usa el botón <strong>Editar</strong> en cualquier fila para actualizar nombre, categoría o PVP.
-          </span>
+          {canViewCostsAndPrices && (
+            <span className="text-[11px] text-muted-foreground">
+              Usa el botón <strong>Editar</strong> en cualquier fila para actualizar nombre, categoría o PVP.
+            </span>
+          )}
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
           {loading ? (
             <div className="flex items-center justify-center py-16 text-xs text-muted-foreground gap-2">
-              <Loader2 size={16} className="animate-spin text-indigo-600" /> Calculando costos desde Compras...
+              <Loader2 size={16} className="animate-spin text-indigo-600" /> Cargando existencias...
             </div>
           ) : (
             <table className="w-full text-xs">
               <thead>
                 <tr className="bg-muted/40 border-b border-border text-[10px] font-black uppercase text-muted-foreground">
                   <th className="text-left px-4 py-3">SKU / Producto</th>
-                  <th className="text-left px-3 py-3">Bodega</th>
+                  <th className="text-left px-3 py-3">Bodega / Ubicación</th>
                   <th className="text-right px-3 py-3">Stock</th>
-                  <th className="text-right px-3 py-3">Últ. Compra</th>
-                  <th className="text-right px-3 py-3">Costo FIFO</th>
-                  <th className="text-right px-3 py-3">Valor Inv.</th>
-                  <th className="text-right px-3 py-3">PVP</th>
-                  <th className="text-right px-3 py-3">Margen</th>
-                  <th className="text-right px-4 py-3">Editar</th>
+                  {canViewCostsAndPrices && (
+                    <>
+                      <th className="text-right px-3 py-3">Últ. Compra</th>
+                      <th className="text-right px-3 py-3">Costo FIFO</th>
+                      <th className="text-right px-3 py-3">Valor Inv.</th>
+                      <th className="text-right px-3 py-3">PVP</th>
+                      <th className="text-right px-3 py-3">Margen</th>
+                      <th className="text-right px-4 py-3">Editar</th>
+                    </>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -371,41 +407,45 @@ export default function KardexValuedTab() {
                       </td>
                       <td className="px-3 py-2.5 text-muted-foreground">{row.warehouse}</td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold">{row.quantity.toFixed(2)}</td>
-                      <td className="px-3 py-2.5 text-right font-mono">
-                        {row.last_purchase_cost !== null ? (
-                          <span className="text-emerald-600 dark:text-emerald-400 font-bold">${row.last_purchase_cost.toFixed(2)}</span>
-                        ) : (
-                          <span className="text-muted-foreground">Sin compra</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono font-bold">${row.avg_cost.toFixed(2)}</td>
-                      <td className="px-3 py-2.5 text-right font-mono font-black">${invVal.toFixed(2)}</td>
-                      <td className="px-3 py-2.5 text-right font-mono font-bold">${row.sale_price.toFixed(2)}</td>
-                      <td className="px-3 py-2.5 text-right">
-                        <Badge
-                          variant="outline"
-                          className={`text-[10px] font-mono ${
-                            margin >= 25
-                              ? 'text-emerald-600 border-emerald-300'
-                              : margin > 0
-                              ? 'text-amber-600 border-amber-300'
-                              : 'text-muted-foreground'
-                          }`}
-                        >
-                          {margin > 0 ? `${margin.toFixed(1)}%` : '—'}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => handleOpenQuickEdit(row)}
-                          className="h-7 px-2 text-[11px] rounded-lg gap-1"
-                        >
-                          <Pencil size={11} /> Editar
-                        </Button>
-                      </td>
+                      {canViewCostsAndPrices && (
+                        <>
+                          <td className="px-3 py-2.5 text-right font-mono">
+                            {row.last_purchase_cost !== null ? (
+                              <span className="text-emerald-600 dark:text-emerald-400 font-bold">${row.last_purchase_cost.toFixed(2)}</span>
+                            ) : (
+                              <span className="text-muted-foreground">Sin compra</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono font-bold">${row.avg_cost.toFixed(2)}</td>
+                          <td className="px-3 py-2.5 text-right font-mono font-black">${invVal.toFixed(2)}</td>
+                          <td className="px-3 py-2.5 text-right font-mono font-bold">${row.sale_price.toFixed(2)}</td>
+                          <td className="px-3 py-2.5 text-right">
+                            <Badge
+                              variant="outline"
+                              className={`text-[10px] font-mono ${
+                                margin >= 25
+                                  ? 'text-emerald-600 border-emerald-300'
+                                  : margin > 0
+                                  ? 'text-amber-600 border-amber-300'
+                                  : 'text-muted-foreground'
+                              }`}
+                            >
+                              {margin > 0 ? `${margin.toFixed(1)}%` : '—'}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleOpenQuickEdit(row)}
+                              className="h-7 px-2 text-[11px] rounded-lg gap-1"
+                            >
+                              <Pencil size={11} /> Editar
+                            </Button>
+                          </td>
+                        </>
+                      )}
                     </tr>
                   );
                 })}

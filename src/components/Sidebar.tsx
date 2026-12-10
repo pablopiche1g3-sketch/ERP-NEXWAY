@@ -23,6 +23,7 @@ import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { Button } from '@/components/ui/button';
 import { useUiStyle } from '@/components/theme-provider';
 import { supabase } from '@/supabase/client';
+import { releaseCurrentDeviceSeat } from '@/lib/device-sessions';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 interface SidebarItem {
@@ -127,6 +128,7 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   });
 
   const handleSignOut = async () => {
+    await releaseCurrentDeviceSeat();
     await supabase.auth.signOut();
   };
 

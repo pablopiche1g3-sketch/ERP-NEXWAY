@@ -42,9 +42,13 @@ CREATE TABLE IF NOT EXISTS public.tenant_plans (
   storage_limit_mb integer NOT NULL DEFAULT 5000 CHECK (storage_limit_mb >= 0),
   max_branches integer NOT NULL DEFAULT 10 CHECK (max_branches >= 1),
   max_users integer NOT NULL DEFAULT 25 CHECK (max_users >= 1),
+  max_devices integer NOT NULL DEFAULT 15 CHECK (max_devices >= 1),
 
   updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())
 );
+
+ALTER TABLE public.tenant_plans
+  ADD COLUMN IF NOT EXISTS max_devices integer NOT NULL DEFAULT 15;
 
 -- 3. TABLA DE CONSUMO MENSUAL POR EMPRESA (YYYY-MM)
 CREATE TABLE IF NOT EXISTS public.tenant_usage (

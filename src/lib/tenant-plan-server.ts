@@ -16,6 +16,78 @@ import {
 
 const DEFAULT_OWNER_SUPER_ADMIN = 'pablopiche1g3@gmail.com';
 const FALLBACK_STORE_KEY = 'nexway_superadmin_tenants_fallback';
+const MAX_DEVICES_OVERRIDE_KEY = 'nexway_tenant_max_devices_map';
+const DEVICE_SESSIONS_KEY_PREFIX = 'tenant_device_sessions::';
+const DEVICE_TIMEOUT_MS = 3 * 60 * 60 * 1000;
+
+async function loadMaxDevicesMap(sb: SupabaseClient): Promise<Record<string, number>> {
+  try {
+    const { data } = await sb
+      .from('system_config')
+      .select('value')
+      .eq('key', MAX_DEVICES_OVERRIDE_KEY)
+      .maybeSingle();
+    return data?.value && typeof data.value === 'object' ? (data.value as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveMaxDevicesOverride(sb: SupabaseClient, tenantId: string, maxDevices: number): Promise<void> {
+  try {
+    const map = await loadMaxDevicesMap(sb);
+    map[tenantId] = Math.max(1, Number(maxDevices) || 10);
+    await sb
+      .from('system_config')
+      .upsert({ key: MAX_DEVICES_OVERRIDE_KEY, value: map }, { onConflict: 'key' });
+  } catch {
+    // ignore
+  }
+}
+
+function normalizePlanMaxDevices(plan: Partial<TenantPlan>, overrideMap?: Record<string, number>): TenantPlan {
+  const planCode = (plan.plan_code || 'FULL') as PlanCode;
+  const tpl = PLAN_TEMPLATES[planCode] || PLAN_TEMPLATES.FULL;
+  const tid = plan.tenant_id || DEFAULT_TENANT_ID;
+  const fromOverride = overrideMap?.[tid];
+  const resolvedMaxDevices =
+    Number(plan.max_devices) > 0
+      ? Number(plan.max_devices)
+      : Number(fromOverride) > 0
+      ? Number(fromOverride)
+      : tid === DEFAULT_TENANT_ID
+      ? 25
+      : tpl.max_devices;
+
+  return {
+    ...createDefaultFullPlan(tid),
+    ...plan,
+    tenant_id: tid,
+    max_devices: Math.max(1, resolvedMaxDevices),
+  };
+}
+
+async function countActiveDevicesByTenant(sb: SupabaseClient, tenantIds: string[]): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  if (!tenantIds.length) return counts;
+  try {
+    const keys = tenantIds.map((id) => `${DEVICE_SESSIONS_KEY_PREFIX}${id}`);
+    const { data } = await sb.from('system_config').select('key, value').in('key', keys);
+    const cutoff = Date.now() - DEVICE_TIMEOUT_MS;
+    for (const row of data || []) {
+      const tid = String(row.key || '').replace(DEVICE_SESSIONS_KEY_PREFIX, '');
+      const list = Array.isArray(row.value) ? row.value : [];
+      const active = list.filter((d: any) => {
+        const t = d?.last_seen_at ? new Date(d.last_seen_at).getTime() : 0;
+        return t >= cutoff;
+      });
+      counts[tid] = active.length;
+    }
+  } catch {
+    // ignore
+  }
+  return counts;
+}
 
 export function getAdminSupabase(): SupabaseClient {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -174,7 +246,7 @@ export async function getTenantPlanAndUsageServer(tenantIdInput?: string | null)
   const periodYm = getCurrentPeriodYm();
   const sb = getAdminSupabase();
 
-  const [tenantRes, planRes, usageRes] = await Promise.all([
+  const [tenantRes, planRes, usageRes, maxDevMap] = await Promise.all([
     sb.from('tenants').select('*').eq('id', tenantId).maybeSingle(),
     sb.from('tenant_plans').select('*').eq('tenant_id', tenantId).maybeSingle(),
     sb
@@ -183,12 +255,16 @@ export async function getTenantPlanAndUsageServer(tenantIdInput?: string | null)
       .eq('tenant_id', tenantId)
       .eq('period_ym', periodYm)
       .maybeSingle(),
+    loadMaxDevicesMap(sb),
   ]);
 
   if (isMissingTableError(planRes.error) || isMissingTableError(tenantRes.error)) {
     const fb = await loadFallbackStore(sb);
     const tenant = fb.tenants[tenantId] || fb.tenants[DEFAULT_TENANT_ID];
-    const plan = fb.plans[tenantId] || fb.plans[DEFAULT_TENANT_ID] || createDefaultFullPlan(tenantId);
+    const plan = normalizePlanMaxDevices(
+      fb.plans[tenantId] || fb.plans[DEFAULT_TENANT_ID] || createDefaultFullPlan(tenantId),
+      maxDevMap
+    );
     const usage = fb.usage[`${tenantId}::${periodYm}`] || {
       tenant_id: tenantId,
       period_ym: periodYm,
@@ -204,14 +280,21 @@ export async function getTenantPlanAndUsageServer(tenantIdInput?: string | null)
     commercial_name: tenantId === DEFAULT_TENANT_ID ? 'ERP-NEXWAY Principal' : tenantId,
   };
 
-  let plan: TenantPlan = planRes.data || createDefaultFullPlan(tenantId);
+  let plan: TenantPlan = normalizePlanMaxDevices(
+    planRes.data || createDefaultFullPlan(tenantId),
+    maxDevMap
+  );
 
   // Auto-seed principal si la tabla existe pero está vacía
   if (!tenantRes.data && tenantId === DEFAULT_TENANT_ID) {
     await sb.from('tenants').upsert(tenant, { onConflict: 'id' });
   }
   if (!planRes.data && tenantId === DEFAULT_TENANT_ID) {
-    await sb.from('tenant_plans').upsert(plan, { onConflict: 'tenant_id' });
+    const { max_devices: _md, ...sqlPlanSafe } = plan;
+    const { error: seedErr } = await sb.from('tenant_plans').upsert(plan, { onConflict: 'tenant_id' });
+    if (seedErr) {
+      await sb.from('tenant_plans').upsert(sqlPlanSafe, { onConflict: 'tenant_id' });
+    }
   }
 
   let usage: TenantUsage = usageRes.data
@@ -239,12 +322,13 @@ export async function listAllTenantsWithPlansServer(): Promise<{
   const sb = getAdminSupabase();
   const periodYm = getCurrentPeriodYm();
 
-  const [tenantsRes, plansRes, usageRes, branchesRes, profilesRes] = await Promise.all([
+  const [tenantsRes, plansRes, usageRes, branchesRes, profilesRes, maxDevMap] = await Promise.all([
     sb.from('tenants').select('*').order('created_at', { ascending: true }),
     sb.from('tenant_plans').select('*'),
     sb.from('tenant_usage').select('*').eq('period_ym', periodYm),
     sb.from('branches').select('id'),
     sb.from('profiles').select('id, tenant_id'),
+    loadMaxDevicesMap(sb),
   ]);
 
   const totalBranches = branchesRes.data?.length || 0;
@@ -252,8 +336,16 @@ export async function listAllTenantsWithPlansServer(): Promise<{
 
   if (isMissingTableError(tenantsRes.error) || isMissingTableError(plansRes.error)) {
     const fb = await loadFallbackStore(sb);
-    const items: TenantWithPlanAndUsage[] = Object.values(fb.tenants).map((t) => {
-      const plan = fb.plans[t.id] || createDefaultFullPlan(t.id);
+    const tenantList = Object.values(fb.tenants);
+    const activeDevCounts = await countActiveDevicesByTenant(
+      sb,
+      tenantList.map((t) => t.id)
+    );
+    const items: TenantWithPlanAndUsage[] = tenantList.map((t) => {
+      const plan = normalizePlanMaxDevices(
+        fb.plans[t.id] || createDefaultFullPlan(t.id),
+        maxDevMap
+      );
       const usage = fb.usage[`${t.id}::${periodYm}`] || {
         tenant_id: t.id,
         period_ym: periodYm,
@@ -270,6 +362,7 @@ export async function listAllTenantsWithPlansServer(): Promise<{
         usage,
         usersCount,
         branchesCount: t.id === DEFAULT_TENANT_ID ? totalBranches : 0,
+        activeDevicesCount: activeDevCounts[t.id] || 0,
       };
     });
     return { items, usingSqlTables: false };
@@ -281,9 +374,14 @@ export async function listAllTenantsWithPlansServer(): Promise<{
     tenants = [def.tenant];
   }
 
+  const activeDevCounts = await countActiveDevicesByTenant(
+    sb,
+    tenants.map((t) => t.id)
+  );
+
   const plansMap = new Map<string, TenantPlan>();
   for (const p of plansRes.data || []) {
-    plansMap.set(p.tenant_id, p);
+    plansMap.set(p.tenant_id, normalizePlanMaxDevices(p, maxDevMap));
   }
   const usageMap = new Map<string, TenantUsage>();
   for (const u of usageRes.data || []) {
@@ -297,7 +395,7 @@ export async function listAllTenantsWithPlansServer(): Promise<{
   }
 
   const items: TenantWithPlanAndUsage[] = tenants.map((t) => {
-    const plan = plansMap.get(t.id) || createDefaultFullPlan(t.id);
+    const plan = plansMap.get(t.id) || normalizePlanMaxDevices(createDefaultFullPlan(t.id), maxDevMap);
     const usage = usageMap.get(t.id) || {
       tenant_id: t.id,
       period_ym: periodYm,
@@ -313,6 +411,7 @@ export async function listAllTenantsWithPlansServer(): Promise<{
       usage,
       usersCount,
       branchesCount: t.id === DEFAULT_TENANT_ID ? totalBranches : 1,
+      activeDevicesCount: activeDevCounts[t.id] || 0,
     };
   });
 
@@ -359,8 +458,12 @@ export async function upsertTenantAndPlanServer(params: {
     storage_limit_mb: Math.max(0, Number(params.plan.storage_limit_mb ?? tpl.storage_limit_mb) || 0),
     max_branches: Math.max(1, Number(params.plan.max_branches ?? tpl.max_branches) || 1),
     max_users: Math.max(1, Number(params.plan.max_users ?? tpl.max_users) || 1),
+    max_devices: Math.max(1, Number(params.plan.max_devices ?? tpl.max_devices) || 1),
     updated_at: nowIso,
   };
+
+  // Siempre respaldar max_devices en system_config por si la columna SQL aún no se migró
+  await saveMaxDevicesOverride(sb, tenantId, planRow.max_devices);
 
   const { error: tErr } = await sb.from('tenants').upsert(tenantRow, { onConflict: 'id' });
   if (isMissingTableError(tErr)) {
@@ -389,7 +492,14 @@ export async function upsertTenantAndPlanServer(params: {
   const { error: pErr } = await sb
     .from('tenant_plans')
     .upsert(planRow, { onConflict: 'tenant_id' });
-  if (pErr) throw pErr;
+  if (pErr) {
+    // Fallback si la columna max_devices aún no existe en public.tenant_plans
+    const { max_devices: _md, ...planRowWithoutMaxDev } = planRow;
+    const { error: retryErr } = await sb
+      .from('tenant_plans')
+      .upsert(planRowWithoutMaxDev, { onConflict: 'tenant_id' });
+    if (retryErr) throw retryErr;
+  }
 
   if (params.resetMonthlyAiUsage) {
     await sb

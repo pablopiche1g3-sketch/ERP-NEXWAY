@@ -27,8 +27,13 @@ import {
   Upload,
   FileSpreadsheet,
   ClipboardList,
-  Save
+  Save,
+  MapPin,
+  Lock,
+  ShieldCheck
 } from 'lucide-react';
+import { useUser } from '@/supabase/use-user';
+import { verifySecurityPin } from '@/lib/credit-authorization';
 
 function BarcodePreview({ sku }: { sku: string }) {
   if (!sku) return null;
@@ -75,6 +80,7 @@ import { Badge } from '@/components/ui/badge';
 import { useRouter } from 'next/navigation';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { supabase } from '@/supabase/client';
 import PricingWizard4Steps from './PricingWizard4Steps';
 
@@ -84,7 +90,22 @@ interface SupplierItem {
   mappedInternalSku?: string;
 }
 
-export default function InventoryTab() {
+interface InventoryTabProps {
+  canViewCostsAndPrices?: boolean;
+  canApproveAdjustments?: boolean;
+}
+
+export default function InventoryTab({
+  canViewCostsAndPrices = true,
+  canApproveAdjustments = true,
+}: InventoryTabProps = {}) {
+  const { isAdmin, user } = useUser();
+  const effectiveCanSeeCosts = isAdmin || canViewCostsAndPrices;
+  const effectiveCanApproveAdjustments = isAdmin || canApproveAdjustments;
+  const isBlindCountMode = !effectiveCanApproveAdjustments;
+  const [supervisorPinInput, setSupervisorPinInput] = useState('');
+  const [showTomaPinDialog, setShowTomaPinDialog] = useState(false);
+
   const { config } = useModuleConfig();
   const router = useRouter();
   const { toast } = useToast();
@@ -444,6 +465,7 @@ export default function InventoryTab() {
     id: string;
     sku: string;
     name: string;
+    location?: string;
     sistemaStock: number;
     conteoReal: number | string;
     diferencia: number;
@@ -470,19 +492,32 @@ export default function InventoryTab() {
   }, [inventory, catalogSearchTerm]);
 
   const handleClearAllInventoryProducts = async () => {
+    if (!isAdmin) {
+      toast({
+        variant: 'destructive',
+        title: 'Acceso Restringido',
+        description: 'Solo un Administrador con PIN Interno puede vaciar el catálogo maestro.',
+      });
+      return;
+    }
     if (!confirm("⚠️ ADVERTENCIA: ¿Estás absolutamente seguro de eliminar TODOS los códigos del catálogo? Esta acción es irreversible y borrará el inventario completo.")) {
       return;
     }
-    const pin = prompt("Por favor, digite 'ELIMINAR' para confirmar esta acción destructiva:");
-    if (pin !== 'ELIMINAR') {
-      toast({ variant: "destructive", title: "Acción Cancelada", description: "La confirmación no coincide." });
+    const enteredPin = prompt("🔐 Ingrese su PIN Interno de Seguridad (Administrador) para autorizar el borrado total del catálogo:");
+    if (!enteredPin || enteredPin.trim().length < 4) {
+      toast({ variant: "destructive", title: "Acción Cancelada", description: "Debe ingresar un PIN Interno válido." });
+      return;
+    }
+    const pinCheck = await verifySecurityPin(enteredPin.trim(), user?.email);
+    if (!pinCheck.valid) {
+      toast({ variant: "destructive", title: "PIN Incorrecto", description: "El PIN Interno no es válido. Catálogo protegido." });
       return;
     }
 
     try {
       const { error } = await supabase.from('inventory').delete().neq('sku', '');
       if (error) throw error;
-      toast({ title: "Catálogo Limpiado", description: "Se han eliminado todos los códigos del catálogo." });
+      toast({ title: "Catálogo Limpiado", description: `Autorizado por ${pinCheck.authorizedByName}. Se eliminaron los códigos del catálogo.` });
       await loadSupabaseData();
     } catch (err: any) {
       console.error(err);
@@ -791,10 +826,10 @@ export default function InventoryTab() {
   const fetchTomaFisicaItems = async () => {
     setLoadingTomaFisica(true);
     try {
-      // Traer catálogo maestro
+      // Traer catálogo maestro (con ubicación en estante si existe)
       const { data: invItems, error: invErr } = await supabase
         .from('inventory')
-        .select('sku, name')
+        .select('sku, name, location')
         .order('sku');
       if (invErr) throw invErr;
 
@@ -816,6 +851,7 @@ export default function InventoryTab() {
           id: item.sku,
           sku: item.sku,
           name: item.name,
+          location: item.location || '',
           sistemaStock,
           conteoReal: '',
           diferencia: 0,
@@ -849,7 +885,7 @@ export default function InventoryTab() {
   };
 
   /** Guarda la cuadrícula completa en la tabla modulos_personalizados de Supabase */
-  const handleFinalizarConteo = async () => {
+  const executeSaveTomaFisica = async (approvalMeta?: { status: 'APROBADO' | 'APROBADO_CON_PIN' | 'PENDIENTE_APROBACION'; authorizedBy?: string }) => {
     const rowsConConteo = tomaFisicaGrid.filter(r => r.conteoReal !== '');
     if (rowsConConteo.length === 0) {
       toast({
@@ -862,15 +898,21 @@ export default function InventoryTab() {
 
     setTomaFisicaSaving(true);
     try {
+      const approvalStatus = approvalMeta?.status || (isBlindCountMode ? 'PENDIENTE_APROBACION' : 'APROBADO');
       const payload = {
         nombre_modulo: 'toma_fisica',
         datos: {
           fecha_corte: tomaFisicaFechaCorte,
           total_items: tomaFisicaGrid.length,
           items_contados: rowsConConteo.length,
+          modo_conteo: isBlindCountMode ? 'CONTEO_CIEGO_BODEGA' : 'SUPERVISOR',
+          estado_aprobacion: approvalStatus,
+          contado_por: user?.email || 'Bodega',
+          aprobado_por: approvalMeta?.authorizedBy || (isBlindCountMode ? null : user?.email || 'Supervisor'),
           cuadricula: tomaFisicaGrid.map(r => ({
             sku: r.sku,
             nombre_producto: r.name,
+            ubicacion: r.location || '',
             stock_sistema: r.sistemaStock,
             conteo_real: r.conteoReal === '' ? null : Number(r.conteoReal),
             diferencia: r.diferencia,
@@ -885,9 +927,15 @@ export default function InventoryTab() {
 
       if (error) throw error;
 
+      setShowTomaPinDialog(false);
+      setSupervisorPinInput('');
       toast({
-        title: '✅ Toma Física Guardada',
-        description: `${rowsConConteo.length} ítems registrados correctamente en la nube.`,
+        title: approvalStatus === 'PENDIENTE_APROBACION'
+          ? '📋 Conteo Ciego Enviado a Revisión'
+          : '✅ Toma Física Aprobada y Guardada',
+        description: approvalStatus === 'PENDIENTE_APROBACION'
+          ? `${rowsConConteo.length} ítems contados a ciegas. Quedaron pendientes de revisión por Administración.`
+          : `${rowsConConteo.length} ítems registrados y autorizados${approvalMeta?.authorizedBy ? ` por ${approvalMeta.authorizedBy}` : ''}.`,
       });
     } catch (err: any) {
       toast({
@@ -898,6 +946,40 @@ export default function InventoryTab() {
     } finally {
       setTomaFisicaSaving(false);
     }
+  };
+
+  const handleFinalizarConteo = async () => {
+    const rowsConConteo = tomaFisicaGrid.filter(r => r.conteoReal !== '');
+    if (rowsConConteo.length === 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Sin datos',
+        description: 'Ingrese al menos un conteo antes de finalizar.',
+      });
+      return;
+    }
+    if (isBlindCountMode) {
+      setSupervisorPinInput('');
+      setShowTomaPinDialog(true);
+      return;
+    }
+    await executeSaveTomaFisica({ status: 'APROBADO', authorizedBy: user?.email || 'Supervisor' });
+  };
+
+  const handleApproveBlindCountWithPin = async () => {
+    const pinCheck = await verifySecurityPin(supervisorPinInput.trim(), user?.email);
+    if (!pinCheck.valid || pinCheck.source === 'user_pin') {
+      toast({
+        variant: 'destructive',
+        title: 'PIN de Supervisor Requerido',
+        description: 'Ingresa el PIN Interno de un Administrador o Encargado autorizado (o guarda como Pendiente de Revisión).',
+      });
+      return;
+    }
+    await executeSaveTomaFisica({
+      status: 'APROBADO_CON_PIN',
+      authorizedBy: `${pinCheck.authorizedByName} (${pinCheck.authorizedByEmail})`,
+    });
   };
 
   // Cargar toma física cuando se activa la pestaña
@@ -1620,12 +1702,14 @@ export default function InventoryTab() {
               )}
             </TabsList>
 
-            <Button
-              onClick={() => setIsRealDataModalOpen(true)}
-              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs h-8 px-3.5 rounded-xl shadow-sm flex items-center gap-1.5 shrink-0"
-            >
-              <Upload size={14} /> Cargar / Importar Datos Reales
-            </Button>
+            {effectiveCanSeeCosts && (
+              <Button
+                onClick={() => setIsRealDataModalOpen(true)}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs h-8 px-3.5 rounded-xl shadow-sm flex items-center gap-1.5 shrink-0"
+              >
+                <Upload size={14} /> Cargar / Importar Datos Reales
+              </Button>
+            )}
           </div>
  
           {/* TAB EXISTENCIAS CON FILTRO DE STOCK POR BODEGA */}
@@ -1679,7 +1763,7 @@ export default function InventoryTab() {
                 <div className="relative">
                   <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
                   <Input 
-                    placeholder={selectedWarehouse === 'Todas' ? "Buscar en stock consolidado..." : `Buscar existencias en '${selectedWarehouse}'...`} 
+                    placeholder={selectedWarehouse === 'Todas' ? "Buscar por SKU, nombre o ubicación en bodega..." : `Buscar existencias en '${selectedWarehouse}'...`} 
                     value={searchTerm}
                     onChange={e => setSearchTerm(e.target.value)}
                     className="pl-12 h-12 bg-background border-input border-none shadow-sm rounded-2xl text-xs md:text-sm"
@@ -1692,17 +1776,19 @@ export default function InventoryTab() {
                       <TableHeader className="bg-white/10 border-b border-white/10">
                         <TableRow>
                           <TableHead className="text-[10px] font-bold uppercase px-4 md:px-6">SKU</TableHead>
-                          <TableHead className="text-[10px] font-bold uppercase">Producto</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase">Producto / Ubicación</TableHead>
                           <TableHead className="text-center text-[10px] font-bold uppercase">Stock en Bodega</TableHead>
-                          <TableHead className="text-right text-[10px] font-bold uppercase px-4 md:px-6">Precio</TableHead>
+                          {effectiveCanSeeCosts && (
+                            <TableHead className="text-right text-[10px] font-bold uppercase px-4 md:px-6">Precio</TableHead>
+                          )}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {loadingInv ? (
-                          <TableRow><TableCell colSpan={4} className="text-center py-12 text-xs">Cargando...</TableCell></TableRow>
+                          <TableRow><TableCell colSpan={effectiveCanSeeCosts ? 4 : 3} className="text-center py-12 text-xs">Cargando...</TableCell></TableRow>
                         ) : filteredItems.length === 0 ? (
                           <TableRow>
-                            <TableCell colSpan={4} className="text-center py-16 text-slate-400 italic text-xs">
+                            <TableCell colSpan={effectiveCanSeeCosts ? 4 : 3} className="text-center py-16 text-slate-400 italic text-xs">
                               {selectedWarehouse === 'Todas' 
                                 ? 'No se encontraron productos en el inventario.' 
                                 : `No hay productos asignados a la bodega '${selectedWarehouse}' todavía.`}
@@ -1715,15 +1801,24 @@ export default function InventoryTab() {
                           return (
                             <TableRow key={item.id} className="hover:bg-white/10 border-b border-white/5 transition-colors">
                               <TableCell className="px-4 md:px-6 font-mono font-bold text-slate-600 dark:text-muted-foreground text-[10px] md:text-[11px] whitespace-nowrap">{item.sku}</TableCell>
-                              <TableCell className="font-bold text-foreground text-xs min-w-[120px]">{item.name}</TableCell>
+                              <TableCell className="font-bold text-foreground text-xs min-w-[140px]">
+                                <div>{item.name}</div>
+                                {item.location && (
+                                  <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 text-[9.5px] font-bold">
+                                    <MapPin size={9} /> {item.location}
+                                  </span>
+                                )}
+                              </TableCell>
                               <TableCell className="text-center">
                                 <Badge className={`font-black text-[9px] h-5 ${stockToShow <= 0 ? 'bg-rose-50 text-rose-600 border-rose-100' : 'bg-emerald-50 text-emerald-600 border-emerald-100'}`} variant="outline">
                                   {stockToShow} un.
                                 </Badge>
                               </TableCell>
-                              <TableCell className="text-right px-4 md:px-6 font-bold text-foreground text-xs whitespace-nowrap">
-                                ${(item.price || 0).toFixed(2)}
-                              </TableCell>
+                              {effectiveCanSeeCosts && (
+                                <TableCell className="text-right px-4 md:px-6 font-bold text-foreground text-xs whitespace-nowrap">
+                                  ${(item.price || 0).toFixed(2)}
+                                </TableCell>
+                              )}
                             </TableRow>
                           );
                         })}
@@ -1742,12 +1837,16 @@ export default function InventoryTab() {
                   <TabsTrigger value="maestro" onClick={() => setMaestroSubTab('catalogo')} className="rounded-lg text-xs font-bold data-[state=active]:bg-indigo-600 data-[state=active]:text-white">
                     Listado Maestro
                   </TabsTrigger>
-                  <TabsTrigger value="precios" className="rounded-lg text-xs font-bold data-[state=active]:bg-emerald-600 data-[state=active]:text-white">
-                    Precios y BMS
-                  </TabsTrigger>
-                  <TabsTrigger value="carga-masiva" className="rounded-lg text-xs font-bold data-[state=active]:bg-indigo-600 data-[state=active]:text-white">
-                    Carga Masiva
-                  </TabsTrigger>
+                  {effectiveCanSeeCosts && (
+                    <TabsTrigger value="precios" className="rounded-lg text-xs font-bold data-[state=active]:bg-emerald-600 data-[state=active]:text-white">
+                      Precios y BMS
+                    </TabsTrigger>
+                  )}
+                  {effectiveCanSeeCosts && (
+                    <TabsTrigger value="carga-masiva" className="rounded-lg text-xs font-bold data-[state=active]:bg-indigo-600 data-[state=active]:text-white">
+                      Carga Masiva
+                    </TabsTrigger>
+                  )}
                   <TabsTrigger value="vinculacion" className="rounded-lg text-xs font-bold data-[state=active]:bg-amber-600 data-[state=active]:text-white">
                     Vincular Proveedores
                   </TabsTrigger>
@@ -1847,38 +1946,40 @@ export default function InventoryTab() {
                           </Select>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2">
-                          <div className="space-y-2">
-                            <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Costo Base</Label>
-                            <Input 
-                              type="number" step="0.01"
-                              placeholder="0.00" 
-                              value={(productForm as any).cost}
-                              onChange={e => handleBmsChange('cost', e.target.value)}
-                              className="h-11 bg-background border-input rounded-xl text-xs"
-                            />
+                        {effectiveCanSeeCosts && (
+                          <div className="grid grid-cols-3 gap-2">
+                            <div className="space-y-2">
+                              <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Costo Base</Label>
+                              <Input 
+                                type="number" step="0.01"
+                                placeholder="0.00" 
+                                value={(productForm as any).cost}
+                                onChange={e => handleBmsChange('cost', e.target.value)}
+                                className="h-11 bg-background border-input rounded-xl text-xs"
+                              />
+                            </div>
+                            <div className="space-y-2">
+                              <Label className="text-[10px] font-black uppercase text-amber-500 tracking-widest">% Ganancia</Label>
+                              <Input 
+                                type="number" step="0.01"
+                                placeholder="0.00" 
+                                value={(productForm as any).margin}
+                                onChange={e => handleBmsChange('margin', e.target.value)}
+                                className="h-11 bg-background border-input rounded-xl text-xs border-amber-500/30"
+                              />
+                            </div>
+                            <div className="space-y-2">
+                              <Label className="text-[10px] font-black uppercase text-emerald-400 tracking-widest">Precio Final</Label>
+                              <Input 
+                                type="number" step="0.01"
+                                placeholder="0.00" 
+                                value={(productForm as any).price}
+                                onChange={e => handleBmsChange('price', e.target.value)}
+                                className="h-11 bg-background border-input rounded-xl text-xs border-emerald-500/30 font-bold"
+                              />
+                            </div>
                           </div>
-                          <div className="space-y-2">
-                            <Label className="text-[10px] font-black uppercase text-amber-500 tracking-widest">% Ganancia</Label>
-                            <Input 
-                              type="number" step="0.01"
-                              placeholder="0.00" 
-                              value={(productForm as any).margin}
-                              onChange={e => handleBmsChange('margin', e.target.value)}
-                              className="h-11 bg-background border-input rounded-xl text-xs border-amber-500/30"
-                            />
-                          </div>
-                          <div className="space-y-2">
-                            <Label className="text-[10px] font-black uppercase text-emerald-400 tracking-widest">Precio Final</Label>
-                            <Input 
-                              type="number" step="0.01"
-                              placeholder="0.00" 
-                              value={(productForm as any).price}
-                              onChange={e => handleBmsChange('price', e.target.value)}
-                              className="h-11 bg-background border-input rounded-xl text-xs border-emerald-500/30 font-bold"
-                            />
-                          </div>
-                        </div>
+                        )}
  
                         <Button 
                           type="submit" 
@@ -1937,12 +2038,21 @@ export default function InventoryTab() {
                                   {item.sku}
                                 </Badge>
                               </TableCell>
-                              <TableCell className="font-bold text-foreground text-xs">{item.name}</TableCell>
+                              <TableCell className="font-bold text-foreground text-xs">
+                                <div>{item.name}</div>
+                                {item.location && (
+                                  <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[9px] font-bold">
+                                    <MapPin size={9} /> {item.location}
+                                  </span>
+                                )}
+                              </TableCell>
                               <TableCell><Badge variant="secondary" className="text-[8px] font-bold uppercase">{item.category}</Badge></TableCell>
                               <TableCell className="px-4">
-                                <Button variant="ghost" size="icon" className="h-8 w-8 text-slate-300 hover:text-rose-500" onClick={() => handleDeleteProduct(item.id)}>
-                                  <Trash2 size={14} />
-                                </Button>
+                                {effectiveCanApproveAdjustments && (
+                                  <Button variant="ghost" size="icon" className="h-8 w-8 text-slate-300 hover:text-rose-500" onClick={() => handleDeleteProduct(item.id)}>
+                                    <Trash2 size={14} />
+                                  </Button>
+                                )}
                               </TableCell>
                             </TableRow>
                           ))}
@@ -2519,28 +2629,30 @@ export default function InventoryTab() {
                     </CardContent>
                   </Card>
 
-                  {/* NUEVO CARD: LIMPIEZA DE CATÁLOGO EXISTENTE */}
-                  <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
-                    <CardHeader className="border-b border-border text-foreground bg-muted/30 p-5">
-                      <CardTitle className="text-sm font-bold flex items-center gap-2">
-                        <Trash2 size={18} className="text-rose-455 dark:text-rose-400" /> Limpieza de Catálogo
-                      </CardTitle>
-                      <CardDescription className="text-slate-350 text-xs">Administre la base de códigos existente en el sistema.</CardDescription>
-                    </CardHeader>
-                    <CardContent className="p-6 space-y-4">
-                      <p className="text-xs text-muted-foreground leading-relaxed">
-                        Si cometió un error en la carga de Excel o desea depurar todos los registros del inventario consolidado para iniciar una carga limpia, puede realizarlo desde aquí de manera directa.
-                      </p>
-                      <Button 
-                        type="button" 
-                        onClick={handleClearAllInventoryProducts} 
-                        className="w-full h-12 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow-lg text-xs flex items-center justify-center gap-2 shadow-rose-600/10 active:scale-95 transition-all"
-                      >
-                        <Trash2 size={16} />
-                        LIMPIAR TODOS LOS CÓDIGOS DEL SISTEMA
-                      </Button>
-                    </CardContent>
-                  </Card>
+                  {/* NUEVO CARD: LIMPIEZA DE CATÁLOGO EXISTENTE (EXCLUSIVO ADMIN CON PIN) */}
+                  {isAdmin && (
+                    <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
+                      <CardHeader className="border-b border-border text-foreground bg-muted/30 p-5">
+                        <CardTitle className="text-sm font-bold flex items-center gap-2">
+                          <Trash2 size={18} className="text-rose-455 dark:text-rose-400" /> Limpieza de Catálogo (Solo Admin · PIN)
+                        </CardTitle>
+                        <CardDescription className="text-slate-350 text-xs">Administre la base de códigos existente en el sistema.</CardDescription>
+                      </CardHeader>
+                      <CardContent className="p-6 space-y-4">
+                        <p className="text-xs text-muted-foreground leading-relaxed">
+                          Si cometió un error en la carga de Excel o desea depurar todos los registros del inventario consolidado para iniciar una carga limpia, puede realizarlo desde aquí con su PIN Interno.
+                        </p>
+                        <Button 
+                          type="button" 
+                          onClick={handleClearAllInventoryProducts} 
+                          className="w-full h-12 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow-lg text-xs flex items-center justify-center gap-2 shadow-rose-600/10 active:scale-95 transition-all"
+                        >
+                          <Lock size={15} />
+                          LIMPIAR TODOS LOS CÓDIGOS DEL SISTEMA (PIN)
+                        </Button>
+                      </CardContent>
+                    </Card>
+                  )}
                 </div>
 
                 {/* Panel Derecho: Previsualización / Catálogo en Sistema */}
@@ -2909,7 +3021,9 @@ export default function InventoryTab() {
                   >
                     {tomaFisicaSaving
                       ? <><Loader2 size={13} className="animate-spin" /> Guardando...</>
-                      : <><Save size={13} /> FINALIZAR CONTEO</>
+                      : isBlindCountMode
+                        ? <><Lock size={13} /> ENVIAR CONTEO CIEGO</>
+                        : <><Save size={13} /> FINALIZAR CONTEO</>
                     }
                   </Button>
                 </div>
@@ -2919,43 +3033,66 @@ export default function InventoryTab() {
                   style={{ background: 'rgba(11,13,25,0.8)', borderBottom: '1px solid rgba(30,41,59,0.8)' }}
                   className="px-5 py-2 flex items-center gap-6 overflow-x-auto"
                 >
-                  {[
-                    {
-                      label: 'Contados',
-                      value: tomaFisicaStats.contados,
-                      color: '#6366f1',
-                      bg: 'rgba(99,102,241,0.12)',
-                      glow: 'rgba(99,102,241,0.35)'
-                    },
-                    {
-                      label: 'Sobrantes ▲',
-                      value: tomaFisicaStats.sobrantes,
-                      color: '#10b981',
-                      bg: 'rgba(16,185,129,0.10)',
-                      glow: 'rgba(16,185,129,0.30)'
-                    },
-                    {
-                      label: 'Faltantes ▼',
-                      value: tomaFisicaStats.faltantes,
-                      color: '#f43f5e',
-                      bg: 'rgba(244,63,94,0.10)',
-                      glow: 'rgba(244,63,94,0.30)'
-                    },
-                    {
-                      label: 'Sin Diferencia ●',
-                      value: tomaFisicaStats.exactos,
-                      color: '#94a3b8',
-                      bg: 'rgba(148,163,184,0.08)',
-                      glow: 'transparent'
-                    },
-                    {
-                      label: 'Total Catálogo',
-                      value: tomaFisicaGrid.length,
-                      color: '#38bdf8',
-                      bg: 'rgba(56,189,248,0.08)',
-                      glow: 'transparent'
-                    }
-                  ].map(stat => (
+                  {isBlindCountMode && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-black shrink-0">
+                      <Lock size={11} /> CONTEO CIEGO ACTIVO (Stock del sistema oculto · Requiere PIN de Supervisor)
+                    </span>
+                  )}
+                  {(isBlindCountMode
+                    ? [
+                        {
+                          label: 'Contados',
+                          value: tomaFisicaStats.contados,
+                          color: '#6366f1',
+                          bg: 'rgba(99,102,241,0.12)',
+                          glow: 'rgba(99,102,241,0.35)'
+                        },
+                        {
+                          label: 'Total Catálogo',
+                          value: tomaFisicaGrid.length,
+                          color: '#38bdf8',
+                          bg: 'rgba(56,189,248,0.08)',
+                          glow: 'transparent'
+                        }
+                      ]
+                    : [
+                        {
+                          label: 'Contados',
+                          value: tomaFisicaStats.contados,
+                          color: '#6366f1',
+                          bg: 'rgba(99,102,241,0.12)',
+                          glow: 'rgba(99,102,241,0.35)'
+                        },
+                        {
+                          label: 'Sobrantes ▲',
+                          value: tomaFisicaStats.sobrantes,
+                          color: '#10b981',
+                          bg: 'rgba(16,185,129,0.10)',
+                          glow: 'rgba(16,185,129,0.30)'
+                        },
+                        {
+                          label: 'Faltantes ▼',
+                          value: tomaFisicaStats.faltantes,
+                          color: '#f43f5e',
+                          bg: 'rgba(244,63,94,0.10)',
+                          glow: 'rgba(244,63,94,0.30)'
+                        },
+                        {
+                          label: 'Sin Diferencia ●',
+                          value: tomaFisicaStats.exactos,
+                          color: '#94a3b8',
+                          bg: 'rgba(148,163,184,0.08)',
+                          glow: 'transparent'
+                        },
+                        {
+                          label: 'Total Catálogo',
+                          value: tomaFisicaGrid.length,
+                          color: '#38bdf8',
+                          bg: 'rgba(56,189,248,0.08)',
+                          glow: 'transparent'
+                        }
+                      ]
+                  ).map(stat => (
                     <div key={stat.label} className="flex items-center gap-2 shrink-0">
                       <div
                         style={{ background: stat.bg, border: `1px solid ${stat.color}30`, boxShadow: `0 0 8px ${stat.glow}` }}
@@ -2973,7 +3110,9 @@ export default function InventoryTab() {
                 {/* ── Cabecera de columnas tipo Excel ── */}
                 <div
                   style={{
-                    gridTemplateColumns: '48px 120px 1fr 110px 150px 110px',
+                    gridTemplateColumns: isBlindCountMode
+                      ? '48px 120px 1fr 160px'
+                      : '48px 120px 1fr 110px 150px 110px',
                     background: 'rgba(15,17,40,0.98)',
                     borderBottom: '1px solid rgba(30,41,59,1)',
                     display: 'grid',
@@ -3000,36 +3139,40 @@ export default function InventoryTab() {
                       style={{ color: '#38bdf8', textShadow: '0 0 10px rgba(56,189,248,0.6)' }}
                       className="text-[9px] font-black uppercase tracking-widest"
                     >
-                      Descripción del Producto
+                      Descripción del Producto / Ubicación
                     </span>
                   </div>
-                  {/* Sistema */}
-                  <div className="px-3 py-2.5 text-right border-r border-slate-800/80">
-                    <span
-                      style={{ color: '#818cf8', textShadow: '0 0 8px rgba(129,140,248,0.5)' }}
-                      className="text-[9px] font-black uppercase tracking-widest"
-                    >
-                      Sistema
-                    </span>
-                  </div>
+                  {/* Sistema (oculto en Conteo Ciego) */}
+                  {!isBlindCountMode && (
+                    <div className="px-3 py-2.5 text-right border-r border-slate-800/80">
+                      <span
+                        style={{ color: '#818cf8', textShadow: '0 0 8px rgba(129,140,248,0.5)' }}
+                        className="text-[9px] font-black uppercase tracking-widest"
+                      >
+                        Sistema
+                      </span>
+                    </div>
+                  )}
                   {/* Conteo Real */}
-                  <div className="px-3 py-2.5 text-center border-r border-slate-800/80">
+                  <div className={`px-3 py-2.5 text-center ${!isBlindCountMode ? 'border-r border-slate-800/80' : ''}`}>
                     <span
                       style={{ color: '#34d399', textShadow: '0 0 10px rgba(52,211,153,0.6)' }}
                       className="text-[9px] font-black uppercase tracking-widest"
                     >
-                      ✏ Conteo Real
+                      ✏ Conteo Físico
                     </span>
                   </div>
-                  {/* Diferencia */}
-                  <div className="px-3 py-2.5 text-right">
-                    <span
-                      style={{ color: '#f59e0b', textShadow: '0 0 8px rgba(245,158,11,0.5)' }}
-                      className="text-[9px] font-black uppercase tracking-widest"
-                    >
-                      Δ Diferencia
-                    </span>
-                  </div>
+                  {/* Diferencia (oculta en Conteo Ciego) */}
+                  {!isBlindCountMode && (
+                    <div className="px-3 py-2.5 text-right">
+                      <span
+                        style={{ color: '#f59e0b', textShadow: '0 0 8px rgba(245,158,11,0.5)' }}
+                        className="text-[9px] font-black uppercase tracking-widest"
+                      >
+                        Δ Diferencia
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* ── Cuerpo de la hoja de cálculo ── */}
@@ -3062,7 +3205,9 @@ export default function InventoryTab() {
                           key={row.sku}
                           className="grid gap-0 border-b transition-colors duration-100 group"
                           style={{
-                            gridTemplateColumns: '48px 120px 1fr 110px 150px 110px',
+                            gridTemplateColumns: isBlindCountMode
+                              ? '48px 120px 1fr 160px'
+                              : '48px 120px 1fr 110px 150px 110px',
                             borderColor: 'rgba(30,41,59,0.6)',
                             background: tieneConteo
                               ? `rgba(15,17,40,0.9)`
@@ -3094,22 +3239,29 @@ export default function InventoryTab() {
                             </span>
                           </div>
 
-                          {/* Descripción */}
-                          <div className="flex items-center px-4 py-2.5 border-r border-slate-800/40">
+                          {/* Descripción + Ubicación */}
+                          <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-r border-slate-800/40 min-w-0">
                             <span className="text-[11px] text-slate-300 font-medium truncate group-hover:text-white transition-colors">
                               {row.name}
                             </span>
+                            {row.location && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[9px] font-bold shrink-0">
+                                <MapPin size={9} /> {row.location}
+                              </span>
+                            )}
                           </div>
 
-                          {/* Sistema (Stock Teórico) */}
-                          <div className="flex items-center justify-end px-3 py-2.5 border-r border-slate-800/40">
-                            <span className="text-[11px] font-bold tabular-nums text-slate-400">
-                              {row.sistemaStock}
-                            </span>
-                          </div>
+                          {/* Sistema (oculto en Conteo Ciego) */}
+                          {!isBlindCountMode && (
+                            <div className="flex items-center justify-end px-3 py-2.5 border-r border-slate-800/40">
+                              <span className="text-[11px] font-bold tabular-nums text-slate-400">
+                                {row.sistemaStock}
+                              </span>
+                            </div>
+                          )}
 
                           {/* Conteo Real (Editable) */}
-                          <div className="flex items-center justify-center px-2 py-1.5 border-r border-slate-800/40">
+                          <div className={`flex items-center justify-center px-2 py-1.5 ${!isBlindCountMode ? 'border-r border-slate-800/40' : ''}`}>
                             <input
                               id={`conteo-${row.sku}`}
                               type="number"
@@ -3143,27 +3295,76 @@ export default function InventoryTab() {
                             />
                           </div>
 
-                          {/* Diferencia (Calculada) */}
-                          <div className="flex items-center justify-end px-3 py-2.5">
-                            {tieneConteo ? (
-                              <span
-                                className="text-[12px] font-black tabular-nums"
-                                style={{
-                                  color: colorDif,
-                                  textShadow: `0 0 10px ${glowDif}`,
-                                }}
-                              >
-                                {esSobrante ? '+' : ''}{row.diferencia}
-                              </span>
-                            ) : (
-                              <span className="text-[11px] font-bold text-slate-800">—</span>
-                            )}
-                          </div>
+                          {/* Diferencia (oculta en Conteo Ciego) */}
+                          {!isBlindCountMode && (
+                            <div className="flex items-center justify-end px-3 py-2.5">
+                              {tieneConteo ? (
+                                <span
+                                  className="text-[12px] font-black tabular-nums"
+                                  style={{
+                                    color: colorDif,
+                                    textShadow: `0 0 10px ${glowDif}`,
+                                  }}
+                                >
+                                  {esSobrante ? '+' : ''}{row.diferencia}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] font-bold text-slate-800">—</span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })
                   )}
                 </div>
+
+                {/* Modal de Autorización con PIN de Supervisor para Conteo Ciego */}
+                <Dialog open={showTomaPinDialog} onOpenChange={setShowTomaPinDialog}>
+                  <DialogContent className="sm:max-w-md rounded-2xl">
+                    <DialogHeader>
+                      <DialogTitle className="text-sm font-black flex items-center gap-2">
+                        <ShieldCheck size={16} className="text-indigo-500" />
+                        Confirmar Conteo Físico Ciego ({tomaFisicaStats.contados} ítems)
+                      </DialogTitle>
+                      <DialogDescription className="text-xs">
+                        Tu usuario opera en modo Conteo Ciego. Un Supervisor/Administrador puede aprobarlo ahora con su PIN Interno, o puedes enviarlo como pendiente de revisión.
+                      </DialogDescription>
+                    </DialogHeader>
+                    <div className="space-y-3 py-2">
+                      <div className="space-y-1.5">
+                        <Label className="text-[11px] font-bold">PIN Interno de Supervisor (opcional para aprobar al instante)</Label>
+                        <Input
+                          type="password"
+                          maxLength={8}
+                          value={supervisorPinInput}
+                          onChange={(e) => setSupervisorPinInput(e.target.value)}
+                          placeholder="••••"
+                          className="h-10 text-center font-mono text-base tracking-[6px]"
+                        />
+                      </div>
+                    </div>
+                    <DialogFooter className="flex-col sm:flex-row gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={tomaFisicaSaving}
+                        onClick={() => executeSaveTomaFisica({ status: 'PENDIENTE_APROBACION' })}
+                        className="h-9 rounded-xl text-xs font-bold"
+                      >
+                        Guardar Pendiente de Revisión
+                      </Button>
+                      <Button
+                        type="button"
+                        disabled={tomaFisicaSaving || supervisorPinInput.trim().length < 4}
+                        onClick={handleApproveBlindCountWithPin}
+                        className="h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold gap-1.5"
+                      >
+                        <Lock size={13} /> Aprobar con PIN
+                      </Button>
+                    </DialogFooter>
+                  </DialogContent>
+                </Dialog>
 
                 {/* ── Barra de pie / resumen ── */}
                 <div

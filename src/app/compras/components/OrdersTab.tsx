@@ -11,6 +11,7 @@ import {
   DollarSign,
   Eye,
   FileSpreadsheet,
+  Layers,
   Loader2,
   Package,
   Plus,
@@ -45,6 +46,14 @@ import {
   syncExternalSuppliersToDirectory,
 } from '@/lib/hacienda-sandbox';
 import { useBms } from '@/contexts/BmsContext';
+import StandbyCatalogPanel from '@/components/shared/StandbyCatalogPanel';
+import {
+  consumeQueuedStandbyItemsForPurchaseOrder,
+  loadStandbyCatalog,
+  normalizeStandbySku,
+  promoteStandbySkusToActiveRotation,
+  StandbyCatalogItem,
+} from '@/lib/standby-catalog';
 
 export interface PurchaseOrderItem {
   sku: string;
@@ -114,10 +123,16 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
   const [notes, setNotes] = useState('');
   const [includeIva, setIncludeIva] = useState(true);
 
-  // Paso 2: Buscador rápido bajo demanda en Supabase
+  // Subpestaña activa dentro de Orden de Compra
+  const [subTab, setSubTab] = useState<'ordenes' | 'catalogo'>('ordenes');
+  const [standbyCatalog, setStandbyCatalog] = useState<StandbyCatalogItem[]>([]);
+
+  // Paso 2: Buscador rápido bajo demanda en Supabase + Catálogo Bajo Pedido
   const [productQuery, setProductQuery] = useState('');
   const [searchingProducts, setSearchingProducts] = useState(false);
-  const [productResults, setProductResults] = useState<Array<{ sku: string; name: string; cost: number; stock: number }>>([]);
+  const [productResults, setProductResults] = useState<
+    Array<{ sku: string; name: string; cost: number; stock: number; isStandby?: boolean; supplierName?: string }>
+  >([]);
   const [orderItems, setOrderItems] = useState<PurchaseOrderItem[]>([]);
 
   // Agregar producto nuevo rápido (opcional)
@@ -183,9 +198,83 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
 
   useEffect(() => {
     loadInitialData();
+    loadStandbyCatalog().then(setStandbyCatalog).catch(() => {});
+
+    // Si vienen productos Bajo Pedido enviados desde Cotizaciones, precargarlos directo en la Orden
+    const queued = consumeQueuedStandbyItemsForPurchaseOrder();
+    if (queued && queued.items.length > 0) {
+      setSubTab('ordenes');
+      if (queued.supplierName && !supplierName) {
+        setSupplierName(queued.supplierName);
+      }
+      if (queued.sourceQuoteNumber) {
+        setNotes(`Pedido originado desde Cotización ${queued.sourceQuoteNumber}`);
+      }
+      setOrderItems((prev) => {
+        const next = [...prev];
+        for (const it of queued.items) {
+          const idx = next.findIndex((x) => normalizeStandbySku(x.sku) === normalizeStandbySku(it.sku));
+          if (idx >= 0) {
+            next[idx] = { ...next[idx], quantity: next[idx].quantity + Math.max(1, it.quantity || 1) };
+          } else {
+            next.push({
+              sku: normalizeStandbySku(it.sku),
+              name: it.name,
+              quantity: Math.max(1, it.quantity || 1),
+              cost: Number(it.cost || 0),
+              currentStock: 0,
+            });
+          }
+        }
+        return next;
+      });
+      toast({
+        title: `${queued.items.length} producto(s) Bajo Pedido cargados`,
+        description: queued.sourceQuoteNumber
+          ? `Traídos desde ${queued.sourceQuoteNumber}. Al emitir la orden pasarán a Rotación Activa.`
+          : 'Revisa proveedor y cantidades para emitir la orden.',
+      });
+    }
+
+    const onStandbyUpdated = () => {
+      loadStandbyCatalog().then(setStandbyCatalog).catch(() => {});
+    };
+    window.addEventListener('nexway:standby-catalog-updated', onStandbyUpdated);
+    return () => window.removeEventListener('nexway:standby-catalog-updated', onStandbyUpdated);
   }, []);
 
-  // Buscador de productos bajo demanda (solo 25 resultados -> instantáneo)
+  const handleAddStandbyItemsToOrder = (items: StandbyCatalogItem[]) => {
+    if (!items.length) return;
+    if (!supplierName.trim() && items[0]?.supplierName && items[0].supplierName !== 'PROVEEDOR GENERAL') {
+      setSupplierName(items[0].supplierName);
+    }
+    setOrderItems((prev) => {
+      const next = [...prev];
+      for (const item of items) {
+        const normSku = normalizeStandbySku(item.sku);
+        const existingIdx = next.findIndex((x) => normalizeStandbySku(x.sku) === normSku);
+        if (existingIdx >= 0) {
+          next[existingIdx] = { ...next[existingIdx], quantity: next[existingIdx].quantity + 1 };
+        } else {
+          next.push({
+            sku: normSku,
+            name: item.name,
+            quantity: 1,
+            cost: Number(item.cost || 0),
+            currentStock: 0,
+          });
+        }
+      }
+      return next;
+    });
+    setSubTab('ordenes');
+    toast({
+      title: `${items.length} producto(s) agregados a la Orden`,
+      description: 'Cuando emitas esta Orden de Compra se activarán automáticamente en Rotación de Inventario.',
+    });
+  };
+
+  // Buscador de productos bajo demanda (Inventario maestro + Catálogo Bajo Pedido)
   const handleSearchProducts = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const q = productQuery.trim();
@@ -217,14 +306,36 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
         });
       }
 
-      setProductResults(
-        rows.map((r: any) => ({
+      const invSkuSet = new Set(rows.map((r: any) => normalizeStandbySku(r.sku)));
+      const qUp = q.toUpperCase();
+      const standbyMatches = standbyCatalog
+        .filter(
+          (st) =>
+            !invSkuSet.has(normalizeStandbySku(st.sku)) &&
+            (st.sku.toUpperCase().includes(qUp) ||
+              st.name.toUpperCase().includes(qUp) ||
+              st.supplierName.toUpperCase().includes(qUp))
+        )
+        .slice(0, 15)
+        .map((st) => ({
+          sku: st.sku,
+          name: st.name,
+          cost: Number(st.cost || 0),
+          stock: 0,
+          isStandby: st.status === 'EN_ESPERA',
+          supplierName: st.supplierName,
+        }));
+
+      setProductResults([
+        ...rows.map((r: any) => ({
           sku: r.sku,
           name: r.name || r.sku,
           cost: Number(r.cost ?? (r.price ? r.price * 0.7 : 0)),
-          stock: Number((stockBySku[r.sku] || 0).toFixed(2))
-        }))
-      );
+          stock: Number((stockBySku[r.sku] || 0).toFixed(2)),
+          isStandby: false,
+        })),
+        ...standbyMatches,
+      ]);
     } catch {
       toast({ variant: 'destructive', title: 'Error buscando catálogo' });
     } finally {
@@ -312,14 +423,24 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
 
       if (error) throw error;
 
+      // Opción A: si se pidió al menos 1 producto del Catálogo Bajo Pedido, pasarlo a Rotación Activa
+      const promoResult = await promoteStandbySkusToActiveRotation({
+        items: orderItems.map((it) => ({ sku: it.sku, name: it.name, cost: it.cost })),
+        orderCode,
+      }).catch(() => ({ promotedSkus: [] as string[], totalMatched: 0 }));
+
       toast({
         title: `Orden ${orderCode} Emitida ✓`,
-        description: `Proveedor: ${supplierName.trim()} · Total: $${totalOrder.toFixed(2)}`
+        description:
+          promoResult.promotedSkus.length > 0
+            ? `Proveedor: ${supplierName.trim()} · Total: $${totalOrder.toFixed(2)} · ${promoResult.promotedSkus.length} producto(s) activado(s) en Rotación de Inventario.`
+            : `Proveedor: ${supplierName.trim()} · Total: $${totalOrder.toFixed(2)}`,
       });
 
       setOrderItems([]);
       setNotes('');
       await loadInitialData();
+      loadStandbyCatalog().then(setStandbyCatalog).catch(() => {});
       auditSystem().catch(() => {});
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Error al emitir orden', description: err?.message });
@@ -483,8 +604,63 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
     });
   }, [orders, searchOrders, statusFilter]);
 
+  const standbyEnEsperaCount = useMemo(
+    () => standbyCatalog.filter((c) => c.status === 'EN_ESPERA').length,
+    [standbyCatalog]
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* SUBPESTAÑAS: ÓRDENES DE COMPRA vs CATÁLOGO BAJO PEDIDO */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-muted/60 border border-border">
+          <button
+            type="button"
+            onClick={() => setSubTab('ordenes')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              subTab === 'ordenes'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <ClipboardList size={13} /> Órdenes de Compra ({orders.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('catalogo')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              subTab === 'catalogo'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Layers size={13} /> Catálogo Bajo Pedido (Pre-cargado)
+            {standbyEnEsperaCount > 0 && (
+              <span
+                className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                  subTab === 'catalogo' ? 'bg-white/20 text-white' : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                {standbyEnEsperaCount}
+              </span>
+            )}
+          </button>
+        </div>
+        <span className="text-[11px] text-muted-foreground font-medium">
+          {subTab === 'catalogo'
+            ? 'Los productos En Espera pasan a Rotación de Inventario automáticamente al pedirlos 1 vez.'
+            : 'También puedes buscar productos del Catálogo Bajo Pedido directo en el Paso 2.'}
+        </span>
+      </div>
+
+      {subTab === 'catalogo' ? (
+        <StandbyCatalogPanel
+          mode="orders"
+          suppliers={suppliers}
+          onSelectForOrder={handleAddStandbyItemsToOrder}
+        />
+      ) : (
+        <>
       {/* KPIs SUPERIORES */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <Card className="bg-card border-border rounded-2xl shadow-sm">
@@ -683,9 +859,16 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
                       className="w-full text-left px-3 py-2 hover:bg-muted/60 flex items-center justify-between gap-2 text-xs"
                     >
                       <div className="min-w-0">
-                        <div className="font-bold text-foreground truncate">{p.name}</div>
+                        <div className="font-bold text-foreground truncate flex items-center gap-1.5">
+                          <span className="truncate">{p.name}</span>
+                          {p.isStandby && (
+                            <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-[9px] font-black uppercase">
+                              Bajo Pedido · Sin Rotación
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[10px] font-mono text-muted-foreground">
-                          SKU: {p.sku} • Stock actual: {p.stock}
+                          SKU: {p.sku} • {p.isStandby ? `Proveedor: ${p.supplierName || 'Catálogo'}` : `Stock actual: ${p.stock}`}
                         </div>
                       </div>
                       <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 shrink-0">
@@ -1056,6 +1239,8 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
           )}
         </DialogContent>
       </Dialog>
+        </>
+      )}
     </div>
   );
 }

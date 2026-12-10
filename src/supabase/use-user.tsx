@@ -77,6 +77,76 @@ export function hasPermission(
   return allowed.includes(rawMod) || allowed.includes(canonicalMod);
 }
 
+const DEFAULT_ROLE_TABS: Record<string, string[]> = {
+  bodeguero: [
+    'logistica_inventario',
+    'logistica_fraccionamiento',
+    'logistica_produccion',
+    'logistica_traslados',
+  ],
+  motociclista: [
+    'logistica_inventario',
+    'logistica_traslados',
+  ],
+  sub_encargado: [
+    'logistica_inventario',
+    'logistica_fraccionamiento',
+    'logistica_produccion',
+    'logistica_traslados',
+    'logistica_kardex-valued',
+  ],
+  encargado: [
+    'logistica_inventario',
+    'logistica_bodegas',
+    'logistica_fraccionamiento',
+    'logistica_produccion',
+    'logistica_traslados',
+    'logistica_kardex-valued',
+    'logistica_ver_costos_precios',
+    'logistica_aprobar_ajustes',
+  ],
+  compras: [
+    'logistica_inventario',
+    'logistica_fraccionamiento',
+    'logistica_produccion',
+    'logistica_traslados',
+    'logistica_kardex-valued',
+    'logistica_ver_costos_precios',
+  ],
+};
+
+export function hasTabPermission(
+  role: string | null | undefined,
+  moduleId: string,
+  tabId: string,
+  customPermissions?: { modules: string[]; tabs: string[] } | null
+): boolean {
+  if (isAdminRole(role)) return true;
+  const rawMod = (moduleId || '').toLowerCase().trim();
+  const canonicalMod = MODULE_ALIAS_TO_CANONICAL[rawMod] || rawMod;
+  const rawTab = (tabId || '').toLowerCase().trim();
+  const compositeKey = `${canonicalMod}_${rawTab}`;
+
+  // Si el usuario tiene permisos personalizados de pestañas definidos en Control de Usuarios, respetar exactamente sus casillas
+  if (customPermissions && Array.isArray(customPermissions.tabs) && customPermissions.tabs.length > 0) {
+    const normalizedTabs = customPermissions.tabs.map((t) => String(t || '').toLowerCase().trim());
+    return normalizedTabs.includes(compositeKey) || normalizedTabs.includes(`${rawMod}_${rawTab}`);
+  }
+
+  // Fallback seguro por rol cuando no hay casillas personalizadas
+  if (!role) return false;
+  const safeRole = role.toLowerCase().trim();
+  const roleDefaults = DEFAULT_ROLE_TABS[safeRole];
+  if (roleDefaults) {
+    return roleDefaults.includes(compositeKey);
+  }
+  // Para otros roles con acceso al módulo pero sin preset específico: permitir pestañas operativas básicas, nunca sensibles
+  if (rawTab === 'bodegas' || rawTab === 'ver_costos_precios' || rawTab === 'aprobar_ajustes' || rawTab === 'kardex-valued') {
+    return false;
+  }
+  return hasPermission(role, canonicalMod, customPermissions);
+}
+
 export function getTenantName(): string | null {
   if (typeof window !== 'undefined') {
     return window.localStorage.getItem('nexway_tenant');

@@ -60,6 +60,7 @@ import {
 import { buildDteV2Document } from '@/lib/dte/schemas-v2';
 import { logAuditEvent } from '@/lib/audit-trail';
 import { useBms, logNexbotEvent } from '@/contexts/BmsContext';
+import { loadStandbyExcludedSkuSet } from '@/lib/standby-catalog';
 
 const RECENT_DRIVERS_STORAGE_KEY = 'nexway_recent_transfer_drivers';
 const PRESET_DRIVERS = [
@@ -133,6 +134,7 @@ export default function TransfersTab() {
   // Datos Generales
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
+  const [standbyExcludedSkus, setStandbyExcludedSkus] = useState<Set<string>>(new Set());
   const [stockMap, setStockMap] = useState<Record<string, number>>({}); // sku::warehouse_id -> qty
   const [hasWarehouseStockRows, setHasWarehouseStockRows] = useState<boolean>(false);
   const [transfers, setTransfers] = useState<TransferCircuitRecord[]>([]);
@@ -260,6 +262,7 @@ export default function TransfersTab() {
     loadData();
     resolveActiveOperator();
     loadPickingDrafts();
+    loadStandbyExcludedSkuSet().then(setStandbyExcludedSkus).catch(() => {});
     if (typeof window !== 'undefined') {
       try {
         const rawDrivers = localStorage.getItem(RECENT_DRIVERS_STORAGE_KEY);
@@ -1229,6 +1232,7 @@ export default function TransfersTab() {
     const list: ReplenishmentSuggestion[] = [];
 
     products.forEach(p => {
+      if (standbyExcludedSkus.has(String(p?.sku || '').trim().toUpperCase())) return;
       warehouses.forEach(w => {
         const stockActual = getStockInWarehouse(p.sku, w.id);
         const minStock = Number(p.min_stock || 5);
@@ -1279,7 +1283,7 @@ export default function TransfersTab() {
       if (b.sourceAvailableStock > 0 && a.sourceAvailableStock <= 0) return 1;
       return a.stock_actual - b.stock_actual;
     });
-  }, [products, warehouses, stockMap, hasWarehouseStockRows]);
+  }, [products, warehouses, stockMap, hasWarehouseStockRows, standbyExcludedSkus]);
 
   const filteredReplenishmentSuggestions = useMemo(() => {
     if (restockDestFilter === 'ALL') return replenishmentSuggestions;
@@ -2538,6 +2542,17 @@ export default function TransfersTab() {
                               <div className={`text-sm font-bold ${isChecked ? 'text-emerald-700 dark:text-emerald-300' : 'text-foreground'}`}>
                                 {it.name}
                               </div>
+                              {(() => {
+                                const prodInfo = products.find(
+                                  (pr) => String(pr?.sku || '').trim().toUpperCase() === String(it.sku || '').trim().toUpperCase()
+                                );
+                                const loc = String(prodInfo?.location || '').trim();
+                                return loc ? (
+                                  <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 text-[10px] font-black">
+                                    <MapPin className="h-3 w-3" /> Ubicación: {loc}
+                                  </span>
+                                ) : null;
+                              })()}
                             </td>
                             <td className="py-3.5 px-4 text-center font-mono text-xs text-muted-foreground">
                               {stockAvail} uds

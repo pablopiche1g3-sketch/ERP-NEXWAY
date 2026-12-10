@@ -35,6 +35,7 @@ export interface TenantPlan {
   storage_limit_mb: number;
   max_branches: number;
   max_users: number;
+  max_devices: number;
 
   updated_at?: string;
 }
@@ -53,6 +54,7 @@ export interface TenantWithPlanAndUsage {
   usage: TenantUsage;
   usersCount?: number;
   branchesCount?: number;
+  activeDevicesCount?: number;
 }
 
 export type PlanTemplateFields = Omit<TenantPlan, 'tenant_id' | 'status' | 'expires_at' | 'updated_at'>;
@@ -71,6 +73,7 @@ export const PLAN_TEMPLATES: Record<PlanCode, PlanTemplateFields> = {
     storage_limit_mb: 0,
     max_branches: 2,
     max_users: 5,
+    max_devices: 3,
   },
   FULL: {
     plan_code: 'FULL',
@@ -85,6 +88,7 @@ export const PLAN_TEMPLATES: Record<PlanCode, PlanTemplateFields> = {
     storage_limit_mb: 5000,
     max_branches: 10,
     max_users: 25,
+    max_devices: 15,
   },
   CUSTOM: {
     plan_code: 'CUSTOM',
@@ -99,6 +103,7 @@ export const PLAN_TEMPLATES: Record<PlanCode, PlanTemplateFields> = {
     storage_limit_mb: 1000,
     max_branches: 3,
     max_users: 10,
+    max_devices: 10,
   },
 };
 
@@ -110,6 +115,7 @@ export function createDefaultFullPlan(tenantId = DEFAULT_TENANT_ID): TenantPlan 
     storage_limit_mb: 10000,
     max_branches: 20,
     max_users: 50,
+    max_devices: 25,
     status: 'ACTIVE',
     expires_at: null,
   };
