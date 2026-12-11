@@ -18,11 +18,11 @@ const OrdersTab = dynamic(() => import('./components/OrdersTab'), {
   ),
 });
 
-const GmailClient = dynamic(() => import('@/components/shared/GmailClient'), {
+const UnifiedMailHub = dynamic(() => import('@/components/shared/UnifiedMailHub'), {
   ssr: false,
   loading: () => (
     <div className="py-16 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-      <Loader2 className="h-4 w-4 animate-spin text-red-500" /> Cargando Bandeja Gmail...
+      <Loader2 className="h-4 w-4 animate-spin text-indigo-500" /> Cargando Bandeja DTE...
     </div>
   ),
 });
@@ -89,9 +89,9 @@ function ComprasContent() {
               </TabsTrigger>
               <TabsTrigger
                 value="gmail"
-                className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-red-600 data-[state=active]:text-white transition-all"
+                className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
               >
-                Bandeja Gmail
+                Bandeja DTE
               </TabsTrigger>
               <TabsTrigger
                 value="especiales"
@@ -119,7 +119,7 @@ function ComprasContent() {
           />
         </TabsContent>
         <TabsContent value="gmail" className="m-0 p-0 outline-none w-full">
-          <GmailClient context="compras" onImportDteToPurchase={handleImportDteFromGmail} />
+          <UnifiedMailHub context="compras" onImportDteToPurchase={handleImportDteFromGmail} />
         </TabsContent>
         <TabsContent value="especiales" className="m-0 outline-none w-full">
           <FiscalSpecialDocsTab />

@@ -31,6 +31,8 @@ import {
   Check
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { getAuthHeadersClient, sendDocumentEmailClient } from '@/lib/mail/client-mail';
+import type { TenantMailConfig } from '@/lib/mail/mail-service';
 
 export interface DteEmailSalePayload {
   correlative: string;
@@ -68,12 +70,12 @@ export function DteEmailSimulationModal({
   const [customNote, setCustomNote] = useState('');
   const [activeTab, setActiveTab] = useState<'preview' | 'json' | 'logs'>('preview');
   
-  // Simulation & real Gmail states
+  // Unified Mail states (Resend Live / Simulation)
   const [sendingStep, setSendingStep] = useState<'IDLE' | 'SIGNING' | 'TRANSMITTING_MH' | 'SENDING_SMTP' | 'SENT'>('IDLE');
   const [transmissionLog, setTransmissionLog] = useState<string[]>([]);
   const [copiedJson, setCopiedJson] = useState(false);
-  const [gmailConnected, setGmailConnected] = useState<boolean>(false);
-  const [gmailAccountEmail, setGmailAccountEmail] = useState<string>('');
+  const [mailConfig, setMailConfig] = useState<TenantMailConfig | null>(null);
+  const [lastPdfBase64, setLastPdfBase64] = useState<string | null>(null);
 
   // Derived DTE Metadata
   const codigoGeneracion = React.useMemo(() => {
@@ -92,22 +94,25 @@ export function DteEmailSimulationModal({
     if (saleData && open) {
       setRecipientEmail(saleData.customerEmail || '');
       const docLabel = saleData.docType === 'CCF' ? 'Comprobante de Crédito Fiscal (DTE-03)' : 'Factura Electrónica (DTE-01)';
-      setSubject(`Documento Tributario Electrónico: ${saleData.correlative} - ${docLabel} | NEXWAY ERP`);
-      setCustomNote('Adjunto encontrará el detalle de su Documento Tributario Electrónico y el archivo estructurado (JSON) emitido desde ERP NEXWAY.');
+      setSubject(`Documento Tributario Electrónico: ${saleData.correlative} - ${docLabel}`);
+      setCustomNote('Adjunto encontrará la representación visual (.PDF) y el archivo fiscal estructurado (.JSON) de su Documento Tributario Electrónico.');
       setSendingStep('IDLE');
       setTransmissionLog([]);
+      setLastPdfBase64(null);
       setActiveTab('preview');
 
-      fetch('/api/gmail/status', { cache: 'no-store' })
+      getAuthHeadersClient()
+        .then((headers) => fetch('/api/mail/config', { cache: 'no-store', headers }))
         .then((r) => r.json())
-        .then((st) => {
-          setGmailConnected(Boolean(st?.connected));
-          setGmailAccountEmail(st?.email || '');
+        .then((res) => {
+          if (res?.config) {
+            setMailConfig(res.config);
+            setSubject(
+              `${docLabel} ${saleData.correlative} — ${res.config.company_name || 'ERP NEXWAY'}`
+            );
+          }
         })
-        .catch(() => {
-          setGmailConnected(false);
-          setGmailAccountEmail('');
-        });
+        .catch(() => setMailConfig(null));
     }
   }, [saleData, open]);
 
@@ -116,6 +121,11 @@ export function DteEmailSimulationModal({
   const subtotalNeto = saleData.total / 1.13;
   const ivaAmount = saleData.total - subtotalNeto;
   const fechaEmision = saleData.timestamp ? new Date(saleData.timestamp).toLocaleString('es-SV') : new Date().toLocaleString('es-SV');
+  const activeCompanyName = mailConfig?.company_name || 'ERP NEXWAY';
+  const activeLegalName = mailConfig?.legal_name || activeCompanyName;
+  const activeNit = mailConfig?.nit || '0000-000000-000-0';
+  const activeNrc = mailConfig?.nrc || 'N/D';
+  const activeFromDisplay = `"${activeCompanyName}" <${mailConfig?.from_address || 'dte@nexway-erp.com'}>`;
 
   // Official MH El Salvador DTE JSON Structure (v1/v3)
   const officialDteJson = {
@@ -133,14 +143,12 @@ export function DteEmailSimulationModal({
     },
     selloRecepcionMH: selloRecepcion,
     emisor: {
-      nit: '0614-150890-102-1',
-      nrc: '309148-2',
-      nombre: 'NEXWAY ERP S.A. DE C.V.',
-      codActividad: '46632',
-      descActividad: 'Venta al por mayor de pinturas, barnices y productos conexos',
-      nombreComercial: 'ERP NEXWAY',
-      establecimiento: 'Casa Matriz San Salvador',
-      correo: 'facturacion.dte@nexway.com.sv'
+      nit: activeNit,
+      nrc: activeNrc,
+      nombre: activeLegalName,
+      nombreComercial: activeCompanyName,
+      establecimiento: mailConfig?.address || 'Casa Matriz',
+      correo: mailConfig?.reply_to_email || mailConfig?.from_address || 'dte@nexway-erp.com'
     },
     receptor: {
       nombre: saleData.customerName || 'Consumidor Final',
@@ -193,112 +201,69 @@ export function DteEmailSimulationModal({
     setTransmissionLog([]);
     const addLog = (msg: string) => setTransmissionLog(prev => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`]);
 
-    // Step 1: Signing
+    // Step 1: Preparing fiscal payload
     setSendingStep('SIGNING');
-    addLog('Iniciando motor de firma electrónica JWS (Certificado Activo NIT 0614-150890-102-1)...');
-    await new Promise(r => setTimeout(r, 600));
-    addLog(`Documento firmado exitosamente. Código de Generación: ${codigoGeneracion}`);
+    addLog(`Preparando DTE de ${activeCompanyName} (NIT ${activeNit})...`);
+    addLog(`Código de Generación: ${codigoGeneracion}`);
 
-    // Step 2: MH Validation
+    // Step 2: Generating PDF + JSON
     setSendingStep('TRANSMITTING_MH');
-    addLog('Validando sello de recepción con Ministerio de Hacienda (Ambiente Simulación 00)...');
-    await new Promise(r => setTimeout(r, 700));
-    addLog(`Sello MH Verificado: ${selloRecepcion}`);
+    addLog('Generando adjunto binario PDF + JSON fiscal oficial en el servidor...');
 
-    // Step 3: Real Gmail API Dispatch with DTE JSON attachment
+    // Step 3: Dispatching via Unified Mail Service (Resend Live / Simulation)
     setSendingStep('SENDING_SMTP');
-    addLog(`Empaquetando correo HTML + adjunto oficial ${saleData.correlative}_DTE.json...`);
-
-    const itemsRowsHtml = (saleData.items || [])
-      .map(
-        (it, idx) => `
-        <tr>
-          <td style="padding:6px 8px;border:1px solid #e2e8f0;text-align:center;">${idx + 1}</td>
-          <td style="padding:6px 8px;border:1px solid #e2e8f0;">${it.name}</td>
-          <td style="padding:6px 8px;border:1px solid #e2e8f0;text-align:right;">${it.quantity}</td>
-          <td style="padding:6px 8px;border:1px solid #e2e8f0;text-align:right;">$${Number(it.price || 0).toFixed(2)}</td>
-          <td style="padding:6px 8px;border:1px solid #e2e8f0;text-align:right;font-weight:bold;">$${(Number(it.price || 0) * Number(it.quantity || 0)).toFixed(2)}</td>
-        </tr>`
-      )
-      .join('');
-
-    const htmlEmailBody = `
-      <div style="font-family: Arial, sans-serif; max-width: 640px; margin: 0 auto; border: 1px solid #cbd5e1; border-radius: 12px; overflow: hidden; background: #ffffff;">
-        <div style="background: #1e1b4b; color: white; padding: 20px; text-align: center;">
-          <h2 style="margin: 0; font-size: 18px;">NEXWAY ERP — Facturación Electrónica (DTE)</h2>
-          <p style="margin: 4px 0 0 0; font-size: 12px; opacity: 0.85;">${saleData.docType === 'CCF' ? 'Comprobante de Crédito Fiscal (DTE-03)' : 'Factura de Consumidor Final (DTE-01)'}</p>
-        </div>
-        <div style="padding: 22px; color: #0f172a; font-size: 13px;">
-          <p>Estimado(a) <strong>${saleData.customerName}</strong>,</p>
-          <p>${customNote}</p>
-          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; margin: 14px 0; font-size: 12px;">
-            <p style="margin: 3px 0;"><strong>Número de Control:</strong> ${saleData.correlative}</p>
-            <p style="margin: 3px 0;"><strong>Código de Generación:</strong> ${codigoGeneracion}</p>
-            <p style="margin: 3px 0;"><strong>Sello de Recepción:</strong> ${selloRecepcion}</p>
-            <p style="margin: 3px 0;"><strong>Fecha de Emisión:</strong> ${fechaEmision}</p>
-          </div>
-          <table style="width:100%;border-collapse:collapse;font-size:12px;margin:14px 0;">
-            <thead>
-              <tr style="background:#f1f5f9;">
-                <th style="padding:6px 8px;border:1px solid #cbd5e1;width:32px;">#</th>
-                <th style="padding:6px 8px;border:1px solid #cbd5e1;text-align:left;">Descripción</th>
-                <th style="padding:6px 8px;border:1px solid #cbd5e1;text-align:right;width:55px;">Cant.</th>
-                <th style="padding:6px 8px;border:1px solid #cbd5e1;text-align:right;width:75px;">P. Unit</th>
-                <th style="padding:6px 8px;border:1px solid #cbd5e1;text-align:right;width:80px;">Total</th>
-              </tr>
-            </thead>
-            <tbody>${itemsRowsHtml}</tbody>
-          </table>
-          <div style="text-align:right;font-size:13px;margin-top:10px;">
-            <div>Subtotal Gravado: <strong>$${subtotalNeto.toFixed(2)}</strong></div>
-            <div>IVA (13%): <strong>$${ivaAmount.toFixed(2)}</strong></div>
-            <div style="font-size:16px;color:#312e81;margin-top:4px;"><strong>TOTAL A PAGAR: $${saleData.total.toFixed(2)} USD</strong></div>
-          </div>
-          <p style="font-size: 11px; color: #64748b; margin-top: 18px;">Se adjunta el archivo estructurado <strong>${saleData.correlative}_DTE.json</strong>.</p>
-        </div>
-      </div>
-    `;
-
-    const jsonString = JSON.stringify(officialDteJson, null, 2);
-    const jsonBase64 = typeof window !== 'undefined'
-      ? btoa(unescape(encodeURIComponent(jsonString)))
-      : '';
+    addLog(`Remitente: ${activeFromDisplay}${mailConfig?.reply_to_email ? ` · Reply-To: ${mailConfig.reply_to_email}` : ''}`);
 
     try {
-      const res = await fetch('/api/gmail/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          to: recipientEmail.trim(),
-          cc: ccEmail.trim() || undefined,
-          subject,
-          message: htmlEmailBody,
-          attachments: [
-            {
-              filename: `${saleData.correlative}_DTE.json`,
-              mimeType: 'application/json',
-              contentBase64: jsonBase64
-            }
-          ]
-        })
+      const data = await sendDocumentEmailClient({
+        to: recipientEmail.trim(),
+        cc: ccEmail.trim() || undefined,
+        subject,
+        docCategory: 'DTE_VENTA',
+        docType: saleData.docType,
+        correlative: saleData.correlative,
+        codigoGeneracion,
+        selloRecepcion,
+        fechaEmision,
+        customerName: saleData.customerName,
+        customerNit: saleData.customerNit,
+        customerNrc: saleData.customerNrc,
+        paymentMethod: saleData.paymentMethod,
+        customNote,
+        items: saleData.items || [],
+        subtotal: subtotalNeto,
+        iva: ivaAmount,
+        total: saleData.total,
+        officialDteJson,
+        returnPdfBase64: true,
       });
 
-      const data = await res.json();
-      if (!res.ok) {
+      if (!data.ok) {
         setSendingStep('IDLE');
-        addLog(`❌ Error Gmail API (${res.status}): ${data?.error || 'No se pudo enviar'}`);
+        addLog(`❌ Error de envío: ${data.error || 'No se pudo enviar el correo'}`);
         toast({
           variant: 'destructive',
-          title: res.status === 401 ? 'Conecta tu Gmail primero' : 'Error al enviar correo',
-          description: data?.error || 'Haz clic en "Conectar Gmail" abajo para autorizar el envío real.'
+          title: 'Error al enviar correo DTE',
+          description: data.error || 'Verifica la configuración de correo o tu cuota mensual.'
         });
         return;
       }
 
-      addLog(`✓ Correo REAL entregado vía Gmail API (${data.from || 'Gmail'}) -> ID: ${data.id || 'OK'}`);
+      if (data.pdfBase64) setLastPdfBase64(data.pdfBase64);
+      if (data.quota && mailConfig) {
+        setMailConfig({
+          ...mailConfig,
+          emails_sent_count: data.quota.used,
+          mail_monthly_limit: data.quota.limit,
+        });
+      }
+
+      const modeLabel = data.mode === 'live' ? 'RESEND LIVE' : 'MODO SIMULACIÓN';
+      addLog(`✓ Adjuntos generados: ${data.pdfFilename || 'DTE.pdf'} + ${data.jsonFilename || 'DTE.json'}`);
+      addLog(`✓ Despachado vía ${modeLabel} -> ID: ${data.id || 'OK'}`);
     } catch (e: any) {
       setSendingStep('IDLE');
-      addLog(`❌ Error de red: ${e?.message || 'No se pudo contactar /api/gmail/send'}`);
+      addLog(`❌ Error de red: ${e?.message || 'No se pudo contactar /api/mail/send'}`);
       toast({
         variant: 'destructive',
         title: 'Error de conexión',
@@ -329,8 +294,11 @@ export function DteEmailSimulationModal({
 
     setSendingStep('SENT');
     toast({
-      title: '✉️ Factura DTE Enviada por Correo',
-      description: `Se envió ${saleData.correlative} (PDF + JSON) a ${recipientEmail} exitosamente.`
+      title: mailConfig?.mail_mode === 'live' ? '✉️ Factura DTE Enviada (PDF + JSON)' : '🧪 Envío DTE Simulado (PDF + JSON)',
+      description:
+        mailConfig?.mail_mode === 'live'
+          ? `Se envió ${saleData.correlative} (PDF + JSON) a ${recipientEmail} vía Resend.`
+          : `Se simuló el envío de ${saleData.correlative} (PDF + JSON) a ${recipientEmail}. Activa Modo Live en Correo para entrega real.`
     });
   };
 
@@ -589,13 +557,14 @@ export function DteEmailSimulationModal({
             {/* TAB 1: VISTA PREVIA VISUAL DEL CORREO Y REPRESENTACIÓN GRÁFICA */}
             <TabsContent value="preview" className="pt-3 outline-none">
               <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-950 shadow-inner">
-                {/* Cabecera del Correo Simulado */}
+                {/* Cabecera del Correo */}
                 <div className="bg-slate-100 dark:bg-slate-900 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400 flex flex-wrap justify-between gap-2">
                   <div>
-                    <strong>De:</strong> Facturación Electrónica NexWay &lt;facturacion.dte@nexway.com.sv&gt; &bull; <strong>Para:</strong> {recipientEmail}
+                    <strong>De:</strong> {activeFromDisplay} &bull; <strong>Para:</strong> {recipientEmail || 'Sin correo'}
+                    {mailConfig?.reply_to_email ? <> &bull; <strong>Responder a:</strong> {mailConfig.reply_to_email}</> : null}
                   </div>
                   <div className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                    <ShieldCheck className="h-3.5 w-3.5" /> Firma Electrónica Activa
+                    <ShieldCheck className="h-3.5 w-3.5" /> Adjunta PDF + JSON
                   </div>
                 </div>
 
@@ -605,13 +574,13 @@ export function DteEmailSimulationModal({
                   <div className="flex flex-col sm:flex-row justify-between items-start gap-4 border-b-2 border-indigo-900 dark:border-indigo-500/40 pb-4">
                     <div>
                       <div className="text-lg font-black tracking-tight text-indigo-950 dark:text-white">
-                        NEXWAY ERP S.A. DE C.V.
+                        {activeCompanyName}
                       </div>
                       <div className="text-xs text-slate-500">
-                        Especialistas en Pinturas, Recubrimientos e Insumos Industriales
+                        {activeLegalName}
                       </div>
                       <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 mt-1">
-                        NIT: 0614-150890-102-1 &bull; NRC: 309148-2
+                        NIT: {activeNit} &bull; NRC: {activeNrc}
                       </div>
                     </div>
 
@@ -712,24 +681,37 @@ export function DteEmailSimulationModal({
 
         {/* Footer */}
         <DialogFooter className="px-6 py-4 bg-muted/40 border-t border-border/60 flex flex-col sm:flex-row items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2 w-full sm:w-auto">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <Button variant="outline" onClick={() => onOpenChange(false)} className="rounded-xl h-10 text-xs font-bold">
               Cerrar
             </Button>
-            {gmailConnected ? (
+            {mailConfig?.mail_mode === 'live' && mailConfig?.resend_configured ? (
               <Badge variant="outline" className="h-8 px-2.5 text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30">
-                ✓ Gmail: {gmailAccountEmail || 'Conectado'}
+                ● Resend Live ({mailConfig.emails_sent_count}/{mailConfig.mail_monthly_limit} mes)
               </Badge>
             ) : (
+              <Badge variant="outline" className="h-8 px-2.5 text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30">
+                ● Modo Simulación {mailConfig ? `(${mailConfig.emails_sent_count}/${mailConfig.mail_monthly_limit})` : ''}
+              </Badge>
+            )}
+            {lastPdfBase64 && (
               <Button
                 type="button"
                 variant="outline"
+                size="sm"
                 onClick={() => {
-                  window.location.href = '/api/gmail/auth?returnTo=/billing';
+                  const bytes = Uint8Array.from(atob(lastPdfBase64), (c) => c.charCodeAt(0));
+                  const blob = new Blob([bytes], { type: 'application/pdf' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${saleData.correlative}_DTE.pdf`;
+                  a.click();
+                  URL.revokeObjectURL(url);
                 }}
-                className="rounded-xl h-10 text-xs font-bold border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 gap-1.5"
+                className="rounded-xl h-8 text-[11px] font-bold gap-1"
               >
-                <Mail className="h-3.5 w-3.5" /> Conectar Gmail
+                <Download className="h-3.5 w-3.5" /> Descargar PDF
               </Button>
             )}
           </div>
@@ -742,12 +724,16 @@ export function DteEmailSimulationModal({
             >
               {sendingStep !== 'IDLE' && sendingStep !== 'SENT' ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" /> Enviando vía Gmail...
+                  <Loader2 className="h-4 w-4 animate-spin" /> Generando PDF + Enviando...
                 </>
               ) : (
                 <>
                   <Send className="h-4 w-4" />
-                  {sendingStep === 'SENT' ? 'Reenviar Correo con DTE' : 'Enviar Factura DTE Real (Gmail)'}
+                  {sendingStep === 'SENT'
+                    ? 'Reenviar DTE (PDF + JSON)'
+                    : mailConfig?.mail_mode === 'live'
+                    ? 'Enviar Factura DTE (PDF + JSON)'
+                    : 'Enviar / Simular DTE (PDF + JSON)'}
                 </>
               )}
             </Button>

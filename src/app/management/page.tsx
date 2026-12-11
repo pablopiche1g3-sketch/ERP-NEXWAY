@@ -59,7 +59,7 @@ import BmsCommandCenterTab from './components/BmsCommandCenterTab';
 import ApprovalsAndAuditTab from './components/ApprovalsAndAuditTab';
 import PerformanceThemesTab from './components/PerformanceThemesTab';
 import UserAccessManagementTab from './components/UserAccessManagementTab';
-import GmailClient from '@/components/shared/GmailClient';
+import UnifiedMailHub from '@/components/shared/UnifiedMailHub';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
@@ -1575,7 +1575,7 @@ export default function ManagementPage() {
                   <TabsTrigger value="branches" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-blue-600 text-xs">Sucursales, Bodegas y Cajas</TabsTrigger>
                   <TabsTrigger value="print-designer" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-blue-600 text-xs">Diseñador Impresión</TabsTrigger>
                   <TabsTrigger value="documental" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-blue-600 text-xs">Bóveda Documental</TabsTrigger>
-                  <TabsTrigger value="gmail" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-red-500 text-xs">Auditoría Gmail</TabsTrigger>
+                  <TabsTrigger value="gmail" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-500 text-xs">Correo DTE</TabsTrigger>
                 </>
               )}
               {activeGroup === 'users' && (
@@ -1621,8 +1621,8 @@ export default function ManagementPage() {
                   desc: 'Archivo central de DTE JSON, PDFs emitidos y respaldos tributarios.',
                 },
                 gmail: {
-                  title: 'Auditoría Gmail',
-                  desc: 'Revisión y sincronización de correos con DTE recibidos de proveedores.',
+                  title: 'Correo Unificado DTE (Salida y Entrada)',
+                  desc: 'Alias receptor único de compras, modo Live/Simulación, cuota mensual y auditoría de envíos PDF + JSON.',
                 },
                 permissions: {
                   title: 'Control de Usuarios, PIN y Accesos',
@@ -1650,9 +1650,9 @@ export default function ManagementPage() {
             <PerformanceThemesTab />
           </TabsContent>
 
-          {/* pestaña: AUDITORÍA GMAIL */}
+          {/* pestaña: CORREO UNIFICADO DTE */}
           <TabsContent value="gmail" className="m-0 p-0 outline-none">
-            <GmailClient context="gerencia" />
+            <UnifiedMailHub context="gerencia" />
           </TabsContent>
 
           {/* pestaña: PERFIL DE EMPRESA */}

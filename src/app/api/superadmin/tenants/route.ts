@@ -6,6 +6,10 @@ import {
   upsertTenantAndPlanServer,
 } from '@/lib/tenant-plan-server';
 import { verifyInternalAuthPinServer } from '@/lib/dte/tenant-store';
+import {
+  saveTenantMailConfigServer,
+  slugifyInboundAlias,
+} from '@/lib/mail/mail-service';
 
 export const runtime = 'nodejs';
 
@@ -110,6 +114,28 @@ export async function POST(req: NextRequest) {
         plan,
         resetMonthlyAiUsage: Boolean(body?.resetMonthlyAiUsage),
       });
+
+      // Asignar automáticamente alias único receptor DTE y cuota mensual de correo según plan
+      try {
+        const planCode = String(saved.plan.plan_code || 'FULL').toUpperCase();
+        const defaultMailLimit =
+          planCode === 'FULL' ? 2500 : planCode === 'CUSTOM' ? 1000 : 300;
+        await saveTenantMailConfigServer(saved.tenant.id, {
+          inbound_alias:
+            body?.tenant?.inbound_alias ||
+            slugifyInboundAlias(
+              saved.tenant.commercial_name || saved.tenant.name || saved.tenant.id
+            ),
+          reply_to_email:
+            body?.tenant?.reply_to_email || saved.tenant.owner_email || undefined,
+          mail_monthly_limit:
+            typeof body?.plan?.mail_monthly_limit === 'number'
+              ? body.plan.mail_monthly_limit
+              : defaultMailLimit,
+        });
+      } catch {
+        // No bloquear el alta si la migración de correo aún no fue corrida
+      }
 
       const refreshed = await listAllTenantsWithPlansServer();
       return NextResponse.json({

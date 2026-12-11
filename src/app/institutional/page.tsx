@@ -70,7 +70,7 @@ import { useRouter } from 'next/navigation';
 import { DEFAULT_FROM_EMAIL } from '@/lib/admin-emails';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { sendDteEmail } from '@/ai/flows/send-dte-email-flow';
+import { sendDocumentEmailClient } from '@/lib/mail/client-mail';
 import { useEffect } from 'react';
 import { ModeToggle } from '@/components/mode-toggle';
 import { PriceListManager } from '@/components/PriceListManager';
@@ -306,17 +306,19 @@ export default function InstitutionalModulePage() {
 
       if (saleErr) throw saleErr;
 
-      // Notificar por correo
-      const targetEmail = customerEmail || cashConfig?.catchAllEmail;
-      if (targetEmail) {
-        sendDteEmail({
-          recipientEmail: targetEmail,
+      // Notificar por correo unificado (PDF + JSON) solo si el cliente tiene correo registrado
+      const cleanInstEmail = String(customerEmail || '').trim();
+      if (cleanInstEmail && cleanInstEmail.includes('@')) {
+        void sendDocumentEmailClient({
+          to: cleanInstEmail,
+          docCategory: 'DTE_VENTA',
+          docType: 'CCF',
+          docTypeLabel: 'Factura Institucional (DTE)',
+          correlative: docNumber || String(newSale.id),
           customerName,
-          docType: 'Factura Institucional',
-          docNumber: docNumber || newSale.id,
           total: totalCart,
-          items: cart.map(i => ({ name: i.name, quantity: i.quantity, price: i.price }))
-        });
+          items: cart.map(i => ({ sku: i.sku, name: i.name, quantity: i.quantity, price: i.price })),
+        }).catch(() => {});
       }
 
       // Descontar inventario de Supabase relacional
@@ -341,7 +343,12 @@ export default function InstitutionalModulePage() {
         }
       }
 
-      toast({ title: "Venta Institucional Procesada", description: `Notificación enviada a ${targetEmail || 'sin correo'}` });
+      toast({
+        title: "Venta Institucional Procesada",
+        description: cleanInstEmail
+          ? `Documento DTE (PDF + JSON) despachado a ${cleanInstEmail}`
+          : 'Operación registrada (sin correo de cliente configurado).',
+      });
       setCart([]);
       setDocNumber('');
       setBillingConcept('');

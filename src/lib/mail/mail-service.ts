@@ -1,0 +1,810 @@
+import crypto from 'crypto';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  DEFAULT_TENANT_ID,
+  getCurrentPeriodYm,
+  isPlanEligibleForPaidFeatures,
+} from '@/lib/tenant-plans';
+import { getAdminSupabase, getTenantPlanAndUsageServer } from '@/lib/tenant-plan-server';
+
+export type MailMode = 'simulation' | 'live';
+export type MailDocCategory = 'DTE_VENTA' | 'COTIZACION' | 'ESTADO_CUENTA' | 'COMPRA_DTE' | 'OTRO';
+
+export interface TenantMailConfig {
+  tenant_id: string;
+  company_name: string;
+  legal_name: string;
+  nit: string;
+  nrc: string;
+  address: string;
+  phone: string;
+  logo_url: string;
+  accent_color: string;
+  inbound_alias: string;
+  inbound_address: string;
+  reply_to_email: string;
+  mail_mode: MailMode;
+  auto_send_cf_without_email: boolean;
+  from_domain: string;
+  inbound_domain: string;
+  from_address: string;
+  resend_configured: boolean;
+  webhook_secret_configured: boolean;
+  mail_monthly_limit: number;
+  emails_sent_count: number;
+  emails_received_count: number;
+  cloud_storage_enabled: boolean;
+  storage_limit_mb: number;
+  storage_used_mb: number;
+}
+
+export interface MailAttachmentPayload {
+  filename: string;
+  contentType: string;
+  contentBase64: string;
+}
+
+export interface SendUnifiedMailParams {
+  tenantId?: string;
+  docCategory: MailDocCategory;
+  docRef?: string;
+  to: string;
+  cc?: string;
+  subject: string;
+  html: string;
+  attachments?: MailAttachmentPayload[];
+  createdByEmail?: string;
+  forceMode?: MailMode;
+}
+
+export interface SendUnifiedMailResult {
+  ok: boolean;
+  mode: MailMode;
+  status: 'SENT' | 'SIMULATED' | 'FAILED' | 'SKIPPED';
+  provider: 'resend' | 'simulation';
+  providerMessageId?: string;
+  from: string;
+  replyTo?: string;
+  error?: string;
+  quota?: {
+    used: number;
+    limit: number;
+  };
+}
+
+const MAIL_SETTINGS_FALLBACK_KEY = 'nexway_unified_mail_settings';
+
+export function getMailPlatformEnv() {
+  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET || '').trim();
+  const fromDomain = (process.env.MAIL_FROM_DOMAIN || 'nexway-erp.com').trim().toLowerCase();
+  const inboundDomain = (
+    process.env.MAIL_INBOUND_DOMAIN || `inbound.${fromDomain}`
+  )
+    .trim()
+    .toLowerCase();
+  const fromLocalPart = (process.env.MAIL_FROM_LOCALPART || 'dte').trim().toLowerCase();
+  const defaultMode: MailMode =
+    (process.env.MAIL_DEFAULT_MODE || '').trim().toLowerCase() === 'live' && Boolean(apiKey)
+      ? 'live'
+      : 'simulation';
+
+  return {
+    apiKey,
+    webhookSecret,
+    fromDomain,
+    inboundDomain,
+    fromLocalPart,
+    fromAddress: `${fromLocalPart}@${fromDomain}`,
+    defaultMode,
+    resendConfigured: Boolean(apiKey),
+    webhookSecretConfigured: Boolean(webhookSecret),
+  };
+}
+
+export function slugifyInboundAlias(source: string): string {
+  const clean = String(source || 'empresa')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/^compras\./, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  return `compras.${clean || 'empresa'}`;
+}
+
+export function buildInboundEmailAddress(alias: string): string {
+  const env = getMailPlatformEnv();
+  const cleanAlias = alias.includes('@') ? alias.split('@')[0] : alias;
+  return `${cleanAlias.toLowerCase().trim()}@${env.inboundDomain}`;
+}
+
+async function loadFallbackMailSettings(
+  sb: SupabaseClient,
+  tenantId: string
+): Promise<Partial<TenantMailConfig>> {
+  try {
+    const { data } = await sb
+      .from('system_config')
+      .select('value')
+      .eq('key', `${MAIL_SETTINGS_FALLBACK_KEY}::${tenantId}`)
+      .maybeSingle();
+    return data?.value && typeof data.value === 'object' ? (data.value as any) : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function saveTenantMailConfigServer(
+  tenantId: string,
+  patch: {
+    inbound_alias?: string;
+    reply_to_email?: string;
+    mail_mode?: MailMode;
+    auto_send_cf_without_email?: boolean;
+    mail_monthly_limit?: number;
+  }
+): Promise<TenantMailConfig> {
+  const sb = getAdminSupabase();
+  const cleanAlias = patch.inbound_alias
+    ? slugifyInboundAlias(patch.inbound_alias)
+    : undefined;
+
+  // 1. Persistir en public.tenants si existen columnas
+  try {
+    const tenantUpdate: Record<string, any> = {};
+    if (cleanAlias !== undefined) tenantUpdate.inbound_alias = cleanAlias;
+    if (patch.reply_to_email !== undefined) tenantUpdate.reply_to_email = patch.reply_to_email.trim();
+    if (patch.mail_mode !== undefined) tenantUpdate.mail_mode = patch.mail_mode;
+    if (patch.auto_send_cf_without_email !== undefined) {
+      tenantUpdate.auto_send_cf_without_email = Boolean(patch.auto_send_cf_without_email);
+    }
+    if (Object.keys(tenantUpdate).length > 0) {
+      await sb.from('tenants').update(tenantUpdate).eq('id', tenantId);
+    }
+  } catch {
+    // Fallback abajo en system_config si aún no se ha corrido la migración SQL
+  }
+
+  // 2. Persistir mail_monthly_limit en tenant_plans si aplica
+  if (patch.mail_monthly_limit !== undefined) {
+    try {
+      await sb
+        .from('tenant_plans')
+        .update({ mail_monthly_limit: Math.max(0, Number(patch.mail_monthly_limit) || 0) })
+        .eq('tenant_id', tenantId);
+    } catch {
+      // ignore if column missing
+    }
+  }
+
+  // 3. Guardar siempre copia de respaldo en system_config (upsert solo { key, value })
+  const prevFallback = await loadFallbackMailSettings(sb, tenantId);
+  const nextFallback = {
+    ...prevFallback,
+    ...(cleanAlias !== undefined ? { inbound_alias: cleanAlias } : {}),
+    ...(patch.reply_to_email !== undefined ? { reply_to_email: patch.reply_to_email.trim() } : {}),
+    ...(patch.mail_mode !== undefined ? { mail_mode: patch.mail_mode } : {}),
+    ...(patch.auto_send_cf_without_email !== undefined
+      ? { auto_send_cf_without_email: Boolean(patch.auto_send_cf_without_email) }
+      : {}),
+    ...(patch.mail_monthly_limit !== undefined
+      ? { mail_monthly_limit: Math.max(0, Number(patch.mail_monthly_limit) || 0) }
+      : {}),
+  };
+
+  await sb
+    .from('system_config')
+    .upsert(
+      { key: `${MAIL_SETTINGS_FALLBACK_KEY}::${tenantId}`, value: nextFallback },
+      { onConflict: 'key' }
+    );
+
+  return loadTenantMailConfigServer(tenantId);
+}
+
+export async function loadTenantMailConfigServer(
+  tenantId: string = DEFAULT_TENANT_ID
+): Promise<TenantMailConfig> {
+  const sb = getAdminSupabase();
+  const env = getMailPlatformEnv();
+  const tid = tenantId || DEFAULT_TENANT_ID;
+
+  const [{ tenant, plan, usage }, compRes, fallbackCfg, tenantMailRow] = await Promise.all([
+    getTenantPlanAndUsageServer(tid),
+    sb.from('system_config').select('value').eq('key', 'company_profile').maybeSingle(),
+    loadFallbackMailSettings(sb, tid),
+    sb
+      .from('tenants')
+      .select('id, name, commercial_name, nit, owner_email, inbound_alias, reply_to_email, mail_mode, auto_send_cf_without_email')
+      .eq('id', tid)
+      .maybeSingle()
+      .then((r) => (r.error ? null : r.data)),
+  ]);
+
+  const comp = (compRes.data?.value && typeof compRes.data.value === 'object' ? compRes.data.value : {}) as any;
+
+  // Leer cuota real de correo desde tenant_plans/tenant_usage si las columnas existen
+  let mailMonthlyLimit =
+    Number((plan as any)?.mail_monthly_limit) ||
+    Number(fallbackCfg.mail_monthly_limit) ||
+    (plan.plan_code === 'FULL' ? 2500 : plan.plan_code === 'CUSTOM' ? 1000 : 300);
+  let emailsSentCount = Number((usage as any)?.emails_sent_count) || 0;
+  let emailsReceivedCount = Number((usage as any)?.emails_received_count) || 0;
+
+  try {
+    const { data: tpMail } = await sb
+      .from('tenant_plans')
+      .select('mail_monthly_limit')
+      .eq('tenant_id', tid)
+      .maybeSingle();
+    if (tpMail && typeof (tpMail as any).mail_monthly_limit === 'number') {
+      mailMonthlyLimit = Number((tpMail as any).mail_monthly_limit);
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const periodYm = getCurrentPeriodYm();
+    const { data: tuMail } = await sb
+      .from('tenant_usage')
+      .select('emails_sent_count, emails_received_count')
+      .eq('tenant_id', tid)
+      .eq('period_ym', periodYm)
+      .maybeSingle();
+    if (tuMail) {
+      emailsSentCount = Number((tuMail as any).emails_sent_count) || 0;
+      emailsReceivedCount = Number((tuMail as any).emails_received_count) || 0;
+    }
+  } catch {
+    // ignore
+  }
+
+  const rawCompanyName =
+    comp.commercialName ||
+    comp.companyName ||
+    tenantMailRow?.commercial_name ||
+    tenant?.commercial_name ||
+    tenant?.name ||
+    'ERP NEXWAY';
+
+  const companyName = String(rawCompanyName)
+    .toUpperCase()
+    .includes('TECNICOLOR')
+    ? 'ERP NEXWAY'
+    : String(rawCompanyName);
+
+  const inboundAlias =
+    (tenantMailRow?.inbound_alias && String(tenantMailRow.inbound_alias).trim()) ||
+    (fallbackCfg.inbound_alias && String(fallbackCfg.inbound_alias).trim()) ||
+    slugifyInboundAlias(tid === DEFAULT_TENANT_ID ? 'principal' : companyName || tid);
+
+  const replyToEmail =
+    (tenantMailRow?.reply_to_email && String(tenantMailRow.reply_to_email).trim()) ||
+    (fallbackCfg.reply_to_email && String(fallbackCfg.reply_to_email).trim()) ||
+    (comp.email && String(comp.email).trim()) ||
+    (tenant?.owner_email && String(tenant.owner_email).trim()) ||
+    '';
+
+  const rawMode =
+    (tenantMailRow?.mail_mode as MailMode | undefined) ||
+    (fallbackCfg.mail_mode as MailMode | undefined) ||
+    env.defaultMode;
+  const resolvedMode: MailMode = rawMode === 'live' && env.resendConfigured ? 'live' : 'simulation';
+
+  const autoSendCfWithoutEmail = Boolean(
+    tenantMailRow?.auto_send_cf_without_email ?? fallbackCfg.auto_send_cf_without_email ?? false
+  );
+
+  const locationParts = [comp.address, comp.municipality, comp.department].filter(Boolean);
+
+  return {
+    tenant_id: tid,
+    company_name: companyName,
+    legal_name: String(comp.legalName || comp.razonSocial || tenant?.name || companyName),
+    nit: String(comp.nit || tenant?.nit || ''),
+    nrc: String(comp.nrc || ''),
+    address: locationParts.join(', ') || 'San Salvador, El Salvador',
+    phone: String(comp.phone || ''),
+    logo_url: String(comp.logoUrl || ''),
+    accent_color: String(comp.accentColor || '#1e1b4b'),
+    inbound_alias: inboundAlias,
+    inbound_address: buildInboundEmailAddress(inboundAlias),
+    reply_to_email: replyToEmail,
+    mail_mode: resolvedMode,
+    auto_send_cf_without_email: autoSendCfWithoutEmail,
+    from_domain: env.fromDomain,
+    inbound_domain: env.inboundDomain,
+    from_address: env.fromAddress,
+    resend_configured: env.resendConfigured,
+    webhook_secret_configured: env.webhookSecretConfigured,
+    mail_monthly_limit: mailMonthlyLimit,
+    emails_sent_count: emailsSentCount,
+    emails_received_count: emailsReceivedCount,
+    cloud_storage_enabled: Boolean(plan.cloud_storage_enabled),
+    storage_limit_mb: Number(plan.storage_limit_mb || 0),
+    storage_used_mb: Number(usage.storage_used_mb || 0),
+  };
+}
+
+export async function incrementTenantEmailUsageServer(
+  tenantId: string,
+  direction: 'sent' | 'received'
+): Promise<void> {
+  const sb = getAdminSupabase();
+  const periodYm = getCurrentPeriodYm();
+  try {
+    const { data: existing } = await sb
+      .from('tenant_usage')
+      .select('id, emails_sent_count, emails_received_count')
+      .eq('tenant_id', tenantId)
+      .eq('period_ym', periodYm)
+      .maybeSingle();
+
+    if (existing?.id) {
+      const nextSent =
+        (Number((existing as any).emails_sent_count) || 0) + (direction === 'sent' ? 1 : 0);
+      const nextRec =
+        (Number((existing as any).emails_received_count) || 0) + (direction === 'received' ? 1 : 0);
+      await sb
+        .from('tenant_usage')
+        .update({
+          emails_sent_count: nextSent,
+          emails_received_count: nextRec,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', existing.id);
+    } else {
+      await sb.from('tenant_usage').insert({
+        tenant_id: tenantId,
+        period_ym: periodYm,
+        ai_requests_count: 0,
+        storage_used_mb: 0,
+        emails_sent_count: direction === 'sent' ? 1 : 0,
+        emails_received_count: direction === 'received' ? 1 : 0,
+      });
+    }
+  } catch {
+    // No bloquear si la columna/tabla aún no fue migrada
+  }
+}
+
+export async function recordMailLogServer(entry: {
+  tenant_id: string;
+  direction?: 'OUTBOUND' | 'INBOUND';
+  doc_category: MailDocCategory;
+  doc_ref?: string;
+  to_email: string;
+  cc_email?: string;
+  reply_to?: string;
+  subject: string;
+  provider: string;
+  mode: MailMode;
+  provider_message_id?: string;
+  status: 'SENT' | 'SIMULATED' | 'FAILED' | 'SKIPPED';
+  has_json?: boolean;
+  has_pdf?: boolean;
+  error_message?: string;
+  created_by_email?: string;
+}) {
+  const sb = getAdminSupabase();
+  try {
+    await sb.from('mail_logs').insert({
+      tenant_id: entry.tenant_id,
+      direction: entry.direction || 'OUTBOUND',
+      doc_category: entry.doc_category,
+      doc_ref: entry.doc_ref || null,
+      to_email: entry.to_email,
+      cc_email: entry.cc_email || null,
+      reply_to: entry.reply_to || null,
+      subject: entry.subject,
+      provider: entry.provider,
+      mode: entry.mode,
+      provider_message_id: entry.provider_message_id || null,
+      status: entry.status,
+      has_json: Boolean(entry.has_json),
+      has_pdf: Boolean(entry.has_pdf),
+      error_message: entry.error_message || null,
+      created_by_email: entry.created_by_email || null,
+    });
+  } catch {
+    // Graceful si la tabla aún no fue creada en Supabase
+  }
+}
+
+/**
+ * Envío unificado multi-empresa vía Resend (o simulación controlada).
+ * Remitente: "<Nombre Comercial>" <dte@dominio-plataforma> + Reply-To al correo real del cliente.
+ */
+export async function sendUnifiedMailServer(
+  params: SendUnifiedMailParams
+): Promise<SendUnifiedMailResult> {
+  const tid = params.tenantId || DEFAULT_TENANT_ID;
+  const env = getMailPlatformEnv();
+  const [config, planBundle] = await Promise.all([
+    loadTenantMailConfigServer(tid),
+    getTenantPlanAndUsageServer(tid),
+  ]);
+
+  if (!isPlanEligibleForPaidFeatures(planBundle.plan)) {
+    return {
+      ok: false,
+      mode: config.mail_mode,
+      status: 'FAILED',
+      provider: env.resendConfigured ? 'resend' : 'simulation',
+      from: `"${config.company_name}" <${config.from_address}>`,
+      replyTo: config.reply_to_email || undefined,
+      error: `La suscripción de la empresa está en estado ${planBundle.plan.status}. Reactívala para enviar correos.`,
+    };
+  }
+
+  const targetMode: MailMode =
+    params.forceMode === 'simulation'
+      ? 'simulation'
+      : params.forceMode === 'live' && env.resendConfigured
+      ? 'live'
+      : config.mail_mode;
+
+  // Validar cuota mensual antes de enviar (solo si hay límite > 0)
+  if (
+    targetMode === 'live' &&
+    config.mail_monthly_limit > 0 &&
+    config.emails_sent_count >= config.mail_monthly_limit
+  ) {
+    return {
+      ok: false,
+      mode: targetMode,
+      status: 'FAILED',
+      provider: 'resend',
+      from: `"${config.company_name}" <${config.from_address}>`,
+      replyTo: config.reply_to_email || undefined,
+      error: `Cuota mensual de correo alcanzada (${config.emails_sent_count}/${config.mail_monthly_limit}). Amplía el límite en Super Admin.`,
+      quota: { used: config.emails_sent_count, limit: config.mail_monthly_limit },
+    };
+  }
+
+  const safeDisplayName = config.company_name.replace(/["<>]/g, '').trim() || 'ERP NEXWAY';
+  const fromHeader = `"${safeDisplayName}" <${config.from_address}>`;
+  const replyToHeader = config.reply_to_email || undefined;
+  const hasJson = Boolean(params.attachments?.some((a) => a.filename.toLowerCase().endsWith('.json')));
+  const hasPdf = Boolean(params.attachments?.some((a) => a.filename.toLowerCase().endsWith('.pdf')));
+
+  // MODO SIMULACIÓN (o sin RESEND_API_KEY aún configurada)
+  if (targetMode === 'simulation' || !env.resendConfigured) {
+    const simId = `SIM-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+    await recordMailLogServer({
+      tenant_id: tid,
+      doc_category: params.docCategory,
+      doc_ref: params.docRef,
+      to_email: params.to,
+      cc_email: params.cc,
+      reply_to: replyToHeader,
+      subject: params.subject,
+      provider: 'simulation',
+      mode: 'simulation',
+      provider_message_id: simId,
+      status: 'SIMULATED',
+      has_json: hasJson,
+      has_pdf: hasPdf,
+      created_by_email: params.createdByEmail,
+    });
+
+    return {
+      ok: true,
+      mode: 'simulation',
+      status: 'SIMULATED',
+      provider: 'simulation',
+      providerMessageId: simId,
+      from: fromHeader,
+      replyTo: replyToHeader,
+      quota: { used: config.emails_sent_count, limit: config.mail_monthly_limit },
+    };
+  }
+
+  // MODO LIVE — RESEND REST API
+  try {
+    const resendBody: Record<string, any> = {
+      from: fromHeader,
+      to: [params.to.trim()],
+      subject: params.subject,
+      html: params.html,
+    };
+
+    if (params.cc && params.cc.trim()) {
+      resendBody.cc = params.cc
+        .split(',')
+        .map((c) => c.trim())
+        .filter(Boolean);
+    }
+
+    if (replyToHeader) {
+      resendBody.reply_to = replyToHeader;
+    }
+
+    if (Array.isArray(params.attachments) && params.attachments.length > 0) {
+      resendBody.attachments = params.attachments.map((att) => ({
+        filename: att.filename,
+        content: att.contentBase64,
+        content_type: att.contentType,
+      }));
+    }
+
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(resendBody),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const errMsg = data?.message || data?.error || `Error HTTP ${res.status} en Resend`;
+      await recordMailLogServer({
+        tenant_id: tid,
+        doc_category: params.docCategory,
+        doc_ref: params.docRef,
+        to_email: params.to,
+        cc_email: params.cc,
+        reply_to: replyToHeader,
+        subject: params.subject,
+        provider: 'resend',
+        mode: 'live',
+        status: 'FAILED',
+        has_json: hasJson,
+        has_pdf: hasPdf,
+        error_message: errMsg,
+        created_by_email: params.createdByEmail,
+      });
+
+      return {
+        ok: false,
+        mode: 'live',
+        status: 'FAILED',
+        provider: 'resend',
+        from: fromHeader,
+        replyTo: replyToHeader,
+        error: errMsg,
+      };
+    }
+
+    const providerMsgId = String(data?.id || '');
+    await Promise.all([
+      incrementTenantEmailUsageServer(tid, 'sent'),
+      recordMailLogServer({
+        tenant_id: tid,
+        doc_category: params.docCategory,
+        doc_ref: params.docRef,
+        to_email: params.to,
+        cc_email: params.cc,
+        reply_to: replyToHeader,
+        subject: params.subject,
+        provider: 'resend',
+        mode: 'live',
+        provider_message_id: providerMsgId,
+        status: 'SENT',
+        has_json: hasJson,
+        has_pdf: hasPdf,
+        created_by_email: params.createdByEmail,
+      }),
+    ]);
+
+    return {
+      ok: true,
+      mode: 'live',
+      status: 'SENT',
+      provider: 'resend',
+      providerMessageId: providerMsgId,
+      from: fromHeader,
+      replyTo: replyToHeader,
+      quota: { used: config.emails_sent_count + 1, limit: config.mail_monthly_limit },
+    };
+  } catch (err: any) {
+    const errMsg = err?.message || 'Error de red contactando Resend';
+    await recordMailLogServer({
+      tenant_id: tid,
+      doc_category: params.docCategory,
+      doc_ref: params.docRef,
+      to_email: params.to,
+      cc_email: params.cc,
+      reply_to: replyToHeader,
+      subject: params.subject,
+      provider: 'resend',
+      mode: 'live',
+      status: 'FAILED',
+      has_json: hasJson,
+      has_pdf: hasPdf,
+      error_message: errMsg,
+      created_by_email: params.createdByEmail,
+    });
+    return {
+      ok: false,
+      mode: 'live',
+      status: 'FAILED',
+      provider: 'resend',
+      from: fromHeader,
+      replyTo: replyToHeader,
+      error: errMsg,
+    };
+  }
+}
+
+/**
+ * Verificación criptográfica nativa de firma Svix (webhooks de Resend) con node:crypto.
+ * Valida svix-id, svix-timestamp (tolerancia ±5 min) y HMAC-SHA256 con RESEND_WEBHOOK_SECRET.
+ */
+export function verifyResendWebhookSignature(
+  rawBody: string,
+  headers: Headers,
+  secret: string
+): boolean {
+  if (!secret) return false;
+  const svixId = headers.get('svix-id') || headers.get('webhook-id') || '';
+  const svixTimestamp = headers.get('svix-timestamp') || headers.get('webhook-timestamp') || '';
+  const svixSignature = headers.get('svix-signature') || headers.get('webhook-signature') || '';
+
+  if (!svixId || !svixTimestamp || !svixSignature) return false;
+
+  const tsNum = Number(svixTimestamp);
+  if (!Number.isFinite(tsNum)) return false;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSec - tsNum) > 300) return false; // anti-replay 5 minutos
+
+  const secretKeyBase64 = secret.startsWith('whsec_') ? secret.slice(6) : secret;
+  const keyBytes = Buffer.from(secretKeyBase64, 'base64');
+  const signedPayload = `${svixId}.${svixTimestamp}.${rawBody}`;
+  const expectedSig = crypto
+    .createHmac('sha256', keyBytes)
+    .update(signedPayload, 'utf8')
+    .digest('base64');
+
+  const candidates = svixSignature
+    .split(' ')
+    .map((part) => {
+      const idx = part.indexOf(',');
+      return idx >= 0 ? part.slice(idx + 1) : part;
+    })
+    .filter(Boolean);
+
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  return candidates.some((cand) => {
+    const candBuf = Buffer.from(cand, 'utf8');
+    if (candBuf.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(candBuf, expectedBuf);
+  });
+}
+
+export interface ResendReceivedAttachment {
+  id: string;
+  filename: string;
+  content_type?: string;
+  size?: number;
+  download_url?: string;
+}
+
+/**
+ * Consulta la lista de adjuntos de un correo entrante recibido por Resend.
+ */
+export async function fetchResendReceivedAttachments(
+  emailId: string
+): Promise<ResendReceivedAttachment[]> {
+  const env = getMailPlatformEnv();
+  if (!env.apiKey || !emailId) return [];
+
+  const res = await fetch(
+    `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}/attachments`,
+    {
+      headers: { Authorization: `Bearer ${env.apiKey}` },
+      cache: 'no-store',
+    }
+  );
+
+  if (!res.ok) return [];
+  const json = await res.json().catch(() => ({}));
+  const list = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
+  return list.map((a: any) => ({
+    id: String(a.id || ''),
+    filename: String(a.filename || 'adjunto'),
+    content_type: a.content_type || a.contentType || 'application/octet-stream',
+    size: Number(a.size || 0),
+    download_url: a.download_url || a.downloadUrl || undefined,
+  }));
+}
+
+export async function downloadResendAttachmentBuffer(
+  emailId: string,
+  att: ResendReceivedAttachment
+): Promise<Buffer | null> {
+  const env = getMailPlatformEnv();
+  if (!env.apiKey) return null;
+
+  let downloadUrl = att.download_url;
+  if (!downloadUrl && att.id) {
+    const metaRes = await fetch(
+      `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}/attachments/${encodeURIComponent(att.id)}`,
+      {
+        headers: { Authorization: `Bearer ${env.apiKey}` },
+        cache: 'no-store',
+      }
+    );
+    if (metaRes.ok) {
+      const metaJson = await metaRes.json().catch(() => ({}));
+      downloadUrl = metaJson?.download_url || metaJson?.data?.download_url;
+      if (!downloadUrl && metaJson?.content) {
+        return Buffer.from(String(metaJson.content), 'base64');
+      }
+    }
+  }
+
+  if (!downloadUrl) return null;
+  const binRes = await fetch(downloadUrl, { cache: 'no-store' });
+  if (!binRes.ok) return null;
+  const arrBuf = await binRes.arrayBuffer();
+  return Buffer.from(arrBuf);
+}
+
+/**
+ * Resuelve a qué tenant_id pertenece un correo destinatario (ej. compras.ferreteria@inbound.dominio.com).
+ */
+export async function resolveTenantByInboundRecipients(
+  recipients: string[]
+): Promise<{ tenantId: string; alias: string } | null> {
+  const sb = getAdminSupabase();
+  const normalizedAliases = recipients
+    .map((r) => {
+      const match = String(r || '').match(/([a-zA-Z0-9._+-]+)@/);
+      return (match ? match[1] : String(r || '')).toLowerCase().trim();
+    })
+    .filter(Boolean);
+
+  if (normalizedAliases.length === 0) return null;
+
+  // 1. Buscar en public.tenants.inbound_alias
+  try {
+    const { data: tenants } = await sb
+      .from('tenants')
+      .select('id, inbound_alias');
+    if (Array.isArray(tenants)) {
+      for (const t of tenants) {
+        const alias = String((t as any).inbound_alias || '').toLowerCase().trim();
+        if (alias && normalizedAliases.includes(alias)) {
+          return { tenantId: String(t.id), alias };
+        }
+      }
+    }
+  } catch {
+    // ignore if column not yet created
+  }
+
+  // 2. Fallback: buscar en system_config nexway_unified_mail_settings::*
+  try {
+    const { data: cfgs } = await sb
+      .from('system_config')
+      .select('key, value')
+      .like('key', `${MAIL_SETTINGS_FALLBACK_KEY}::%`);
+    if (Array.isArray(cfgs)) {
+      for (const row of cfgs) {
+        const val = row.value as any;
+        const alias = String(val?.inbound_alias || '').toLowerCase().trim();
+        if (alias && normalizedAliases.includes(alias)) {
+          const tid = String(row.key).replace(`${MAIL_SETTINGS_FALLBACK_KEY}::`, '');
+          return { tenantId: tid, alias };
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // 3. Compatibilidad empresa principal si llega a compras.principal / compras.tenant-principal
+  const principalAliases = ['compras.principal', 'compras.tenant-principal', 'compras'];
+  const matchedPrincipal = normalizedAliases.find((a) => principalAliases.includes(a));
+  if (matchedPrincipal) {
+    return { tenantId: DEFAULT_TENANT_ID, alias: matchedPrincipal };
+  }
+
+  return null;
+}

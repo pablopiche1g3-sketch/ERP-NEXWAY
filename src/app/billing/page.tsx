@@ -129,7 +129,7 @@ import { useRouter } from 'next/navigation';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { ModeToggle } from '@/components/mode-toggle';
-import { sendDteEmail } from '@/ai/flows/send-dte-email-flow';
+import { sendDocumentEmailClient } from '@/lib/mail/client-mail';
 import { CustomerHistoryDialog } from './components/CustomerHistoryDialog';
 import { DteEmailSimulationModal, type DteEmailSalePayload } from '@/components/DteEmailSimulationModal';
 import {
@@ -3739,17 +3739,26 @@ export default function BillingPage() {
         fetchQuotations();
       }
 
-      // Send DTE Email
-      const targetEmail = customerEmail || cashConfig?.catchAllEmail;
-      if (targetEmail) {
-        sendDteEmail({
-          recipientEmail: targetEmail,
+      // Envío DTE unificado (PDF + JSON) — ahorra cuota omitiendo CF sin correo del cliente
+      const cleanCustomerEmail = String(customerEmail || '').trim();
+      if (cleanCustomerEmail && cleanCustomerEmail.includes('@')) {
+        void sendDocumentEmailClient({
+          to: cleanCustomerEmail,
+          docCategory: 'DTE_VENTA',
+          docType,
+          correlative,
           customerName: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
-          docType: docType,
-          docNumber: correlative,
+          customerNit: selectedCustomer?.nit || undefined,
+          customerNrc: selectedCustomer?.nrc || undefined,
+          paymentMethod,
           total: totalCart,
-          items: cart.map(i => ({ name: i.name, quantity: Number(i.quantity) || 0, price: i.price }))
-        });
+          items: cart.map(i => ({
+            sku: i.sku,
+            name: i.name,
+            quantity: Number(i.quantity) || 0,
+            price: i.price,
+          })),
+        }).catch(() => {});
       }
 
       const cashVal = parseFloat(cashReceived) || totalCart;

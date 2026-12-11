@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { Sidebar } from '@/components/Sidebar';
-import GmailClient from '@/components/shared/GmailClient';
 import { 
   Sparkles, 
   Plus, 
