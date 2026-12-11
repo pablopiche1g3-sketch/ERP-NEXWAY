@@ -262,6 +262,7 @@ export async function POST(request: NextRequest) {
       role,
       station_id,
       branch_id,
+      warehouse_id,
       pin_code,
       status,
       permissions,
@@ -403,10 +404,16 @@ export async function POST(request: NextRequest) {
         ? (branch_id === null || branch_id === '' || branch_id === '__none' ? null : sanitizeUuid(branch_id, defaultBranchUuid))
         : sanitizeUuid(existingProfile?.branch_id ?? prevPerms.branch_id, defaultBranchUuid);
 
+    const resolvedWarehouseId =
+      warehouse_id !== undefined
+        ? (warehouse_id === null || warehouse_id === '' || warehouse_id === '__none' ? null : String(warehouse_id).trim())
+        : (prevPerms.warehouse_id ?? null);
+
     const mergedPermissionsWithStation = {
       ...mergedPermissions,
       station_id: resolvedStationId,
       branch_id: resolvedBranchId,
+      warehouse_id: resolvedWarehouseId,
     };
 
     const profilePayload: any = {
@@ -455,6 +462,7 @@ export async function POST(request: NextRequest) {
         role,
         station_id: profilePayload.station_id,
         branch_id: profilePayload.branch_id,
+        warehouse_id: resolvedWarehouseId,
         pin_code: mergedPermissions.pin_code,
         status: mergedPermissions.status,
         allowed_modules: mergedPermissions.modules,
@@ -492,6 +500,7 @@ export async function POST(request: NextRequest) {
         role,
         station_id: profilePayload.station_id,
         branch_id: profilePayload.branch_id,
+        warehouse_id: resolvedWarehouseId,
         pin_code: mergedPermissions.pin_code,
         status: mergedPermissions.status,
         permissions: mergedPermissions,

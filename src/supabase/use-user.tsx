@@ -161,9 +161,11 @@ interface UserContextType {
   loading: boolean;
   branchId: string | null;
   cashRegisterId: string | null;
+  assignedWarehouseId: string | null;
   permissions: {
     modules: string[];
     tabs: string[];
+    warehouse_id?: string | null;
   } | null;
 }
 
@@ -174,6 +176,7 @@ const UserContext = createContext<UserContextType>({
   loading: true,
   branchId: null,
   cashRegisterId: null,
+  assignedWarehouseId: null,
   permissions: null,
 });
 
@@ -182,6 +185,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
   const [role, setRole] = useState<string | null>(null);
   const [branchId, setBranchId] = useState<string | null>(null);
   const [cashRegisterId, setCashRegisterId] = useState<string | null>(null);
+  const [assignedWarehouseId, setAssignedWarehouseId] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
@@ -221,6 +225,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
       if (!currentUser) {
         setRole(null);
         setBranchId(null);
+        setAssignedWarehouseId(null);
         setPermissions(null);
         setLoading(false);
         return;
@@ -251,9 +256,13 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
           if (mounted) {
             const effectiveBranchId = profile.branch_id || profile.permissions?.branch_id || null;
             const effectiveStationId = profile.station_id || profile.permissions?.station_id || null;
+            const effectiveWarehouseId = !isAdminRole(profile.role)
+              ? (profile.permissions?.warehouse_id || null)
+              : null;
             setRole(profile.role);
             setBranchId(effectiveBranchId);
             setCashRegisterId(effectiveStationId);
+            setAssignedWarehouseId(effectiveWarehouseId);
             setPermissions(profile.permissions || {});
             
             // Si el usuario tiene una sucursal asignada y no es administrador,
@@ -294,7 +303,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
   const isAdmin = isAdminRole(role);
 
   return (
-    <UserContext.Provider value={{ user, role, isAdmin, loading, branchId, cashRegisterId, permissions }}>
+    <UserContext.Provider value={{ user, role, isAdmin, loading, branchId, cashRegisterId, assignedWarehouseId, permissions }}>
       {children}
     </UserContext.Provider>
   );

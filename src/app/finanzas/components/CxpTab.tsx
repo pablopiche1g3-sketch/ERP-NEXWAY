@@ -30,6 +30,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { verifySecurityPin } from '@/lib/credit-authorization';
+import { EntityThreadButton } from '@/components/EntityThreadButton';
 import {
   buildTreasuryReceiptHtml,
   loadPrintBranding,
@@ -163,6 +164,17 @@ export default function CxpTab() {
 
   useEffect(() => {
     loadData();
+    const onSync = () => {
+      loadData();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('nexway:bms-sync', onSync);
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('nexway:bms-sync', onSync);
+      }
+    };
   }, []);
 
   // Procesar cálculos
@@ -1067,14 +1079,34 @@ export default function CxpTab() {
                                 </Button>
                               </>
                             ) : (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleToggleAuthorize(p)}
-                                className="border-indigo-500/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10 font-bold text-xs h-8 rounded-xl gap-1"
-                              >
-                                <ShieldCheck size={13} /> 1. Autorizar
-                              </Button>
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => handleToggleAuthorize(p)}
+                                  className="border-indigo-500/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10 font-bold text-xs h-8 rounded-xl gap-1"
+                                >
+                                  <ShieldCheck size={13} /> 1. Autorizar
+                                </Button>
+                                <EntityThreadButton
+                                  label="Pedir PIN"
+                                  className="border-amber-500/40 text-amber-700 dark:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20"
+                                  input={{
+                                    category: 'APROBACION',
+                                    entityType: 'CXP_PAGO',
+                                    entityId: String(p.id),
+                                    entityLabel: `Pago CXP · ${p.supplierLabel} (${p.docLabel})`,
+                                    entityRoute: '/finanzas',
+                                    targetArea: 'GERENCIA',
+                                    summaryPayload: {
+                                      supplier: p.supplierLabel,
+                                      amount: Number(p.saldoPendiente || 0),
+                                      purchaseIds: [String(p.id)],
+                                      notes: `Documento ${p.docLabel} · Estado: ${p.computedStatus}`,
+                                    },
+                                  }}
+                                />
+                              </>
                             )
                           )}
                           <Button
@@ -1086,6 +1118,21 @@ export default function CxpTab() {
                           >
                             <History size={13} />
                           </Button>
+                          <EntityThreadButton
+                            compact
+                            input={{
+                              category: 'CONSULTA',
+                              entityType: 'COMPRA_DTE',
+                              entityId: String(p.id),
+                              entityLabel: `CXP ${p.docLabel} · ${p.supplierLabel}`,
+                              entityRoute: '/finanzas',
+                              targetArea: 'COMPRAS',
+                              summaryPayload: {
+                                supplier: p.supplierLabel,
+                                amount: Number(p.saldoPendiente || 0),
+                              },
+                            }}
+                          />
                         </div>
                       </td>
                     </tr>

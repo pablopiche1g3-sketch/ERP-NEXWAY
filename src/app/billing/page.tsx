@@ -151,6 +151,7 @@ import { useStation } from './components/use-station';
 import { useTabs } from '@/hooks/use-tabs';
 import { useModuleConfig } from '@/supabase/use-module-config';
 import { useBms, logNexbotEvent } from '@/contexts/BmsContext';
+import { useInbox } from '@/contexts/InboxContext';
 import type { CartItem, PaymentMethod } from './components/types';
 import QuotationsTab from './components/QuotationsTab';
 
@@ -161,6 +162,7 @@ export default function BillingPage() {
   const isUserAdmin = role === 'admin' || role === 'gerencia';
   const { config } = useModuleConfig();
   const { processChange, triggerArqueoAlert } = useBms();
+  const { openEntityThread } = useInbox();
 
   const station = useStation(user?.email);
   const { activeStation, activeWarehouse, availableStations, establishedStationId, clearEstablishedStation, establishStation } = station;
@@ -5204,6 +5206,38 @@ export default function BillingPage() {
                       size="sm"
                       variant="outline"
                       onClick={() => {
+                        const lastItem = cart.length > 0 ? cart[cart.length - 1] : null;
+                        openEntityThread({
+                          category: 'BODEGA',
+                          priority: 'URGENTE',
+                          entityType: lastItem ? 'PRODUCTO_SKU' : 'PEDIDO_STOCK',
+                          entityId: lastItem ? lastItem.sku : `POS-${new Date().toISOString().slice(0, 10)}`,
+                          entityLabel: lastItem
+                            ? `${lastItem.name} [${lastItem.sku}] (Mostrador POS)`
+                            : `Consulta Rápida desde POS`,
+                          entityRoute: '/billing',
+                          targetArea: 'BODEGA',
+                          summaryPayload: lastItem
+                            ? {
+                                sku: lastItem.sku,
+                                qty: lastItem.quantity,
+                                notes: `Cliente en mostrador (${selectedCustomer?.name || 'Consumidor Final'})`,
+                              }
+                            : {
+                                notes: `Solicitud directa desde mostrador POS`,
+                              },
+                        });
+                      }}
+                      className="h-6 px-2.5 rounded-full text-[10px] font-bold border-amber-400/60 text-amber-700 dark:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20"
+                      title="Enviar aviso rápido en tiempo real a Bodega (Mi Buzón)"
+                    >
+                      💬 Bodega
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
                         loadProductCombos().then(list => setProductCombos(list.filter(c => c.active))).catch(() => {});
                         setIsComboModalOpen(true);
                       }}
@@ -9158,18 +9192,49 @@ export default function BillingPage() {
             )}
           </div>
 
-          <DialogFooter className="gap-2">
-            <Button variant="ghost" onClick={() => setIsCreditAuthModalOpen(false)} className="text-xs font-bold">
-              Cancelar
-            </Button>
+          <DialogFooter className="gap-2 flex-wrap sm:justify-between">
             <Button
-              onClick={handleConfirmCreditOverride}
-              disabled={authorizingCredit}
-              className="bg-amber-600 hover:bg-amber-700 text-white font-black text-xs rounded-xl"
+              type="button"
+              variant="outline"
+              onClick={() => {
+                if (!selectedCustomer) return;
+                const suggestedLimit = Math.ceil((creditStatusDetail.outstandingDebt + totalCart) * 100) / 100;
+                setIsCreditAuthModalOpen(false);
+                openEntityThread({
+                  category: 'APROBACION',
+                  priority: 'URGENTE',
+                  entityType: 'CREDITO_CLIENTE',
+                  entityId: String(selectedCustomer.id),
+                  entityLabel: `Ampliación Crédito · ${selectedCustomer.name}`,
+                  entityRoute: '/directorio',
+                  targetArea: 'GERENCIA',
+                  summaryPayload: {
+                    customer: selectedCustomer.name,
+                    customerId: String(selectedCustomer.id),
+                    amount: totalCart,
+                    requestedCreditLimit: suggestedLimit,
+                    notes: `Límite actual: $${creditStatusDetail.limit.toFixed(2)} · Deuda: $${creditStatusDetail.outstandingDebt.toFixed(2)} · Nueva factura: $${totalCart.toFixed(2)}`,
+                  },
+                });
+              }}
+              className="text-xs font-bold border-indigo-400/50 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 rounded-xl"
+              title="Enviar tarjeta formal de aprobación con PIN a Gerencia por Mi Buzón"
             >
-              {authorizingCredit ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : null}
-              ✓ Autorizar Despacho al Crédito
+              📥 Pedir Aprobación (Mi Buzón)
             </Button>
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" onClick={() => setIsCreditAuthModalOpen(false)} className="text-xs font-bold">
+                Cancelar
+              </Button>
+              <Button
+                onClick={handleConfirmCreditOverride}
+                disabled={authorizingCredit}
+                className="bg-amber-600 hover:bg-amber-700 text-white font-black text-xs rounded-xl"
+              >
+                {authorizingCredit ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : null}
+                ✓ Autorizar Despacho al Crédito
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>

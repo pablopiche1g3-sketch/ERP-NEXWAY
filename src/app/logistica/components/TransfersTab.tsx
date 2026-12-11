@@ -52,6 +52,7 @@ import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { useUser } from '@/supabase/use-user';
 import { fetchSystemAppUsers } from '@/lib/session-operator';
+import { EntityThreadButton } from '@/components/EntityThreadButton';
 import {
   buildTransferGuideDocumentHtml,
   loadPrintBranding,
@@ -124,7 +125,8 @@ export interface ReplenishmentSuggestion {
 
 export default function TransfersTab() {
   const { toast } = useToast();
-  const { user } = useUser();
+  const { user, isAdmin, assignedWarehouseId } = useUser();
+  const restrictedWarehouseId = !isAdmin && assignedWarehouseId ? assignedWarehouseId : null;
   const { auditSystem } = useBms();
 
   const [activeTab, setActiveTab] = useState<'solicitud' | 'despacho' | 'recepcion' | 'reabastecimiento' | 'historial'>('solicitud');
@@ -553,6 +555,27 @@ export default function TransfersTab() {
       toast({ variant: 'destructive', title: 'Bodegas Inválidas', description: 'La bodega de origen y destino no pueden ser iguales.' });
       return;
     }
+    if (
+      restrictedWarehouseId &&
+      sourceWarehouseId !== restrictedWarehouseId &&
+      destinationWarehouseId !== restrictedWarehouseId
+    ) {
+      const myWhName = warehouses.find((w) => w.id === restrictedWarehouseId)?.name || 'tu bodega asignada';
+      toast({
+        variant: 'destructive',
+        title: 'Bodega Restringida 🔒',
+        description: `Solo puedes solicitar traslados que salgan o lleguen a ${myWhName}.`,
+      });
+      return;
+    }
+    if (restrictedWarehouseId && isExpressMode && sourceWarehouseId !== restrictedWarehouseId) {
+      toast({
+        variant: 'destructive',
+        title: 'Modo Exprés restringido 🔒',
+        description: 'El traslado exprés solo está permitido cuando sale desde tu propia bodega asignada. Desactiva Exprés para solicitar a otra bodega.',
+      });
+      return;
+    }
 
     setIsProcessing(true);
     const correlativo = `${isExpressMode ? 'EXP' : 'TRA'}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -692,6 +715,15 @@ export default function TransfersTab() {
 
   // Abrir ventana grande de Picking / Despacho restaurando el avance guardado
   const handleOpenDispatchModal = (transfer: TransferCircuitRecord) => {
+    if (restrictedWarehouseId && transfer.origen_id !== restrictedWarehouseId) {
+      const myWhName = warehouses.find((w) => w.id === restrictedWarehouseId)?.name || 'tu bodega asignada';
+      toast({
+        variant: 'destructive',
+        title: 'Solo Consulta (Otra Bodega) 🔒',
+        description: `Este traslado sale desde "${transfer.origen_nombre}". Solo puedes despachar traslados que salgan de ${myWhName}.`,
+      });
+      return;
+    }
     setSelectedTransferForDispatch(transfer);
     const saved = pickingDrafts[transfer.id];
 
@@ -964,6 +996,15 @@ export default function TransfersTab() {
 
   // Abrir modal de recepción verificada para reportar cantidades reales / faltantes
   const handleOpenReceptionModal = (transfer: TransferCircuitRecord) => {
+    if (restrictedWarehouseId && transfer.destino_id !== restrictedWarehouseId) {
+      const myWhName = warehouses.find((w) => w.id === restrictedWarehouseId)?.name || 'tu bodega asignada';
+      toast({
+        variant: 'destructive',
+        title: 'Solo Consulta (Otro Destino) 🔒',
+        description: `Esta carga va dirigida a "${transfer.destino_nombre}". Solo puedes recibir cargas dirigidas a ${myWhName}.`,
+      });
+      return;
+    }
     setReceivingTransfer(transfer);
     const initialQty: Record<string, number> = {};
     transfer.items.forEach((it) => {
@@ -979,6 +1020,15 @@ export default function TransfersTab() {
     customQuantities?: Record<string, number>,
     customNotes?: string
   ) => {
+    if (restrictedWarehouseId && transfer.destino_id !== restrictedWarehouseId) {
+      const myWhName = warehouses.find((w) => w.id === restrictedWarehouseId)?.name || 'tu bodega asignada';
+      toast({
+        variant: 'destructive',
+        title: 'Solo Consulta (Otro Destino) 🔒',
+        description: `Esta carga va dirigida a "${transfer.destino_nombre}". Solo puedes recibir cargas dirigidas a ${myWhName}.`,
+      });
+      return;
+    }
     setIsProcessing(true);
     try {
       const receivedItems: TransferCircuitItem[] = transfer.items.map((it) => {
@@ -2095,15 +2145,35 @@ export default function TransfersTab() {
                             {t.tipo === 'INTERTIENDA' ? 'Intertienda' : 'Interno'}
                           </Badge>
                         </div>
-                        {checkedCount > 0 ? (
-                          <Badge className="text-[10px] bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40 font-black px-2.5">
-                            EN PICKING ({checkedCount}/{t.items.length})
-                          </Badge>
-                        ) : (
-                          <Badge variant="outline" className="text-[10px] font-black text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/30 px-2.5">
-                            {t.estado}
-                          </Badge>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          <EntityThreadButton
+                            input={{
+                              category: 'BODEGA',
+                              entityType: 'TRASLADO',
+                              entityId: t.id,
+                              entityLabel: `${t.correlativo} (${t.origen_nombre} → ${t.destino_nombre})`,
+                              entityRoute: '/logistica?tab=traslados&step=despacho',
+                              targetArea: 'BODEGA',
+                              warehouseId: t.origen_id,
+                              summaryPayload: {
+                                sku: t.items[0]?.sku,
+                                qty: totalUnits,
+                                notes: t.observaciones || undefined,
+                              },
+                            }}
+                            label="Hilo"
+                            className="h-7 px-2 text-[10px]"
+                          />
+                          {checkedCount > 0 ? (
+                            <Badge className="text-[10px] bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40 font-black px-2.5">
+                              EN PICKING ({checkedCount}/{t.items.length})
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="text-[10px] font-black text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/30 px-2.5">
+                              {t.estado}
+                            </Badge>
+                          )}
+                        </div>
                       </div>
 
                       {/* Bloque visual de Ruta Origen -> Destino */}
@@ -2281,6 +2351,22 @@ export default function TransfersTab() {
                           </Badge>
                         </div>
                         <div className="flex items-center gap-1.5">
+                          <EntityThreadButton
+                            input={{
+                              category: 'BODEGA',
+                              entityType: 'TRASLADO',
+                              entityId: t.id,
+                              entityLabel: `${t.correlativo} (${t.origen_nombre} → ${t.destino_nombre})`,
+                              entityRoute: '/logistica?tab=traslados&step=recepcion',
+                              targetArea: 'BODEGA',
+                              warehouseId: t.origen_id,
+                              summaryPayload: {
+                                sku: t.items[0]?.sku,
+                                qty: totalUnits,
+                              },
+                            }}
+                            label="Hilo"
+                          />
                           <Button
                             type="button"
                             variant="outline"
@@ -2723,6 +2809,18 @@ export default function TransfersTab() {
                               >
                                 <FileText className="h-3.5 w-3.5" />
                               </Button>
+                              <EntityThreadButton
+                                compact
+                                input={{
+                                  category: 'BODEGA',
+                                  entityType: 'TRASLADO',
+                                  entityId: tr.id,
+                                  entityLabel: `${tr.correlativo} (${tr.origen_nombre} → ${tr.destino_nombre})`,
+                                  entityRoute: '/logistica?tab=traslados&step=historial',
+                                  targetArea: 'BODEGA',
+                                  warehouseId: tr.origen_id,
+                                }}
+                              />
                             </div>
                           </TableCell>
                         </TableRow>

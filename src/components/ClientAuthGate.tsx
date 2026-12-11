@@ -18,6 +18,8 @@ import {
 import { Sidebar } from '@/components/Sidebar';
 import { NexBotFlotante } from '@/components/NexBotFlotante';
 import { BmsProvider } from '@/contexts/BmsContext';
+import { InboxProvider } from '@/contexts/InboxContext';
+import { GlobalInboxDrawer } from '@/components/GlobalInboxDrawer';
 import { TenantPlanProvider, useTenantPlan } from '@/contexts/TenantPlanContext';
 import { AgendaWidget } from '@/components/AgendaWidget';
 import { TourOverlay } from '@/components/TourOverlay';
@@ -357,46 +359,49 @@ function AuthenticatedAppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <BmsProvider>
-      <div className="flex h-screen w-screen overflow-hidden bg-transparent">
-        <Sidebar isCollapsed={isCollapsed} onToggle={() => setIsCollapsed((prev) => !prev)} />
-        <main className="flex-1 h-full overflow-y-auto no-scrollbar relative">
-          {moduleBlockedByPlan ? (
-            <div className="min-h-[80vh] flex items-center justify-center p-6">
-              <div className="max-w-md w-full rounded-2xl border bg-card p-8 text-center shadow-sm space-y-4">
-                <div className="mx-auto h-12 w-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 flex items-center justify-center">
-                  <Lock className="h-6 w-6" />
-                </div>
-                <h2 className="text-lg font-bold">Módulo no incluido en tu Plan {plan.plan_code}</h2>
-                <p className="text-sm text-muted-foreground">
-                  Esta sección está disponible en <strong>Plan Full</strong> o activando el módulo
-                  como <strong>Plus</strong> en tu suscripción.
-                </p>
-                <div className="pt-1 flex justify-center gap-2">
-                  <Button variant="outline" asChild>
-                    <Link href="/">
-                      <ArrowLeft className="h-4 w-4 mr-2" />
-                      Volver al Inicio
-                    </Link>
-                  </Button>
-                  {isSuperAdmin && (
-                    <Button asChild className="bg-indigo-600 hover:bg-indigo-700 text-white">
-                      <Link href="/superadmin">
-                        <Crown className="h-4 w-4 mr-2" />
-                        Activar en Super Admin
+      <InboxProvider>
+        <div className="flex h-screen w-screen overflow-hidden bg-transparent">
+          <Sidebar isCollapsed={isCollapsed} onToggle={() => setIsCollapsed((prev) => !prev)} />
+          <main className="flex-1 h-full overflow-y-auto no-scrollbar relative">
+            {moduleBlockedByPlan ? (
+              <div className="min-h-[80vh] flex items-center justify-center p-6">
+                <div className="max-w-md w-full rounded-2xl border bg-card p-8 text-center shadow-sm space-y-4">
+                  <div className="mx-auto h-12 w-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 flex items-center justify-center">
+                    <Lock className="h-6 w-6" />
+                  </div>
+                  <h2 className="text-lg font-bold">Módulo no incluido en tu Plan {plan.plan_code}</h2>
+                  <p className="text-sm text-muted-foreground">
+                    Esta sección está disponible en <strong>Plan Full</strong> o activando el módulo
+                    como <strong>Plus</strong> en tu suscripción.
+                  </p>
+                  <div className="pt-1 flex justify-center gap-2">
+                    <Button variant="outline" asChild>
+                      <Link href="/">
+                        <ArrowLeft className="h-4 w-4 mr-2" />
+                        Volver al Inicio
                       </Link>
                     </Button>
-                  )}
+                    {isSuperAdmin && (
+                      <Button asChild className="bg-indigo-600 hover:bg-indigo-700 text-white">
+                        <Link href="/superadmin">
+                          <Crown className="h-4 w-4 mr-2" />
+                          Activar en Super Admin
+                        </Link>
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-          ) : (
-            children
-          )}
-          <TourOverlay />
-          <AgendaWidget />
-          {aiEnabled && <NexBotFlotante />}
-        </main>
-      </div>
+            ) : (
+              children
+            )}
+            <TourOverlay />
+            <AgendaWidget />
+            <GlobalInboxDrawer />
+            {aiEnabled && <NexBotFlotante />}
+          </main>
+        </div>
+      </InboxProvider>
     </BmsProvider>
   );
 }

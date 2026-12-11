@@ -48,6 +48,7 @@ import { ModeToggle } from '@/components/mode-toggle';
 import { fetchSystemAppUsers, SystemUserOption } from '@/lib/session-operator';
 import { postDoubleEntryJournal } from '@/lib/accounting-journal';
 import { promoteStandbySkusToActiveRotation } from '@/lib/standby-catalog';
+import { EntityThreadButton } from '@/components/EntityThreadButton';
 import {
   loadPendingCreditNoteAlerts,
   addPendingCreditNoteAlert,
@@ -2901,6 +2902,23 @@ export default function PurchasesTab({
                               {p.status === 'PENDIENTE' ? 'Borrar' : 'Anular'}
                             </button>
                           )}
+                          <EntityThreadButton
+                            compact
+                            className="h-7 px-2 rounded-lg"
+                            input={{
+                              category: 'CONSULTA',
+                              entityType: 'COMPRA_DTE',
+                              entityId: String(p.id),
+                              entityLabel: `Compra ${p.order_id} · ${provName}`,
+                              entityRoute: '/compras',
+                              targetArea: 'LOGISTICA',
+                              summaryPayload: {
+                                supplier: provName,
+                                amount: parseFloat(p.total) || 0,
+                                notes: `Bodega: ${whName} · ${p.payment_method || 'CONTADO'}`,
+                              },
+                            }}
+                          />
                         </div>
                       </TableCell>
                     </TableRow>

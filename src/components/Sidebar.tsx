@@ -16,10 +16,12 @@ import {
   Sparkles,
   Package,
   LogOut,
-  Crown
+  Crown,
+  Inbox
 } from 'lucide-react';
 import { useUser, getTenantName, ROLE_PERMISSIONS } from '@/supabase/use-user';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
+import { useInbox } from '@/contexts/InboxContext';
 import { Button } from '@/components/ui/button';
 import { useUiStyle } from '@/components/theme-provider';
 import { supabase } from '@/supabase/client';
@@ -40,8 +42,10 @@ interface SidebarProps {
 
 export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   const pathname = usePathname();
-  const { user, role, isAdmin, permissions } = useUser();
+  const { user, role, isAdmin, branchId: userAssignedBranchId, permissions } = useUser();
+  const isBranchLocked = !isAdmin && Boolean(userAssignedBranchId);
   const { isModuleAllowed, isSuperAdmin } = useTenantPlan();
+  const { openInbox, totalActionableCount, unreadCount } = useInbox();
   const { uiStyle } = useUiStyle();
   const isEnterprise = uiStyle === 'empresarial';
   const activeTenant = getTenantName();
@@ -86,6 +90,7 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   }, [user]);
 
   const handleBranchChange = (branchId: string) => {
+    if (isBranchLocked) return;
     setActiveBranch(branchId);
     localStorage.setItem('active_branch_id', branchId);
     const branchName = branches.find((b: any) => b.id === branchId)?.name || '';
@@ -186,13 +191,19 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
             </Button>
           </div>
           <div className="px-6 py-3 border-b border-border space-y-1.5 animate-in fade-in duration-200 shrink-0">
-            <div className={`text-[9px] font-black uppercase tracking-widest px-0.5 ${
+            <div className={`text-[9px] font-black uppercase tracking-widest px-0.5 flex items-center justify-between ${
               isEnterprise ? 'text-primary' : 'text-indigo-600 dark:text-indigo-400'
             }`}>
-              Sucursal Activa
+              <span>Sucursal Activa</span>
+              {isBranchLocked && (
+                <span className="text-[8px] font-black text-amber-500 uppercase">Asignada 🔒</span>
+              )}
             </div>
-            <Select value={activeBranch} onValueChange={handleBranchChange}>
-              <SelectTrigger className="h-9 w-full bg-accent/40 border border-border hover:bg-accent rounded-xl text-xs font-bold text-foreground flex items-center justify-between transition-colors focus:ring-0 focus:ring-offset-0">
+            <Select value={activeBranch} onValueChange={handleBranchChange} disabled={isBranchLocked}>
+              <SelectTrigger
+                title={isBranchLocked ? 'Sucursal asignada por el administrador (bloqueada)' : 'Cambiar sucursal activa'}
+                className="h-9 w-full bg-accent/40 border border-border hover:bg-accent rounded-xl text-xs font-bold text-foreground flex items-center justify-between transition-colors focus:ring-0 focus:ring-offset-0 disabled:opacity-80 disabled:cursor-not-allowed"
+              >
                 <div className="flex items-center gap-2 truncate">
                   <Building size={14} className={`${isEnterprise ? 'text-primary' : 'text-indigo-600 dark:text-indigo-400'} shrink-0`} />
                   <SelectValue placeholder="Seleccionar sucursal..." />
@@ -333,6 +344,39 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
           );
         })}
       </nav>
+
+      {/* Acceso directo al Centro Global Mi Buzón */}
+      <div className={isCollapsed ? 'px-2 pb-2' : 'px-3 pb-2'}>
+        <button
+          type="button"
+          onClick={() => openInbox()}
+          title="Mi Buzón (Aprobaciones, Bodega y Consultas)"
+          className={`w-full flex items-center rounded-xl text-xs font-bold transition-all border ${
+            isCollapsed ? 'justify-center p-2.5 relative' : 'justify-between px-3 py-2'
+          } ${
+            totalActionableCount > 0
+              ? 'border-primary/35 bg-primary/10 text-primary hover:bg-primary/15'
+              : 'border-border/70 bg-muted/30 text-muted-foreground hover:text-foreground hover:bg-accent'
+          }`}
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <Inbox size={15} className="shrink-0" />
+            {!isCollapsed && <span className="truncate">Mi Buzón</span>}
+          </span>
+          {totalActionableCount > 0 && (
+            <span
+              className={`${
+                isCollapsed ? 'absolute -top-1 -right-1' : ''
+              } px-1.5 py-0.5 rounded-full bg-primary text-primary-foreground text-[9px] font-black leading-none`}
+            >
+              {totalActionableCount > 99 ? '99+' : totalActionableCount}
+            </span>
+          )}
+          {totalActionableCount === 0 && unreadCount > 0 && !isCollapsed && (
+            <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
+          )}
+        </button>
+      </div>
 
       {/* Acceso discreto exclusivo de Super Admin (solo visible si SUPER_ADMIN_EMAILS lo autoriza en servidor) */}
       {isSuperAdmin && (

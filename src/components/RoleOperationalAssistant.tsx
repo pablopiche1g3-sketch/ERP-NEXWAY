@@ -12,6 +12,7 @@ import {
   ClipboardList,
   ClipboardPlus,
   FileText,
+  Inbox,
   MapPin,
   Package,
   RefreshCw,
@@ -24,6 +25,7 @@ import { supabase } from '@/supabase/client';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { type ResolvedRoleWorkspace } from '@/lib/role-dashboard-config';
+import { useInbox } from '@/contexts/InboxContext';
 
 export interface RoleLiveMetrics {
   quotesReady: number;
@@ -134,6 +136,7 @@ export function RoleOperationalAssistant({
   onMetricsChange,
 }: RoleOperationalAssistantProps) {
   const router = useRouter();
+  const { openInbox, warehousePendingCount, approvalsPendingCount, queriesPendingCount } = useInbox();
   const [metrics, setMetrics] = useState<RoleLiveMetrics>(INITIAL_METRICS);
   const [pendingTransfersList, setPendingTransfersList] = useState<PendingTransferCard[]>([]);
   const [pendingOrdersList, setPendingOrdersList] = useState<PendingOrderCard[]>([]);
@@ -569,8 +572,46 @@ export function RoleOperationalAssistant({
       });
     }
 
+    // Alertas en tiempo real de Mi Buzón (Tiendas <-> Bodega y Aprobaciones)
+    if (warehousePendingCount > 0) {
+      list.unshift({
+        id: 'inbox_bodega',
+        label: `${warehousePendingCount} Aviso(s) de Tienda en Mi Buzón`,
+        onClick: () => openInbox('BODEGA'),
+        tone: 'red',
+        icon: <Inbox size={13} />,
+      });
+    }
+    if (approvalsPendingCount > 0) {
+      list.unshift({
+        id: 'inbox_aprobaciones',
+        label: `${approvalsPendingCount} Aprobación(es) con PIN en Mi Buzón`,
+        onClick: () => openInbox('APROBACION'),
+        tone: 'amber',
+        icon: <Inbox size={13} />,
+      });
+    }
+    if (queriesPendingCount > 0) {
+      list.push({
+        id: 'inbox_consultas',
+        label: `${queriesPendingCount} Consulta(s) interna(s) abiertas`,
+        onClick: () => openInbox('CONSULTA'),
+        tone: 'sky',
+        icon: <Inbox size={13} />,
+      });
+    }
+
     return list;
-  }, [workspace, metrics, activeModuleSet, onOpenRestockModal]);
+  }, [
+    workspace,
+    metrics,
+    activeModuleSet,
+    onOpenRestockModal,
+    warehousePendingCount,
+    approvalsPendingCount,
+    queriesPendingCount,
+    openInbox,
+  ]);
 
   const showRequestsBoard =
     canSuggestRestock &&

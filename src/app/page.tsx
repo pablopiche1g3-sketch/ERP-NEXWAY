@@ -62,6 +62,7 @@ import { RoleOperationalAssistant, type RoleLiveMetrics } from '@/components/Rol
 import { WarehouseRestockModal } from '@/components/WarehouseRestockModal';
 import { PwaInstallButton } from '@/components/PwaInstallButton';
 import { useBms } from '@/contexts/BmsContext';
+import { useInbox } from '@/contexts/InboxContext';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import {
   resolveUserWorkspace,
@@ -82,11 +83,12 @@ interface ModuleConfig {
 export default function Home() {
   const router = useRouter();
   const { toast } = useToast();
-  const { user, role, isAdmin, permissions } = useUser();
+  const { user, role, isAdmin, permissions, assignedWarehouseId } = useUser();
   const { isModuleAllowed } = useTenantPlan();
   const { uiStyle } = useUiStyle();
   const isEnterprise = uiStyle === 'empresarial';
   const { tasks: bmsTasks } = useBms();
+  const { openEntityThread } = useInbox();
   const bmsPendingCount = useMemo(
     () => (bmsTasks || []).filter(t => t.status === 'pending').length,
     [bmsTasks]
@@ -152,6 +154,12 @@ export default function Home() {
   const [homeStockSearch, setHomeStockSearch] = useState('');
   const [homeStockWhFilter, setHomeStockWhFilter] = useState<string>('ALL');
   const [homeStockStatusFilter, setHomeStockStatusFilter] = useState<'ALL' | 'LOW' | 'OK'>('ALL');
+
+  useEffect(() => {
+    if (assignedWarehouseId) {
+      setHomeStockWhFilter(assignedWarehouseId);
+    }
+  }, [assignedWarehouseId]);
 
   // Listado filtrado para el Monitor de Existencias por Bodega en Pantalla Principal (Bodeguero / Logística)
   const warehouseHomeStockRows = useMemo(() => {
@@ -1004,16 +1012,19 @@ export default function Home() {
                             <div className="flex flex-wrap gap-1">
                               {warehouses.map((w) => {
                                 const qWh = Number(row.byWh[w.id] || 0);
+                                const isMyWh = assignedWarehouseId && w.id === assignedWarehouseId;
                                 return (
                                   <span
                                     key={w.id}
                                     className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-md border ${
-                                      qWh <= 0
+                                      isMyWh
+                                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/50'
+                                        : qWh <= 0
                                         ? 'bg-rose-500/10 text-rose-500 border-rose-500/25'
                                         : 'bg-muted/40 text-foreground border-border'
                                     }`}
                                   >
-                                    {w.name}: {qWh}
+                                    {isMyWh ? '⭐ ' : ''}{w.name}: {qWh}
                                   </span>
                                 );
                               })}
@@ -1268,6 +1279,30 @@ export default function Home() {
                     <AlertTriangle size={14} className="mr-1.5" /> Reportar Stock Bajo / Pedir
                   </Button>
                 )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    const prod = selectedProductStock;
+                    setSelectedProductStock(null);
+                    setIsStockSearchOpen(false);
+                    openEntityThread({
+                      category: 'BODEGA',
+                      entityType: 'PRODUCTO_SKU',
+                      entityId: prod.sku,
+                      entityLabel: `${prod.name} [${prod.sku}]`,
+                      entityRoute: '/logistica?tab=inventario',
+                      targetArea: 'BODEGA',
+                      summaryPayload: {
+                        sku: prod.sku,
+                        notes: `Stock global actual: ${getProductTotalStock(prod.sku)} unds`,
+                      },
+                    });
+                  }}
+                  className="h-10 rounded-xl border-amber-500/40 text-amber-700 dark:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 text-xs font-black px-3.5"
+                >
+                  <Truck size={14} className="mr-1.5" /> Consultar a Bodega
+                </Button>
                 <Button 
                   variant="outline" 
                   onClick={() => {
@@ -1295,6 +1330,7 @@ export default function Home() {
         inventoryList={inventoryList}
         stockMap={stockMap}
         warehouses={warehouses}
+        lockedWarehouseId={isUserAdmin ? null : assignedWarehouseId}
         operatorLabel={displayName || user?.email || 'Bodeguero'}
         initialProduct={restockInitialProduct}
         onSaved={() => setRestockRefreshNonce((n) => n + 1)}

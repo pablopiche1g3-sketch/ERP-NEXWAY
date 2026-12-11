@@ -36,6 +36,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { postDoubleEntryJournal, JournalLineItem } from '@/lib/accounting-journal';
+import { EntityThreadButton } from '@/components/EntityThreadButton';
 
 export interface AuditRecord {
   id: string;
@@ -1019,6 +1020,23 @@ export default function ManualAuditTab({
                               {isPostingAuto === record.id ? 'Asentando...' : 'Asentar'}
                             </Button>
                           )}
+
+                          <EntityThreadButton
+                            compact
+                            className="h-7 px-2 rounded-lg"
+                            input={{
+                              category: 'CONSULTA',
+                              entityType: record.sourceType === 'PURCHASE' ? 'COMPRA_DTE' : 'AJUSTE_INVENTARIO',
+                              entityId: record.id,
+                              entityLabel: `${record.sourceDocNumber || record.id} · ${record.sourceTitle}`,
+                              entityRoute: '/accounting',
+                              targetArea: record.sourceType === 'PURCHASE' ? 'COMPRAS' : 'LOGISTICA',
+                              summaryPayload: {
+                                amount: record.amount,
+                                notes: `Auditoría Contable (${record.sourceType}) · Estado: ${record.status}`,
+                              },
+                            }}
+                          />
                         </div>
                       </TableCell>
                     </TableRow>

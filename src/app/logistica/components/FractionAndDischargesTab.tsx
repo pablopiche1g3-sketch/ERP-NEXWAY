@@ -207,7 +207,8 @@ export default function FractionAndDischargesTab({
   canViewCostsAndPrices?: boolean;
 } = {}) {
   const { toast } = useToast();
-  const { user } = useUser();
+  const { user, isAdmin, assignedWarehouseId } = useUser();
+  const restrictedWarehouseId = !isAdmin && assignedWarehouseId ? assignedWarehouseId : null;
 
   const [activeSubTab, setActiveSubTab] = useState<'fraccionar' | 'salidas' | 'historial'>('fraccionar');
   const [loading, setLoading] = useState(false);
@@ -446,7 +447,9 @@ export default function FractionAndDischargesTab({
         ];
       }
       setWarehouses(whList);
-      if (!selectedWarehouseId && whList.length > 0) {
+      if (restrictedWarehouseId && whList.some((w: any) => w.id === restrictedWarehouseId)) {
+        setSelectedWarehouseId(restrictedWarehouseId);
+      } else if (!selectedWarehouseId && whList.length > 0) {
         setSelectedWarehouseId(whList[0].id);
       }
 
@@ -1833,9 +1836,11 @@ export default function FractionAndDischargesTab({
 
           {fractionFlow === 'PRODUCCION' && productionUiMode === 'visual' ? (
             <VisualProductionMixer
-              warehouses={warehouses}
-              selectedWarehouseId={selectedWarehouseId}
-              onWarehouseChange={setSelectedWarehouseId}
+              warehouses={restrictedWarehouseId ? warehouses.filter((w) => w.id === restrictedWarehouseId) : warehouses}
+              selectedWarehouseId={restrictedWarehouseId || selectedWarehouseId}
+              onWarehouseChange={(val: string) => {
+                if (!restrictedWarehouseId) setSelectedWarehouseId(val);
+              }}
               inventory={products}
               stockMap={Object.fromEntries(
                 products.map((p) => [p.sku, getProductStockInWarehouse(p.sku, selectedWarehouseId)])
@@ -1909,7 +1914,11 @@ export default function FractionAndDischargesTab({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
                     <Label className="text-xs font-semibold text-muted-foreground">Bodega de Operación *</Label>
-                    <Select value={selectedWarehouseId} onValueChange={setSelectedWarehouseId}>
+                    <Select
+                    value={restrictedWarehouseId || selectedWarehouseId}
+                    onValueChange={(v) => !restrictedWarehouseId && setSelectedWarehouseId(v)}
+                    disabled={Boolean(restrictedWarehouseId)}
+                  >
                       <SelectTrigger className="h-9 text-xs rounded-xl">
                         <SelectValue placeholder="Seleccionar bodega..." />
                       </SelectTrigger>
@@ -2773,7 +2782,11 @@ export default function FractionAndDischargesTab({
 
                 <div className="space-y-1.5">
                   <Label className="text-xs text-muted-foreground">Bodega de Origen *</Label>
-                  <Select value={selectedWarehouseId} onValueChange={setSelectedWarehouseId}>
+                  <Select
+                    value={restrictedWarehouseId || selectedWarehouseId}
+                    onValueChange={(v) => !restrictedWarehouseId && setSelectedWarehouseId(v)}
+                    disabled={Boolean(restrictedWarehouseId)}
+                  >
                     <SelectTrigger className="h-9 text-xs">
                       <SelectValue placeholder="Seleccionar bodega..." />
                     </SelectTrigger>

@@ -30,6 +30,7 @@ import {
   RefreshCw, 
   LogOut,
   Laptop,
+  Package,
   CheckCircle2,
   Edit3,
   Sliders,
@@ -188,6 +189,7 @@ export interface AppUser {
   role: string;
   branch_id?: string | null;
   station_id?: string | null;
+  warehouse_id?: string | null;
   pin_code: string;
   status: 'active' | 'suspended';
   allowed_modules: string[];
@@ -203,6 +205,7 @@ export default function UserAccessManagementTab() {
   const [searchTerm, setSearchTerm] = useState('');
   const [users, setUsers] = useState<AppUser[]>([]);
   const [branches, setBranches] = useState<{ id: string; name: string }[]>([]);
+  const [warehouses, setWarehouses] = useState<{ id: string; name: string }[]>([]);
   const [posStations, setPosStations] = useState<{ id: string; name: string; warehouse_name?: string }[]>([]);
 
   // Modal para Nuevo Usuario / Edición de Accesos
@@ -241,6 +244,7 @@ export default function UserAccessManagementTab() {
   const [role, setRole] = useState('cajero');
   const [branchId, setBranchId] = useState<string>('__none');
   const [stationId, setStationId] = useState<string>('__none');
+  const [warehouseId, setWarehouseId] = useState<string>('__none');
 
   const [selectedModules, setSelectedModules] = useState<string[]>(['billing']);
   const [selectedTabs, setSelectedTabs] = useState<string[]>([
@@ -290,6 +294,7 @@ export default function UserAccessManagementTab() {
       role: raw.role || 'cajero',
       branch_id: raw.branch_id ?? perms.branch_id ?? null,
       station_id: raw.station_id ?? perms.station_id ?? null,
+      warehouse_id: raw.warehouse_id ?? perms.warehouse_id ?? null,
       pin_code: raw.pin_code || perms.pin_code || '1234',
       status: isSuspended ? 'suspended' : 'active',
       allowed_modules: mods,
@@ -325,15 +330,17 @@ export default function UserAccessManagementTab() {
         // Fallback a consulta directa con cliente Supabase
       }
 
-      // 2. Consultar directamente public.profiles, branches, pos_stations y system_config
-      const [profsRes, cfgRes, branchesRes, stationsRes] = await Promise.all([
+      // 2. Consultar directamente public.profiles, branches, warehouses, pos_stations y system_config
+      const [profsRes, cfgRes, branchesRes, whRes, stationsRes] = await Promise.all([
         supabase.from('profiles').select('*'),
         supabase.from('system_config').select('key, value').eq('key', 'app_users_registry').maybeSingle(),
         supabase.from('branches').select('id, name').order('name'),
+        supabase.from('warehouses').select('id, name').order('name'),
         supabase.from('system_config').select('value').eq('key', 'pos_stations').maybeSingle(),
       ]);
 
       setBranches((branchesRes.data || []) as { id: string; name: string }[]);
+      setWarehouses((whRes.data || []) as { id: string; name: string }[]);
       setPosStations(Array.isArray(stationsRes.data?.value) ? stationsRes.data.value : []);
 
       if (Array.isArray(profsRes.data)) {
@@ -440,9 +447,39 @@ export default function UserAccessManagementTab() {
     setRole(user.role || 'cajero');
     setBranchId(user.branch_id || '__none');
     setStationId(user.station_id || '__none');
+    setWarehouseId(user.warehouse_id || '__none');
     setSelectedModules(user.allowed_modules || []);
     setSelectedTabs(user.allowed_tabs || ROLE_PRESETS[user.role]?.tabs || []);
     setIsModalOpen(true);
+  };
+
+  const handleQuickAssignWarehouse = async (userObj: AppUser, nextWhVal: string) => {
+    const normalizedWh = nextWhVal && nextWhVal !== '__none' ? nextWhVal : null;
+    setUsers((prev) => prev.map((u) => (u.id === userObj.id ? { ...u, warehouse_id: normalizedWh } : u)));
+    try {
+      const res = await fetch('/api/users/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: userObj.email,
+          full_name: userObj.full_name,
+          role: userObj.role,
+          branch_id: userObj.branch_id ?? null,
+          station_id: userObj.station_id ?? null,
+          warehouse_id: normalizedWh,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Error guardando bodega asignada');
+      const wName = warehouses.find((w) => w.id === normalizedWh)?.name || 'Todas (sin restricción)';
+      toast({
+        title: 'Bodega Asignada ✓',
+        description: `${userObj.full_name} → ${wName} (solo operará en esta bodega, pudiendo observar existencias de las demás).`,
+      });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al asignar bodega', description: err?.message });
+      loadUsers();
+    }
   };
 
   const handleQuickAssignBranch = async (userObj: AppUser, nextBranchVal: string) => {
@@ -532,6 +569,7 @@ export default function UserAccessManagementTab() {
 
     const resolvedBranchId = branchId && branchId !== '__none' ? branchId : null;
     const resolvedStationId = stationId && stationId !== '__none' ? stationId : null;
+    const resolvedWarehouseId = warehouseId && warehouseId !== '__none' ? warehouseId : null;
 
     let savedId = editingUserId || 'usr_' + Date.now();
     let apiSucceeded = false;
@@ -551,6 +589,7 @@ export default function UserAccessManagementTab() {
           role,
           branch_id: resolvedBranchId,
           station_id: resolvedStationId,
+          warehouse_id: resolvedWarehouseId,
           pin_code: cleanPin,
           status: 'ACTIVO',
           allowed_modules: selectedModules,
@@ -587,6 +626,7 @@ export default function UserAccessManagementTab() {
       role: role,
       branch_id: resolvedBranchId,
       station_id: resolvedStationId,
+      warehouse_id: resolvedWarehouseId,
       pin_code: cleanPin,
       status: 'active',
       allowed_modules: selectedModules,
@@ -642,6 +682,7 @@ export default function UserAccessManagementTab() {
               tabs: selectedTabs,
               branch_id: resolvedBranchId,
               station_id: resolvedStationId,
+              warehouse_id: resolvedWarehouseId,
             },
           })
           .eq('id', existingProf.id);
@@ -1010,7 +1051,8 @@ export default function UserAccessManagementTab() {
               <TableHead className="text-xs font-bold">Colaborador / Correo</TableHead>
               <TableHead className="text-xs font-bold">Categoría / Rol</TableHead>
               <TableHead className="text-xs font-bold">Sucursal</TableHead>
-              <TableHead className="text-xs font-bold">Caja POS / Bodega</TableHead>
+              <TableHead className="text-xs font-bold">Bodega Asignada</TableHead>
+              <TableHead className="text-xs font-bold">Caja POS</TableHead>
               <TableHead className="text-xs font-bold text-center">PIN POS</TableHead>
               <TableHead className="text-xs font-bold">Accesos</TableHead>
               <TableHead className="text-xs font-bold text-center">Estado</TableHead>
@@ -1044,6 +1086,24 @@ export default function UserAccessManagementTab() {
                       {branches.map((b) => (
                         <SelectItem key={b.id} value={b.id} className="text-xs">
                           {b.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </TableCell>
+                <TableCell>
+                  <Select
+                    value={u.warehouse_id || '__none'}
+                    onValueChange={(val) => handleQuickAssignWarehouse(u, val)}
+                  >
+                    <SelectTrigger className="h-8 w-40 text-[11px] font-semibold rounded-lg bg-background">
+                      <SelectValue placeholder="Todas (libre)" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__none" className="text-xs">Todas (sin restricción)</SelectItem>
+                      {warehouses.map((w) => (
+                        <SelectItem key={w.id} value={w.id} className="text-xs">
+                          🏭 {w.name}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -1216,7 +1276,7 @@ export default function UserAccessManagementTab() {
 
               <div className="space-y-1">
                 <Label className="text-xs font-bold flex items-center gap-1">
-                  <Store size={12} className="text-emerald-500" /> Caja POS / Bodega
+                  <Store size={12} className="text-emerald-500" /> Caja POS
                 </Label>
                 <Select value={stationId} onValueChange={setStationId}>
                   <SelectTrigger className="h-9 text-xs rounded-xl">
@@ -1227,6 +1287,25 @@ export default function UserAccessManagementTab() {
                     {posStations.map((st) => (
                       <SelectItem key={st.id} value={st.id} className="text-xs">
                         {st.name}{st.warehouse_name ? ` (${st.warehouse_name})` : ''}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1 sm:col-span-2">
+                <Label className="text-xs font-bold flex items-center gap-1">
+                  <Package size={12} className="text-amber-500" /> Bodega Asignada (Solo opera en esta bodega; observa las demás)
+                </Label>
+                <Select value={warehouseId} onValueChange={setWarehouseId}>
+                  <SelectTrigger className="h-9 text-xs rounded-xl">
+                    <SelectValue placeholder="Todas las bodegas (sin restricción)" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none" className="text-xs">Todas las bodegas (sin restricción)</SelectItem>
+                    {warehouses.map((w) => (
+                      <SelectItem key={w.id} value={w.id} className="text-xs">
+                        🏭 {w.name}
                       </SelectItem>
                     ))}
                   </SelectContent>

@@ -83,6 +83,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { supabase } from '@/supabase/client';
 import PricingWizard4Steps from './PricingWizard4Steps';
+import { EntityThreadButton } from '@/components/EntityThreadButton';
 
 interface SupplierItem {
   code: string;
@@ -99,7 +100,8 @@ export default function InventoryTab({
   canViewCostsAndPrices = true,
   canApproveAdjustments = true,
 }: InventoryTabProps = {}) {
-  const { isAdmin, user } = useUser();
+  const { isAdmin, user, assignedWarehouseId } = useUser();
+  const restrictedWarehouseId = !isAdmin && assignedWarehouseId ? assignedWarehouseId : null;
   const effectiveCanSeeCosts = isAdmin || canViewCostsAndPrices;
   const effectiveCanApproveAdjustments = isAdmin || canApproveAdjustments;
   const isBlindCountMode = !effectiveCanApproveAdjustments;
@@ -1313,6 +1315,15 @@ export default function InventoryTab({
         setLoading(false);
         return;
       }
+      if (restrictedWarehouseId && wh.id !== restrictedWarehouseId) {
+        toast({
+          variant: "destructive",
+          title: "Bodega de Solo Consulta 🔒",
+          description: "Solo puedes vincular o modificar existencias en tu bodega asignada.",
+        });
+        setLoading(false);
+        return;
+      }
 
       const newStock = parseFloat(linkForm.initialStock) || 0;
 
@@ -1346,6 +1357,14 @@ export default function InventoryTab({
       const wh = warehouses.find(w => w.name === whName);
       if (!wh) {
         toast({ variant: "destructive", title: "Error", description: "Bodega no encontrada." });
+        return;
+      }
+      if (restrictedWarehouseId && wh.id !== restrictedWarehouseId) {
+        toast({
+          variant: "destructive",
+          title: "Bodega de Solo Consulta 🔒",
+          description: "Solo puedes modificar existencias en tu bodega asignada.",
+        });
         return;
       }
 
@@ -1383,7 +1402,11 @@ export default function InventoryTab({
       let targetWarehouseId = '';
       let targetWarehouseName = '';
       
-      if (product.default_warehouse_id) {
+      if (restrictedWarehouseId) {
+        const myWhObj = warehouses.find(w => w.id === restrictedWarehouseId);
+        targetWarehouseId = restrictedWarehouseId;
+        targetWarehouseName = myWhObj ? myWhObj.name : 'Tu Bodega Asignada';
+      } else if (product.default_warehouse_id) {
         targetWarehouseId = product.default_warehouse_id;
         const whObj = warehouses.find(w => w.id === targetWarehouseId);
         targetWarehouseName = whObj ? whObj.name : 'Desconocida';
@@ -1731,16 +1754,23 @@ export default function InventoryTab({
                       >
                         Consolidado (Todas)
                       </Button>
-                      {warehouses?.map((wh: any) => (
-                        <Button 
-                          key={wh.id}
-                          variant={selectedWarehouse === wh.name ? 'default' : 'ghost'} 
-                          className="w-full justify-start rounded-xl h-10 text-xs font-bold truncate"
-                          onClick={() => setSelectedWarehouse(wh.name)}
-                        >
-                          {wh.name}
-                        </Button>
-                      ))}
+                      {warehouses?.map((wh: any) => {
+                        const isAssigned = restrictedWarehouseId && wh.id === restrictedWarehouseId;
+                        const isForeign = restrictedWarehouseId && wh.id !== restrictedWarehouseId;
+                        return (
+                          <Button 
+                            key={wh.id}
+                            variant={selectedWarehouse === wh.name ? 'default' : 'ghost'} 
+                            className="w-full justify-between rounded-xl h-10 text-xs font-bold truncate"
+                            onClick={() => setSelectedWarehouse(wh.name)}
+                          >
+                            <span className="truncate">{isAssigned ? '⭐ ' : ''}{wh.name}</span>
+                            {isForeign && (
+                              <span className="text-[9px] font-bold opacity-70 ml-1 shrink-0">Consulta</span>
+                            )}
+                          </Button>
+                        );
+                      })}
                     </div>
                   </CardContent>
                 </Card>
@@ -1810,9 +1840,28 @@ export default function InventoryTab({
                                 )}
                               </TableCell>
                               <TableCell className="text-center">
-                                <Badge className={`font-black text-[9px] h-5 ${stockToShow <= 0 ? 'bg-rose-50 text-rose-600 border-rose-100' : 'bg-emerald-50 text-emerald-600 border-emerald-100'}`} variant="outline">
-                                  {stockToShow} un.
-                                </Badge>
+                                <div className="inline-flex items-center justify-center gap-1.5">
+                                  <Badge className={`font-black text-[9px] h-5 ${stockToShow <= 0 ? 'bg-rose-50 text-rose-600 border-rose-100' : 'bg-emerald-50 text-emerald-600 border-emerald-100'}`} variant="outline">
+                                    {stockToShow} un.
+                                  </Badge>
+                                  <EntityThreadButton
+                                    compact
+                                    className="h-6 px-1.5 rounded-lg"
+                                    input={{
+                                      category: 'CONSULTA',
+                                      entityType: 'PRODUCTO_SKU',
+                                      entityId: String(item.sku),
+                                      entityLabel: `${item.name} [${item.sku}]`,
+                                      entityRoute: '/logistica?tab=inventario',
+                                      targetArea: 'COMPRAS',
+                                      summaryPayload: {
+                                        sku: item.sku,
+                                        qty: stockToShow,
+                                        notes: `Bodega filtro: ${selectedWarehouse}`,
+                                      },
+                                    }}
+                                  />
+                                </div>
                               </TableCell>
                               {effectiveCanSeeCosts && (
                                 <TableCell className="text-right px-4 md:px-6 font-bold text-foreground text-xs whitespace-nowrap">

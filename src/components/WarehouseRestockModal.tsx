@@ -59,6 +59,7 @@ interface WarehouseRestockModalProps {
   inventoryList: any[];
   stockMap: Record<string, Record<string, number>>;
   warehouses: any[];
+  lockedWarehouseId?: string | null;
   operatorLabel: string;
   initialProduct?: any | null;
   onSaved?: () => void;
@@ -71,6 +72,7 @@ export function WarehouseRestockModal({
   inventoryList,
   stockMap,
   warehouses,
+  lockedWarehouseId,
   operatorLabel,
   initialProduct,
   onSaved,
@@ -113,7 +115,9 @@ export function WarehouseRestockModal({
   useEffect(() => {
     if (!open) return;
     loadPendingRequests();
-    if (!warehouseId && warehouses.length > 0) {
+    if (lockedWarehouseId) {
+      setWarehouseId(lockedWarehouseId);
+    } else if (!warehouseId && warehouses.length > 0) {
       setWarehouseId(warehouses[0].id);
     }
     if (initialProduct) {
@@ -121,7 +125,7 @@ export function WarehouseRestockModal({
       setSelectedProduct(initialProduct);
       setSearch(String(initialProduct.name || initialProduct.sku || '').toUpperCase());
     }
-  }, [open, initialProduct, warehouses, warehouseId]);
+  }, [open, initialProduct, warehouses, warehouseId, lockedWarehouseId]);
 
   const getStockInWarehouse = (sku: string, whId: string) => {
     const byWh = stockMap[sku] || {};
@@ -477,8 +481,14 @@ export function WarehouseRestockModal({
           {/* Detalles de la solicitud */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1">
-              <Label className="text-[11px] font-black uppercase text-muted-foreground">Bodega / Sucursal</Label>
-              <Select value={warehouseId} onValueChange={setWarehouseId}>
+              <Label className="text-[11px] font-black uppercase text-muted-foreground">
+                Bodega / Sucursal {lockedWarehouseId ? '🔒' : ''}
+              </Label>
+              <Select
+                value={lockedWarehouseId || warehouseId}
+                onValueChange={(v) => !lockedWarehouseId && setWarehouseId(v)}
+                disabled={Boolean(lockedWarehouseId)}
+              >
                 <SelectTrigger className="h-10 rounded-xl text-xs font-bold">
                   <SelectValue placeholder="Elegir bodega" />
                 </SelectTrigger>
