@@ -72,11 +72,12 @@ export default function PayrollTab() {
 
   // Configuración de la corrida actual de planilla
   const [payrollPeriod, setPayrollPeriod] = useState(
-    `${new Date().getFullYear()}-${(new Date().getMonth() + 1).toString().padStart(2, '0')} Q1`
+    `${new Date().getFullYear()}-${(new Date().getMonth() + 1).toString().padStart(2, '0')}`
   );
-  const [payrollFrequency, setPayrollFrequency] = useState<PayrollFrequency>('QUINCENAL');
+  const [payrollFrequency, setPayrollFrequency] = useState<PayrollFrequency>('MENSUAL');
   const [paymentAccount, setPaymentAccount] = useState<PayrollPaymentAccount>('1102');
   const [postToAccounting, setPostToAccounting] = useState(true);
+  const [showIsrTable, setShowIsrTable] = useState(false);
 
   // Salarios editables y novedades de la corrida actual
   const [baseSalaries, setBaseSalaries] = useState<Record<string, number>>({});
@@ -214,8 +215,8 @@ export default function PayrollTab() {
     loadData();
   }, []);
 
-  // Cálculo por colaborador para la corrida actual
-  const calculatePayrollRow = (empId: string, base: number) => {
+  // Cálculo por colaborador para la corrida actual (baseSalaries almacena salario base MENSUAL)
+  const calculatePayrollRow = (empId: string, baseMonthly: number) => {
     const overtime = Number(overtimeMap[empId] || 0);
     const otherDeductions = Number(otherDedMap[empId] || 0);
 
@@ -223,7 +224,11 @@ export default function PayrollTab() {
     const empBonuses = bonuses.filter((b) => b.profile_id === empId && b.status === 'PENDIENTE');
     const bonusTotal = empBonuses.reduce((acc, b) => acc + (parseFloat(b.amount) || 0), 0);
 
-    const grossTaxable = Math.max(0, base + overtime);
+    const periodBase =
+      payrollFrequency === 'QUINCENAL'
+        ? Number((baseMonthly / 2).toFixed(2))
+        : Number(baseMonthly.toFixed(2));
+    const grossTaxable = Math.max(0, periodBase + overtime);
     const { isss, afp, renta } = calculateElSalvadorStatutory(grossTaxable, payrollFrequency);
 
     // Buscar todos los préstamos activos del empleado
@@ -237,6 +242,7 @@ export default function PayrollTab() {
     const netPaid = Math.max(0, grossTotal - isss - afp - renta - loanDeduction - otherDeductions);
 
     return {
+      periodBase,
       overtime,
       otherDeductions,
       isss,
@@ -267,7 +273,7 @@ export default function PayrollTab() {
       const calc = calculatePayrollRow(emp.id, base);
       if (base > 0 || calc.bonusTotal > 0 || calc.overtime > 0) {
         activeCount++;
-        gross += base + calc.overtime + calc.bonusTotal;
+        gross += calc.periodBase + calc.overtime + calc.bonusTotal;
         overtime += calc.overtime;
         commissions += calc.bonusTotal;
         isss += calc.isss;
@@ -423,7 +429,7 @@ export default function PayrollTab() {
           employee_email: emp.email || 'Colaborador',
           employee_name: getEmployeeName(emp),
           role: emp.role || 'Empleado',
-          baseSalary: base,
+          baseSalary: calc.periodBase,
           overtimeBonus: calc.overtime,
           commissionsBonus: calc.bonusTotal,
           otherDeductions: calc.otherDeductions,
@@ -1131,6 +1137,19 @@ export default function PayrollTab() {
                   <Button
                     type="button"
                     variant="outline"
+                    onClick={() => setShowIsrTable((v) => !v)}
+                    className={`h-10 rounded-xl text-xs font-bold gap-1.5 ${
+                      showIsrTable
+                        ? 'border-indigo-500/50 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+                        : ''
+                    }`}
+                  >
+                    <BookOpen size={14} />
+                    {showIsrTable ? 'Ocultar Tabla ISR' : 'Tabla ISR Vigente'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
                     disabled={savingSalaries}
                     onClick={handleSaveBaseSalariesOnly}
                     className="h-10 rounded-xl text-xs font-bold gap-1.5"
@@ -1149,12 +1168,76 @@ export default function PayrollTab() {
                 </div>
               </div>
 
+              {showIsrTable && (
+                <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/[0.04] p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-black text-foreground flex items-center gap-2">
+                      Tabla Oficial de Retención de Renta (ISR) — El Salvador (Vigente · Base Exenta $550.00)
+                    </div>
+                    <Badge variant="outline" className="text-[10px] font-bold border-indigo-500/40 text-indigo-700 dark:text-indigo-300">
+                      ISSS 3% (tope $30 mes / $15 quinc.) · AFP 7.25%
+                    </Badge>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[11px] border-collapse">
+                      <thead>
+                        <tr className="border-b border-border/70 text-left text-muted-foreground uppercase text-[10px]">
+                          <th className="py-1.5 px-2">Tramo</th>
+                          <th className="py-1.5 px-2">Mensual (Renta Gravada)</th>
+                          <th className="py-1.5 px-2">Quincenal (Renta Gravada)</th>
+                          <th className="py-1.5 px-2 text-right">% sobre exceso</th>
+                          <th className="py-1.5 px-2 text-right">Cuota Fija (Mes / Quinc.)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/50 font-medium">
+                        <tr>
+                          <td className="py-1.5 px-2 font-black text-emerald-600 dark:text-emerald-400">Tramo I</td>
+                          <td className="py-1.5 px-2 font-mono">$0.01 – $550.00</td>
+                          <td className="py-1.5 px-2 font-mono">$0.01 – $275.00</td>
+                          <td className="py-1.5 px-2 text-right font-bold text-emerald-600 dark:text-emerald-400">Exento (0%)</td>
+                          <td className="py-1.5 px-2 text-right font-mono">$0.00 / $0.00</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1.5 px-2 font-black">Tramo II</td>
+                          <td className="py-1.5 px-2 font-mono">$550.01 – $895.24</td>
+                          <td className="py-1.5 px-2 font-mono">$275.01 – $447.62</td>
+                          <td className="py-1.5 px-2 text-right font-mono">10%</td>
+                          <td className="py-1.5 px-2 text-right font-mono">$17.67 / $8.83</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1.5 px-2 font-black">Tramo III</td>
+                          <td className="py-1.5 px-2 font-mono">$895.25 – $2,038.10</td>
+                          <td className="py-1.5 px-2 font-mono">$447.63 – $1,019.05</td>
+                          <td className="py-1.5 px-2 text-right font-mono">20%</td>
+                          <td className="py-1.5 px-2 text-right font-mono">$60.00 / $30.00</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1.5 px-2 font-black">Tramo IV</td>
+                          <td className="py-1.5 px-2 font-mono">Más de $2,038.10</td>
+                          <td className="py-1.5 px-2 font-mono">Más de $1,019.05</td>
+                          <td className="py-1.5 px-2 text-right font-mono">30%</td>
+                          <td className="py-1.5 px-2 text-right font-mono">$288.57 / $144.28</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p className="text-[10px] text-muted-foreground">
+                    Nota: El salario guardado en cada colaborador es <strong>Mensual</strong>. Si eliges frecuencia <strong>Quincenal (15/30)</strong>, el sistema divide automáticamente la base entre 2 antes de aplicar los tramos quincenales.
+                  </p>
+                </div>
+              )}
+
               <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-white/10">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-100 dark:bg-white/5 border-b">
                     <tr className="text-left text-slate-500 dark:text-slate-400">
                       <th className="p-3 font-black text-[10px] uppercase">Colaborador</th>
-                      <th className="p-3 font-black text-[10px] uppercase">Base ($)</th>
+                      <th className="p-3 font-black text-[10px] uppercase">
+                        Base Mensual ($)
+                        {payrollFrequency === 'QUINCENAL' && (
+                          <span className="block text-[9px] font-bold text-indigo-500 normal-case">÷2 en quincena</span>
+                        )}
+                      </th>
                       <th className="p-3 font-black text-[10px] uppercase">H. Extra (+)</th>
                       <th className="p-3 font-black text-[10px] uppercase text-right">ISSS / AFP</th>
                       <th className="p-3 font-black text-[10px] uppercase text-right">ISR</th>
@@ -1180,7 +1263,7 @@ export default function PayrollTab() {
                           employeeName: getEmployeeName(emp),
                           employeeEmail: emp.email || '',
                           employeeRole: emp.role || 'Empleado',
-                          baseSalary: base + calc.overtime,
+                          baseSalary: calc.periodBase + calc.overtime,
                           bonusTotal: calc.bonusTotal,
                           isss: calc.isss,
                           afp: calc.afp,
@@ -1210,6 +1293,11 @@ export default function PayrollTab() {
                               onChange={(e) => handleSalaryChange(emp.id, e.target.value)}
                               className="w-24 h-8 text-xs font-bold rounded-lg"
                             />
+                            {payrollFrequency === 'QUINCENAL' && base > 0 && (
+                              <span className="block text-[9.5px] font-mono text-indigo-600 dark:text-indigo-400 mt-0.5">
+                                Quinc: ${calc.periodBase.toFixed(2)}
+                              </span>
+                            )}
                           </td>
                           <td className="p-3">
                             <Input

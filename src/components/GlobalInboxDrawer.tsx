@@ -233,38 +233,7 @@ export function GlobalInboxDrawer() {
 
   return (
     <>
-      {/* Botón Global Flotante Limpio en Barra Superior Derecha (visible en toda la app) */}
-      <button
-        type="button"
-        onClick={() => openInbox()}
-        title="Mi Buzón — Comunicación Contextual y Aprobaciones"
-        className={`fixed top-3.5 right-4 z-40 inline-flex items-center gap-2 h-10 px-3.5 rounded-2xl border shadow-lg backdrop-blur-md transition-all active:scale-95 ${
-          hasUrgentOpen || approvalsPendingCount > 0
-            ? 'bg-slate-900/95 text-white border-amber-500/60 shadow-amber-500/20 hover:bg-slate-900'
-            : 'bg-card/95 text-foreground border-border hover:border-primary/50 hover:bg-accent/80'
-        }`}
-      >
-        <div className="relative">
-          <Inbox size={16} className={hasUrgentOpen ? 'text-amber-400' : 'text-primary'} />
-          {hasUrgentOpen && (
-            <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-500 animate-ping" />
-          )}
-        </div>
-        <span className="text-xs font-black tracking-tight hidden sm:inline">Mi Buzón</span>
-        {totalActionableCount > 0 && (
-          <span
-            className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
-              hasUrgentOpen || approvalsPendingCount > 0
-                ? 'bg-rose-600 text-white'
-                : 'bg-primary text-primary-foreground'
-            }`}
-          >
-            {totalActionableCount}
-          </span>
-        )}
-      </button>
-
-      {/* Overlay + Drawer Lateral Derecho */}
+      {/* Overlay + Drawer Lateral Derecho (disparado desde el icono compacto de Mi Buzón en cada módulo y en la barra lateral) */}
       {isOpen && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[2px] animate-in fade-in duration-150">
           <div className="flex-1" onClick={closeInbox} />

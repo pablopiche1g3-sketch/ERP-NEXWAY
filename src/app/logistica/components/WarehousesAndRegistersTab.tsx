@@ -52,22 +52,44 @@ export default function WarehousesAndRegistersTab() {
   const [loading, setLoading] = useState(true);
   const [branches, setBranches] = useState<BranchRow[]>([]);
   const [warehouses, setWarehouses] = useState<WarehouseRow[]>([]);
+  const [warehouseRoles, setWarehouseRoles] = useState<Record<string, 'BODEGA' | 'SALA_VENTA'>>({});
   const [posStations, setPosStations] = useState<PosStationRow[]>([]);
   const [stockByWarehouse, setStockByWarehouse] = useState<Record<string, { skuCount: number; totalUnits: number }>>({});
 
   // Paso 1: Sucursales
   const [newBranchName, setNewBranchName] = useState('');
+  const [autoCreateSalesRoom, setAutoCreateSalesRoom] = useState(true);
+  const [creatingSalesRoomForId, setCreatingSalesRoomForId] = useState<string | null>(null);
   const [savingBranch, setSavingBranch] = useState(false);
   const [editingBranch, setEditingBranch] = useState<BranchRow | null>(null);
   const [editBranchName, setEditBranchName] = useState('');
 
-  // Paso 2: Bodegas
+  // Paso 2: Bodegas y Salas de Venta
   const [newWarehouseName, setNewWarehouseName] = useState('');
   const [newWarehouseBranchId, setNewWarehouseBranchId] = useState<string>('');
+  const [newWarehouseRole, setNewWarehouseRole] = useState<'BODEGA' | 'SALA_VENTA'>('BODEGA');
   const [savingWarehouse, setSavingWarehouse] = useState(false);
   const [editingWarehouse, setEditingWarehouse] = useState<WarehouseRow | null>(null);
   const [editWarehouseName, setEditWarehouseName] = useState('');
   const [editWarehouseBranchId, setEditWarehouseBranchId] = useState<string>('__none');
+  const [editWarehouseRole, setEditWarehouseRole] = useState<'BODEGA' | 'SALA_VENTA'>('BODEGA');
+
+  const resolveWarehouseRole = (wh: WarehouseRow): 'BODEGA' | 'SALA_VENTA' => {
+    const explicit = warehouseRoles[wh.id];
+    if (explicit === 'SALA_VENTA' || explicit === 'BODEGA') return explicit;
+    const lower = String(wh.name || '').toLowerCase();
+    if (lower.includes('sala de venta') || lower.includes('sala venta') || lower.includes('mostrador')) {
+      return 'SALA_VENTA';
+    }
+    return 'BODEGA';
+  };
+
+  const persistWarehouseRoles = async (nextMap: Record<string, 'BODEGA' | 'SALA_VENTA'>) => {
+    setWarehouseRoles(nextMap);
+    await supabase
+      .from('system_config')
+      .upsert({ key: 'warehouse_roles_map', value: nextMap }, { onConflict: 'key' });
+  };
 
   // Paso 3: Cajas POS
   const [newStationName, setNewStationName] = useState('');
@@ -78,16 +100,21 @@ export default function WarehousesAndRegistersTab() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [brRes, whRes, stRes, stockRes] = await Promise.all([
+      const [brRes, whRes, stRes, stockRes, rolesRes] = await Promise.all([
         supabase.from('branches').select('id, name').order('name'),
         supabase.from('warehouses').select('id, name, branch_id').order('name'),
         supabase.from('system_config').select('value').eq('key', 'pos_stations').maybeSingle(),
-        supabase.from('inventory_stock').select('warehouse_id, sku, quantity')
+        supabase.from('inventory_stock').select('warehouse_id, sku, quantity'),
+        supabase.from('system_config').select('value').eq('key', 'warehouse_roles_map').maybeSingle()
       ]);
 
       const brList = (brRes.data || []) as BranchRow[];
       const whList = (whRes.data || []) as WarehouseRow[];
       const stations = Array.isArray(stRes.data?.value) ? (stRes.data.value as PosStationRow[]) : [];
+      const rolesMap =
+        rolesRes.data?.value && typeof rolesRes.data.value === 'object'
+          ? (rolesRes.data.value as Record<string, 'BODEGA' | 'SALA_VENTA'>)
+          : {};
 
       const statsMap: Record<string, { skuCount: number; totalUnits: number }> = {};
       (stockRes.data || []).forEach((row: any) => {
@@ -101,6 +128,7 @@ export default function WarehousesAndRegistersTab() {
 
       setBranches(brList);
       setWarehouses(whList);
+      setWarehouseRoles(rolesMap);
       setPosStations(stations);
       setStockByWarehouse(statsMap);
 
@@ -145,13 +173,77 @@ export default function WarehousesAndRegistersTab() {
       if (!res.ok || !data?.ok) {
         throw new Error(data?.error || 'No se pudo crear la sucursal.');
       }
-      toast({ title: 'Sucursal Creada', description: `"${newBranchName.trim()}" registrada.` });
+
+      const createdBranchId = data?.branch?.id || data?.data?.id || null;
+      const cleanName = newBranchName.trim();
+
+      // Crear automáticamente la Sala de Venta independiente si está marcada la opción
+      if (autoCreateSalesRoom) {
+        let targetBranchId = createdBranchId;
+        if (!targetBranchId) {
+          const { data: brLookup } = await supabase
+            .from('branches')
+            .select('id')
+            .eq('name', cleanName)
+            .maybeSingle();
+          targetBranchId = brLookup?.id || null;
+        }
+        const { data: createdWh } = await supabase
+          .from('warehouses')
+          .insert({
+            name: `Sala de Venta - ${cleanName}`,
+            branch_id: targetBranchId,
+          })
+          .select('id')
+          .single();
+        if (createdWh?.id) {
+          await persistWarehouseRoles({
+            ...warehouseRoles,
+            [createdWh.id]: 'SALA_VENTA',
+          });
+        }
+      }
+
+      toast({
+        title: 'Sucursal Creada',
+        description: autoCreateSalesRoom
+          ? `"${cleanName}" registrada junto con su bodega independiente "Sala de Venta - ${cleanName}".`
+          : `"${cleanName}" registrada.`,
+      });
       setNewBranchName('');
       await loadAll();
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Error al crear sucursal', description: err?.message });
     } finally {
       setSavingBranch(false);
+    }
+  };
+
+  const handleCreateSalesRoomForBranch = async (branch: BranchRow) => {
+    setCreatingSalesRoomForId(branch.id);
+    try {
+      const salesRoomName = `Sala de Venta - ${branch.name}`;
+      const { data: inserted, error } = await supabase
+        .from('warehouses')
+        .insert({ name: salesRoomName, branch_id: branch.id })
+        .select('id')
+        .single();
+      if (error) throw error;
+      if (inserted?.id) {
+        await persistWarehouseRoles({
+          ...warehouseRoles,
+          [inserted.id]: 'SALA_VENTA',
+        });
+      }
+      toast({
+        title: '🏪 Sala de Venta Habilitada',
+        description: `"${salesRoomName}" creada como bodega independiente para traslados y Caja POS.`,
+      });
+      await loadAll();
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error', description: err?.message || 'No se pudo crear la Sala de Venta.' });
+    } finally {
+      setCreatingSalesRoomForId(null);
     }
   };
 
@@ -202,10 +294,24 @@ export default function WarehousesAndRegistersTab() {
         name: newWarehouseName.trim(),
         branch_id: newWarehouseBranchId && newWarehouseBranchId !== '__none' ? newWarehouseBranchId : null
       };
-      const { error } = await supabase.from('warehouses').insert(payload);
+      const { data: insertedWh, error } = await supabase
+        .from('warehouses')
+        .insert(payload)
+        .select('id')
+        .single();
       if (error) throw error;
-      toast({ title: 'Bodega Creada', description: `"${newWarehouseName.trim()}" ya está disponible para stock y cajas.` });
+      if (insertedWh?.id) {
+        await persistWarehouseRoles({
+          ...warehouseRoles,
+          [insertedWh.id]: newWarehouseRole,
+        });
+      }
+      toast({
+        title: newWarehouseRole === 'SALA_VENTA' ? '🏪 Sala de Venta Creada' : 'Bodega Creada',
+        description: `"${newWarehouseName.trim()}" ya está disponible para stock, traslados y cajas.`,
+      });
       setNewWarehouseName('');
+      setNewWarehouseRole('BODEGA');
       await loadAll();
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Error al crear bodega', description: err?.message });
@@ -224,6 +330,11 @@ export default function WarehousesAndRegistersTab() {
         .update({ name: nextName, branch_id: nextBranchId })
         .eq('id', editingWarehouse.id);
       if (error) throw error;
+
+      await persistWarehouseRoles({
+        ...warehouseRoles,
+        [editingWarehouse.id]: editWarehouseRole,
+      });
 
       // Sincronizar warehouse_name en cajas vinculadas si cambió el nombre
       if (nextName !== editingWarehouse.name) {
@@ -462,17 +573,30 @@ export default function WarehousesAndRegistersTab() {
             <CardDescription className="text-xs">Crea los locales o tiendas de tu empresa.</CardDescription>
           </CardHeader>
           <CardContent className="p-4 space-y-4 flex-1">
-            <form onSubmit={handleCreateBranch} className="flex gap-2">
-              <Input
-                placeholder="Ej. Sucursal Matriz..."
-                value={newBranchName}
-                onChange={(e) => setNewBranchName(e.target.value)}
-                className="h-9 text-xs"
-              />
-              <Button type="submit" size="sm" disabled={savingBranch || !newBranchName.trim()} className="h-9 bg-blue-600 hover:bg-blue-700 text-white gap-1 px-3">
-                {savingBranch ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
-                Crear
-              </Button>
+            <form onSubmit={handleCreateBranch} className="space-y-2">
+              <div className="flex gap-2">
+                <Input
+                  placeholder="Ej. Sucursal Matriz..."
+                  value={newBranchName}
+                  onChange={(e) => setNewBranchName(e.target.value)}
+                  className="h-9 text-xs"
+                />
+                <Button type="submit" size="sm" disabled={savingBranch || !newBranchName.trim()} className="h-9 bg-blue-600 hover:bg-blue-700 text-white gap-1 px-3">
+                  {savingBranch ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+                  Crear
+                </Button>
+              </div>
+              <label className="flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoCreateSalesRoom}
+                  onChange={(e) => setAutoCreateSalesRoom(e.target.checked)}
+                  className="rounded border-border accent-emerald-600"
+                />
+                <span>
+                  Crear automáticamente su <strong className="text-emerald-600 dark:text-emerald-400">Sala de Venta</strong> como bodega independiente
+                </span>
+              </label>
             </form>
 
             <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
@@ -480,7 +604,9 @@ export default function WarehousesAndRegistersTab() {
                 <p className="text-xs text-muted-foreground italic text-center py-6">No hay sucursales creadas.</p>
               ) : (
                 branches.map((br) => {
-                  const whCount = warehouses.filter((w) => w.branch_id === br.id).length;
+                  const brWarehouses = warehouses.filter((w) => w.branch_id === br.id);
+                  const whCount = brWarehouses.length;
+                  const hasSalesRoom = brWarehouses.some((w) => resolveWarehouseRole(w) === 'SALA_VENTA');
                   const isEditing = editingBranch?.id === br.id;
                   return (
                     <div key={br.id} className="p-2.5 rounded-xl bg-muted/40 border border-border flex items-center justify-between gap-2">
@@ -500,9 +626,32 @@ export default function WarehousesAndRegistersTab() {
                         </div>
                       ) : (
                         <>
-                          <div className="min-w-0">
+                          <div className="min-w-0 space-y-0.5">
                             <div className="text-xs font-bold text-foreground truncate">{br.name}</div>
-                            <div className="text-[10px] text-muted-foreground">{whCount} bodega(s) asignada(s)</div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                              <span>{whCount} ubicación(es)</span>
+                              {hasSalesRoom ? (
+                                <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold">
+                                  🏪 Con Sala de Venta
+                                </Badge>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={creatingSalesRoomForId === br.id}
+                                  onClick={() => handleCreateSalesRoomForBranch(br)}
+                                  className="h-5 px-2 text-[9.5px] font-bold rounded-lg border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+                                >
+                                  {creatingSalesRoomForId === br.id ? (
+                                    <Loader2 size={10} className="animate-spin mr-1" />
+                                  ) : (
+                                    <Store size={10} className="mr-1" />
+                                  )}
+                                  + Crear Sala de Venta
+                                </Button>
+                              )}
+                            </div>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
                             <Button
@@ -539,21 +688,55 @@ export default function WarehousesAndRegistersTab() {
           </CardContent>
         </Card>
 
-        {/* PASO 2: BODEGAS */}
+        {/* PASO 2: BODEGAS Y SALAS DE VENTA */}
         <Card className="bg-card border-border rounded-2xl shadow-sm flex flex-col">
           <CardHeader className="p-4 border-b border-border">
             <CardTitle className="text-sm font-bold flex items-center gap-2">
               <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[11px] font-black flex items-center justify-center">
                 2
               </span>
-              Bodegas / Almacenes
+              Bodegas y Salas de Venta
             </CardTitle>
-            <CardDescription className="text-xs">Asigna cada bodega a su sucursal para controlar el inventario.</CardDescription>
+            <CardDescription className="text-xs">Crea almacenes o salas de venta independientes para traslados hacia mostrador.</CardDescription>
           </CardHeader>
           <CardContent className="p-4 space-y-4 flex-1">
             <form onSubmit={handleCreateWarehouse} className="space-y-2">
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setNewWarehouseRole('BODEGA')}
+                  className={`h-8 rounded-xl text-[11px] font-bold border transition-all flex items-center justify-center gap-1.5 ${
+                    newWarehouseRole === 'BODEGA'
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-muted/40 text-muted-foreground border-border hover:text-foreground'
+                  }`}
+                >
+                  <Warehouse size={12} /> Bodega / Almacén
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewWarehouseRole('SALA_VENTA');
+                    if (!newWarehouseName.trim() && newWarehouseBranchId) {
+                      const br = branches.find((b) => b.id === newWarehouseBranchId);
+                      if (br) setNewWarehouseName(`Sala de Venta - ${br.name}`);
+                    }
+                  }}
+                  className={`h-8 rounded-xl text-[11px] font-bold border transition-all flex items-center justify-center gap-1.5 ${
+                    newWarehouseRole === 'SALA_VENTA'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-muted/40 text-muted-foreground border-border hover:text-foreground'
+                  }`}
+                >
+                  <Store size={12} /> Sala de Venta
+                </button>
+              </div>
               <Input
-                placeholder="Ej. Bodega Central, Sala de Ventas..."
+                placeholder={
+                  newWarehouseRole === 'SALA_VENTA'
+                    ? 'Ej. Sala de Venta - Sucursal Matriz...'
+                    : 'Ej. Bodega Central, Almacén Norte...'
+                }
                 value={newWarehouseName}
                 onChange={(e) => setNewWarehouseName(e.target.value)}
                 className="h-9 text-xs"
@@ -586,11 +769,24 @@ export default function WarehousesAndRegistersTab() {
                   const branchName = branches.find((b) => b.id === wh.branch_id)?.name;
                   const stockInfo = stockByWarehouse[wh.id] || { skuCount: 0, totalUnits: 0 };
                   const linkedCount = posStations.filter((s) => s.warehouse_id === wh.id).length;
+                  const whRole = resolveWarehouseRole(wh);
                   return (
                     <div key={wh.id} className="p-2.5 rounded-xl bg-muted/40 border border-border flex items-center justify-between gap-2">
                       <div className="min-w-0 space-y-0.5">
-                        <div className="text-xs font-bold text-foreground truncate">{wh.name}</div>
+                        <div className="text-xs font-bold text-foreground truncate flex items-center gap-1.5">
+                          <span className="truncate">{wh.name}</span>
+                        </div>
                         <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+                          <Badge
+                            variant="outline"
+                            className={`text-[9px] h-4 px-1.5 font-bold ${
+                              whRole === 'SALA_VENTA'
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                : 'border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+                            }`}
+                          >
+                            {whRole === 'SALA_VENTA' ? '🏪 Sala de Venta' : '📦 Bodega'}
+                          </Badge>
                           <Badge variant="outline" className="text-[9px] h-4 px-1.5">
                             {branchName || '⚠ Sin Sucursal'}
                           </Badge>
@@ -615,6 +811,7 @@ export default function WarehousesAndRegistersTab() {
                             setEditingWarehouse(wh);
                             setEditWarehouseName(wh.name);
                             setEditWarehouseBranchId(wh.branch_id || '__none');
+                            setEditWarehouseRole(whRole);
                           }}
                         >
                           <Pencil size={12} />
@@ -878,6 +1075,34 @@ export default function WarehousesAndRegistersTab() {
                 onChange={(e) => setEditWarehouseName(e.target.value)}
                 className="h-9 text-xs"
               />
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-[10px] font-bold uppercase text-muted-foreground">Tipo de Ubicación</Label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditWarehouseRole('BODEGA')}
+                  className={`h-9 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 ${
+                    editWarehouseRole === 'BODEGA'
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-muted/40 text-muted-foreground border-border'
+                  }`}
+                >
+                  <Warehouse size={13} /> Bodega / Almacén
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditWarehouseRole('SALA_VENTA')}
+                  className={`h-9 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 ${
+                    editWarehouseRole === 'SALA_VENTA'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-muted/40 text-muted-foreground border-border'
+                  }`}
+                >
+                  <Store size={13} /> Sala de Venta
+                </button>
+              </div>
             </div>
 
             <div className="space-y-1">

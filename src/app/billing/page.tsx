@@ -162,7 +162,7 @@ export default function BillingPage() {
   const isUserAdmin = role === 'admin' || role === 'gerencia';
   const { config } = useModuleConfig();
   const { processChange, triggerArqueoAlert } = useBms();
-  const { openEntityThread } = useInbox();
+  const { openEntityThread, submitNewThread } = useInbox();
 
   const station = useStation(user?.email);
   const { activeStation, activeWarehouse, availableStations, establishedStationId, clearEstablishedStation, establishStation } = station;
@@ -778,13 +778,15 @@ export default function BillingPage() {
   const [comboCheckedSkus, setComboCheckedSkus] = useState<Record<string, boolean>>({});
   const [showCreditDetails, setShowCreditDetails] = useState(false);
 
-  // Solicitud rápida de traslado desde Facturación POS
+  // Solicitud rápida unificada de traslado a Bodega (crea Traslado + alerta Mi Buzón en tiempo real)
   const [isQuickTransferOpen, setIsQuickTransferOpen] = useState(false);
   const [qtOriginWh, setQtOriginWh] = useState('');
   const [qtDestWh, setQtDestWh] = useState('');
   const [qtSku, setQtSku] = useState('');
+  const [qtSkuSearch, setQtSkuSearch] = useState('');
   const [qtQty, setQtQty] = useState('1');
   const [qtNotes, setQtNotes] = useState('');
+  const [qtPriority, setQtPriority] = useState<'URGENTE' | 'NORMAL'>('URGENTE');
   const [sendingQuickTransfer, setSendingQuickTransfer] = useState(false);
 
   const handleSubmitQuickTransfer = async () => {
@@ -793,38 +795,79 @@ export default function BillingPage() {
       toast({
         variant: 'destructive',
         title: 'Datos incompletos',
-        description: 'Elige bodega origen y destino distintas, el producto y la cantidad.',
+        description: 'Elige bodega origen y destino distintas (ej. Bodega → Sala de Venta), producto y cantidad.',
       });
       return;
     }
     setSendingQuickTransfer(true);
     try {
       const prodObj = inventory.find(p => p.sku === qtSku);
+      const originWhObj = warehouses.find(w => w.id === qtOriginWh);
+      const destWhObj = warehouses.find(w => w.id === qtDestWh);
+      const originName = originWhObj?.name || 'Bodega Origen';
+      const destName = destWhObj?.name || 'Sala de Venta';
       const transferCode = `TR-POS-${Date.now().toString().slice(-5)}`;
-      const { error } = await supabase.from('inventory_transfers').insert({
-        transfer_code: transferCode,
-        origin_warehouse_id: qtOriginWh,
-        destination_warehouse_id: qtDestWh,
-        status: 'PENDIENTE',
-        items: [
-          {
-            sku: qtSku,
-            name: prodObj?.name || qtSku,
-            quantity: qtyNum,
-            cost: Number(prodObj?.cost || 0),
-          },
-        ],
-        notes: qtNotes.trim() || 'Solicitud urgente desde Facturación POS',
-      });
+      const cleanNote = qtNotes.trim() || 'Solicitud urgente desde Facturación POS (Sala de Venta)';
+
+      // 1. Crear Solicitud de Traslado real en Logística -> Traslados -> 2. Despacho
+      const { data: createdTr, error } = await supabase
+        .from('inventory_transfers')
+        .insert({
+          transfer_code: transferCode,
+          origin_warehouse_id: qtOriginWh,
+          destination_warehouse_id: qtDestWh,
+          status: 'PENDIENTE',
+          items: [
+            {
+              sku: qtSku,
+              name: prodObj?.name || qtSku,
+              quantity: qtyNum,
+              cost: Number(prodObj?.cost || 0),
+            },
+          ],
+          notes: cleanNote,
+        })
+        .select('id')
+        .single();
       if (error) throw error;
+
+      // 2. Disparar aviso automático en tiempo real en Mi Buzón -> Pedidos/Bodega (timbre + SLA + link a Despacho)
+      try {
+        await submitNewThread({
+          category: 'BODEGA',
+          priority: qtPriority,
+          entityType: 'TRASLADO',
+          entityId: String(createdTr?.id || transferCode),
+          entityLabel: `${transferCode} (${originName} → ${destName})`,
+          entityRoute: '/logistica?tab=traslados&step=despacho',
+          targetArea: 'BODEGA',
+          warehouseId: qtOriginWh,
+          subject: `Traslado ${transferCode} · ${qtyNum}x ${prodObj?.name || qtSku}`,
+          initialMessage: `Solicitud desde Caja POS hacia ${destName}: ${qtyNum} und. de ${prodObj?.name || qtSku} [${qtSku}]. ${cleanNote}`,
+          summaryPayload: {
+            sku: qtSku,
+            qty: qtyNum,
+            notes: `${originName} → ${destName} · ${cleanNote}`,
+          },
+        });
+      } catch {
+        // No bloquear si el hilo de Mi Buzón falla; el traslado ya quedó registrado
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('nexway:bms-sync'));
+      }
+
       toast({
-        title: `🚚 Solicitud de Traslado Enviada (${transferCode})`,
-        description: `Bodega ya puede despachar ${qtyNum}x ${prodObj?.name || qtSku} desde Logística → Traslados.`,
+        title: `🚚 Solicitud Enviada a Bodega (${transferCode})`,
+        description: `Se creó el traslado ${originName} → ${destName} y se notificó en vivo al bodeguero en Mi Buzón.`,
       });
       setIsQuickTransferOpen(false);
       setQtSku('');
+      setQtSkuSearch('');
       setQtQty('1');
       setQtNotes('');
+      setQtPriority('URGENTE');
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Error', description: err?.message || 'No se pudo enviar la solicitud de traslado.' });
     } finally {
@@ -5200,47 +5243,18 @@ export default function BillingPage() {
                       size="sm"
                       variant="outline"
                       onClick={() => {
-                        if (warehouses.length > 0 && !qtDestWh) setQtDestWh(warehouses[0].id);
-                        if (warehouses.length > 1 && !qtOriginWh) setQtOriginWh(warehouses[1].id);
+                        const destId = activeStation?.warehouse_id || warehouses[0]?.id || '';
+                        const otherWh = warehouses.find((w) => w.id !== destId);
+                        setQtDestWh(destId);
+                        if (otherWh) setQtOriginWh(otherWh.id);
                         if (cart.length > 0 && !qtSku) setQtSku(cart[cart.length - 1].sku);
+                        setQtPriority('URGENTE');
                         setIsQuickTransferOpen(true);
                       }}
-                      className="h-6 px-2.5 rounded-full text-[10px] font-bold border-emerald-400/50 text-emerald-600 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20"
-                      title="Solicitar traslado de producto desde otra bodega"
+                      className="h-6 px-2.5 rounded-full text-[10px] font-bold border-amber-500/60 text-amber-700 dark:text-amber-300 bg-amber-500/15 hover:bg-amber-500/25"
+                      title="Crear solicitud de traslado y avisar en vivo al bodeguero (Mi Buzón)"
                     >
-                      🚚 Traslado
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        const lastItem = cart.length > 0 ? cart[cart.length - 1] : null;
-                        openEntityThread({
-                          category: 'BODEGA',
-                          priority: 'URGENTE',
-                          entityType: lastItem ? 'PRODUCTO_SKU' : 'PEDIDO_STOCK',
-                          entityId: lastItem ? lastItem.sku : `POS-${new Date().toISOString().slice(0, 10)}`,
-                          entityLabel: lastItem
-                            ? `${lastItem.name} [${lastItem.sku}] (Mostrador POS)`
-                            : `Consulta Rápida desde POS`,
-                          entityRoute: '/billing',
-                          targetArea: 'BODEGA',
-                          summaryPayload: lastItem
-                            ? {
-                                sku: lastItem.sku,
-                                qty: lastItem.quantity,
-                                notes: `Cliente en mostrador (${selectedCustomer?.name || 'Consumidor Final'})`,
-                              }
-                            : {
-                                notes: `Solicitud directa desde mostrador POS`,
-                              },
-                        });
-                      }}
-                      className="h-6 px-2.5 rounded-full text-[10px] font-bold border-amber-400/60 text-amber-700 dark:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20"
-                      title="Enviar aviso rápido en tiempo real a Bodega (Mi Buzón)"
-                    >
-                      💬 Bodega
+                      🚚 Pedir a Bodega
                     </Button>
                     <Button
                       type="button"
@@ -5661,21 +5675,21 @@ export default function BillingPage() {
                     );
                   })()}
 
-                  {/* MODAL SOLICITUD RÁPIDA DE TRASLADO DESDE POS */}
+                  {/* MODAL SOLICITUD UNIFICADA A BODEGA (CREA TRASLADO + AVISA EN MI BUZÓN) */}
                   <Dialog open={isQuickTransferOpen} onOpenChange={setIsQuickTransferOpen}>
                     <DialogContent className="sm:max-w-md rounded-2xl">
                       <DialogHeader>
                         <DialogTitle className="text-sm font-black flex items-center gap-2">
-                          🚚 Solicitar Traslado Rápido a Bodega
+                          🚚 Pedir Producto a Bodega (Traslado + Aviso)
                         </DialogTitle>
                         <DialogDescription className="text-xs">
-                          Envía una solicitud inmediata a Logística → Traslados sin salir de Facturación.
+                          Genera la solicitud de traslado hacia tu Sala de Venta y notifica al bodeguero en vivo por Mi Buzón para que la despache y quede la existencia.
                         </DialogDescription>
                       </DialogHeader>
                       <div className="space-y-3 py-1">
                         <div className="grid grid-cols-2 gap-2.5">
                           <div>
-                            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Bodega Origen</Label>
+                            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Sale de (Bodega Origen)</Label>
                             <Select value={qtOriginWh} onValueChange={setQtOriginWh}>
                               <SelectTrigger className="h-8 text-xs mt-1"><SelectValue placeholder="Origen..." /></SelectTrigger>
                               <SelectContent>
@@ -5686,7 +5700,7 @@ export default function BillingPage() {
                             </Select>
                           </div>
                           <div>
-                            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Bodega Destino</Label>
+                            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Entra a (Sala de Venta / Dest.)</Label>
                             <Select value={qtDestWh} onValueChange={setQtDestWh}>
                               <SelectTrigger className="h-8 text-xs mt-1"><SelectValue placeholder="Destino..." /></SelectTrigger>
                               <SelectContent>
@@ -5697,22 +5711,43 @@ export default function BillingPage() {
                             </Select>
                           </div>
                         </div>
+
+                        <div className="space-y-1.5">
+                          <Label className="text-[10px] font-bold uppercase text-muted-foreground">Buscar Producto (SKU o Nombre)</Label>
+                          <Input
+                            value={qtSkuSearch}
+                            onChange={(e) => setQtSkuSearch(e.target.value.toUpperCase())}
+                            placeholder="Escribe nombre o SKU para filtrar..."
+                            className="h-8 text-xs font-semibold uppercase"
+                          />
+                        </div>
+
                         <div className="grid grid-cols-3 gap-2.5">
                           <div className="col-span-2">
-                            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Producto (SKU)</Label>
+                            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Producto Seleccionado *</Label>
                             <Select value={qtSku} onValueChange={setQtSku}>
                               <SelectTrigger className="h-8 text-xs mt-1"><SelectValue placeholder="Elegir producto..." /></SelectTrigger>
                               <SelectContent className="max-h-56">
-                                {inventory.slice(0, 80).map(p => (
-                                  <SelectItem key={p.sku} value={p.sku} className="text-xs">
-                                    {p.sku} — {p.name}
-                                  </SelectItem>
-                                ))}
+                                {inventory
+                                  .filter((p) => {
+                                    const q = qtSkuSearch.trim().toLowerCase();
+                                    if (!q) return true;
+                                    return (
+                                      String(p.sku || '').toLowerCase().includes(q) ||
+                                      String(p.name || '').toLowerCase().includes(q)
+                                    );
+                                  })
+                                  .slice(0, 120)
+                                  .map(p => (
+                                    <SelectItem key={p.sku} value={p.sku} className="text-xs">
+                                      {p.sku} — {p.name}
+                                    </SelectItem>
+                                  ))}
                               </SelectContent>
                             </Select>
                           </div>
                           <div>
-                            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Cantidad</Label>
+                            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Cantidad *</Label>
                             <Input
                               type="number"
                               min={1}
@@ -5722,13 +5757,58 @@ export default function BillingPage() {
                             />
                           </div>
                         </div>
-                        <div>
+
+                        <div className="space-y-1.5">
+                          <Label className="text-[10px] font-bold uppercase text-muted-foreground">Prioridad en Mi Buzón</Label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setQtPriority('URGENTE')}
+                              className={`h-8 rounded-xl text-[11px] font-black border transition-all ${
+                                qtPriority === 'URGENTE'
+                                  ? 'bg-rose-600 text-white border-rose-600'
+                                  : 'bg-muted/40 text-muted-foreground border-border'
+                              }`}
+                            >
+                              🚨 URGENTE (Timbre Bodega)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQtPriority('NORMAL')}
+                              className={`h-8 rounded-xl text-[11px] font-bold border transition-all ${
+                                qtPriority === 'NORMAL'
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-muted/40 text-muted-foreground border-border'
+                              }`}
+                            >
+                              Normal (Reposición)
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
                           <Label className="text-[10px] font-bold uppercase text-muted-foreground">Nota para Bodega (opc.)</Label>
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              'Cliente esperando en mostrador',
+                              'Reposición de Sala de Venta',
+                              'Urgente para facturar hoy',
+                            ].map((chip) => (
+                              <button
+                                key={chip}
+                                type="button"
+                                onClick={() => setQtNotes(chip)}
+                                className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-muted hover:bg-accent border border-border text-muted-foreground hover:text-foreground"
+                              >
+                                {chip}
+                              </button>
+                            ))}
+                          </div>
                           <Input
                             value={qtNotes}
                             onChange={e => setQtNotes(e.target.value)}
                             placeholder="Ej. Cliente esperando en mostrador..."
-                            className="h-8 text-xs mt-1"
+                            className="h-8 text-xs"
                           />
                         </div>
                       </div>
@@ -5743,7 +5823,7 @@ export default function BillingPage() {
                           className="h-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold gap-1"
                         >
                           {sendingQuickTransfer ? <Loader2 size={12} className="animate-spin" /> : null}
-                          Enviar Solicitud
+                          Enviar Solicitud a Bodega
                         </Button>
                       </DialogFooter>
                     </DialogContent>

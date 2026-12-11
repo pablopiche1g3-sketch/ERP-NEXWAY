@@ -560,3 +560,7 @@ export function useInbox() {
   }
   return ctx;
 }
+
+export function useInboxOptional() {
+  return useContext(InboxContext);
+}

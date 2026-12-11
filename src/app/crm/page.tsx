@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { Sidebar } from '@/components/Sidebar';
+import { ModeToggle } from '@/components/mode-toggle';
 import { 
   Sparkles, 
   Plus, 
@@ -708,9 +709,12 @@ export default function CRMPage() {
             </h1>
             <p className="text-xs text-muted-foreground mt-1">Monitorea prospectos, programa llamadas de seguimiento y rota stock vinculando oportunidades.</p>
           </div>
-          <Button onClick={openCreateOppModal} className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs gap-1.5 h-10 px-4 shrink-0 transition-all">
-            <Plus size={16} /> Nueva Oportunidad
-          </Button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <Button onClick={openCreateOppModal} className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs gap-1.5 h-10 px-4 shrink-0 transition-all">
+              <Plus size={16} /> Nueva Oportunidad
+            </Button>
+            <ModeToggle />
+          </div>
         </div>
 
         {/* Foco de Ventas Integrado ( KPI de Stock Estancado como Oportunidad Comercial) */}
