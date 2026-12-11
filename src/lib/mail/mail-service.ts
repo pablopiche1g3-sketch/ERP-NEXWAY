@@ -9,6 +9,7 @@ import { getAdminSupabase, getTenantPlanAndUsageServer } from '@/lib/tenant-plan
 
 export type MailMode = 'simulation' | 'live';
 export type MailDocCategory = 'DTE_VENTA' | 'COTIZACION' | 'ESTADO_CUENTA' | 'COMPRA_DTE' | 'OTRO';
+export type OutboundMailProvider = 'brevo' | 'resend' | 'simulation';
 
 export interface TenantMailConfig {
   tenant_id: string;
@@ -28,6 +29,8 @@ export interface TenantMailConfig {
   from_domain: string;
   inbound_domain: string;
   from_address: string;
+  outbound_provider: OutboundMailProvider;
+  brevo_configured: boolean;
   resend_configured: boolean;
   webhook_secret_configured: boolean;
   mail_monthly_limit: number;
@@ -61,7 +64,7 @@ export interface SendUnifiedMailResult {
   ok: boolean;
   mode: MailMode;
   status: 'SENT' | 'SIMULATED' | 'FAILED' | 'SKIPPED';
-  provider: 'resend' | 'simulation';
+  provider: OutboundMailProvider;
   providerMessageId?: string;
   from: string;
   replyTo?: string;
@@ -76,6 +79,7 @@ const MAIL_SETTINGS_FALLBACK_KEY = 'nexway_unified_mail_settings';
 
 export function getMailPlatformEnv() {
   const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  const brevoApiKey = (process.env.BREVO_API_KEY || '').trim();
   const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET || '').trim();
   const fromDomain = (process.env.MAIL_FROM_DOMAIN || 'nexway-erp.com').trim().toLowerCase();
   const inboundDomain = (
@@ -84,20 +88,49 @@ export function getMailPlatformEnv() {
     .trim()
     .toLowerCase();
   const fromLocalPart = (process.env.MAIL_FROM_LOCALPART || 'dte').trim().toLowerCase();
+  const resendFromAddress = `${fromLocalPart}@${fromDomain}`;
+  const brevoSenderEmail = (
+    process.env.BREVO_SENDER_EMAIL ||
+    process.env.MAIL_FROM_EMAIL ||
+    resendFromAddress
+  )
+    .trim()
+    .toLowerCase();
+
+  const preferredProvider = (process.env.MAIL_OUTBOUND_PROVIDER || 'auto').trim().toLowerCase();
+  let activeOutboundProvider: OutboundMailProvider = 'simulation';
+  if (preferredProvider === 'brevo' && brevoApiKey) {
+    activeOutboundProvider = 'brevo';
+  } else if (preferredProvider === 'resend' && apiKey) {
+    activeOutboundProvider = 'resend';
+  } else if (brevoApiKey) {
+    activeOutboundProvider = 'brevo';
+  } else if (apiKey) {
+    activeOutboundProvider = 'resend';
+  }
+
+  const outboundConfigured = activeOutboundProvider !== 'simulation';
+  const fromAddress = activeOutboundProvider === 'brevo' ? brevoSenderEmail : resendFromAddress;
+
   const defaultMode: MailMode =
-    (process.env.MAIL_DEFAULT_MODE || '').trim().toLowerCase() === 'live' && Boolean(apiKey)
+    (process.env.MAIL_DEFAULT_MODE || '').trim().toLowerCase() === 'live' && outboundConfigured
       ? 'live'
       : 'simulation';
 
   return {
     apiKey,
+    brevoApiKey,
+    brevoSenderEmail,
     webhookSecret,
     fromDomain,
     inboundDomain,
     fromLocalPart,
-    fromAddress: `${fromLocalPart}@${fromDomain}`,
+    fromAddress,
     defaultMode,
+    activeOutboundProvider,
+    brevoConfigured: Boolean(brevoApiKey),
     resendConfigured: Boolean(apiKey),
+    outboundConfigured,
     webhookSecretConfigured: Boolean(webhookSecret),
   };
 }
@@ -292,7 +325,7 @@ export async function loadTenantMailConfigServer(
     (tenantMailRow?.mail_mode as MailMode | undefined) ||
     (fallbackCfg.mail_mode as MailMode | undefined) ||
     env.defaultMode;
-  const resolvedMode: MailMode = rawMode === 'live' && env.resendConfigured ? 'live' : 'simulation';
+  const resolvedMode: MailMode = rawMode === 'live' && env.outboundConfigured ? 'live' : 'simulation';
 
   const autoSendCfWithoutEmail = Boolean(
     tenantMailRow?.auto_send_cf_without_email ?? fallbackCfg.auto_send_cf_without_email ?? false
@@ -318,6 +351,8 @@ export async function loadTenantMailConfigServer(
     from_domain: env.fromDomain,
     inbound_domain: env.inboundDomain,
     from_address: env.fromAddress,
+    outbound_provider: env.activeOutboundProvider,
+    brevo_configured: env.brevoConfigured,
     resend_configured: env.resendConfigured,
     webhook_secret_configured: env.webhookSecretConfigured,
     mail_monthly_limit: mailMonthlyLimit,
@@ -433,7 +468,7 @@ export async function sendUnifiedMailServer(
       ok: false,
       mode: config.mail_mode,
       status: 'FAILED',
-      provider: env.resendConfigured ? 'resend' : 'simulation',
+      provider: env.activeOutboundProvider,
       from: `"${config.company_name}" <${config.from_address}>`,
       replyTo: config.reply_to_email || undefined,
       error: `La suscripción de la empresa está en estado ${planBundle.plan.status}. Reactívala para enviar correos.`,
@@ -443,7 +478,7 @@ export async function sendUnifiedMailServer(
   const targetMode: MailMode =
     params.forceMode === 'simulation'
       ? 'simulation'
-      : params.forceMode === 'live' && env.resendConfigured
+      : params.forceMode === 'live' && env.outboundConfigured
       ? 'live'
       : config.mail_mode;
 
@@ -457,7 +492,7 @@ export async function sendUnifiedMailServer(
       ok: false,
       mode: targetMode,
       status: 'FAILED',
-      provider: 'resend',
+      provider: env.activeOutboundProvider,
       from: `"${config.company_name}" <${config.from_address}>`,
       replyTo: config.reply_to_email || undefined,
       error: `Cuota mensual de correo alcanzada (${config.emails_sent_count}/${config.mail_monthly_limit}). Amplía el límite en Super Admin.`,
@@ -471,8 +506,8 @@ export async function sendUnifiedMailServer(
   const hasJson = Boolean(params.attachments?.some((a) => a.filename.toLowerCase().endsWith('.json')));
   const hasPdf = Boolean(params.attachments?.some((a) => a.filename.toLowerCase().endsWith('.pdf')));
 
-  // MODO SIMULACIÓN (o sin RESEND_API_KEY aún configurada)
-  if (targetMode === 'simulation' || !env.resendConfigured) {
+  // MODO SIMULACIÓN (o sin API Key de salida aún configurada)
+  if (targetMode === 'simulation' || !env.outboundConfigured) {
     const simId = `SIM-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
     await recordMailLogServer({
       tenant_id: tid,
@@ -501,6 +536,139 @@ export async function sendUnifiedMailServer(
       replyTo: replyToHeader,
       quota: { used: config.emails_sent_count, limit: config.mail_monthly_limit },
     };
+  }
+
+  // MODO LIVE — BREVO TRANSACTIONAL EMAIL API (300/día gratis a cualquier destinatario)
+  if (env.activeOutboundProvider === 'brevo' && env.brevoApiKey) {
+    try {
+      const brevoBody: Record<string, any> = {
+        sender: {
+          name: safeDisplayName,
+          email: env.brevoSenderEmail,
+        },
+        to: [{ email: params.to.trim() }],
+        subject: params.subject,
+        htmlContent: params.html,
+      };
+
+      if (params.cc && params.cc.trim()) {
+        brevoBody.cc = params.cc
+          .split(',')
+          .map((c) => c.trim())
+          .filter(Boolean)
+          .map((email) => ({ email }));
+      }
+
+      if (replyToHeader) {
+        brevoBody.replyTo = { email: replyToHeader, name: safeDisplayName };
+      }
+
+      if (Array.isArray(params.attachments) && params.attachments.length > 0) {
+        brevoBody.attachment = params.attachments.map((att) => ({
+          name: att.filename,
+          content: att.contentBase64,
+        }));
+      }
+
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': env.brevoApiKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(brevoBody),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = data?.message || data?.code || `Error HTTP ${res.status} en Brevo`;
+        await recordMailLogServer({
+          tenant_id: tid,
+          doc_category: params.docCategory,
+          doc_ref: params.docRef,
+          to_email: params.to,
+          cc_email: params.cc,
+          reply_to: replyToHeader,
+          subject: params.subject,
+          provider: 'brevo',
+          mode: 'live',
+          status: 'FAILED',
+          has_json: hasJson,
+          has_pdf: hasPdf,
+          error_message: errMsg,
+          created_by_email: params.createdByEmail,
+        });
+        return {
+          ok: false,
+          mode: 'live',
+          status: 'FAILED',
+          provider: 'brevo',
+          from: fromHeader,
+          replyTo: replyToHeader,
+          error: errMsg,
+        };
+      }
+
+      const providerMsgId = String(data?.messageId || '');
+      await Promise.all([
+        incrementTenantEmailUsageServer(tid, 'sent'),
+        recordMailLogServer({
+          tenant_id: tid,
+          doc_category: params.docCategory,
+          doc_ref: params.docRef,
+          to_email: params.to,
+          cc_email: params.cc,
+          reply_to: replyToHeader,
+          subject: params.subject,
+          provider: 'brevo',
+          mode: 'live',
+          provider_message_id: providerMsgId,
+          status: 'SENT',
+          has_json: hasJson,
+          has_pdf: hasPdf,
+          created_by_email: params.createdByEmail,
+        }),
+      ]);
+
+      return {
+        ok: true,
+        mode: 'live',
+        status: 'SENT',
+        provider: 'brevo',
+        providerMessageId: providerMsgId,
+        from: fromHeader,
+        replyTo: replyToHeader,
+        quota: { used: config.emails_sent_count + 1, limit: config.mail_monthly_limit },
+      };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Error de red contactando Brevo';
+      await recordMailLogServer({
+        tenant_id: tid,
+        doc_category: params.docCategory,
+        doc_ref: params.docRef,
+        to_email: params.to,
+        cc_email: params.cc,
+        reply_to: replyToHeader,
+        subject: params.subject,
+        provider: 'brevo',
+        mode: 'live',
+        status: 'FAILED',
+        has_json: hasJson,
+        has_pdf: hasPdf,
+        error_message: errMsg,
+        created_by_email: params.createdByEmail,
+      });
+      return {
+        ok: false,
+        mode: 'live',
+        status: 'FAILED',
+        provider: 'brevo',
+        from: fromHeader,
+        replyTo: replyToHeader,
+        error: errMsg,
+      };
+    }
   }
 
   // MODO LIVE — RESEND REST API

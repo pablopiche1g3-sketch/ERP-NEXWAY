@@ -444,8 +444,10 @@ export default function UnifiedMailHub({
               <div>
                 <CardTitle className="text-sm md:text-base font-black flex flex-wrap items-center gap-2">
                   Correo Unificado DTE (Salida + Bandeja de Compras)
-                  {config?.mail_mode === 'live' && config?.resend_configured ? (
-                    <Badge className="bg-emerald-600 text-white text-[10px] font-black">● RESEND LIVE</Badge>
+                  {config?.mail_mode === 'live' && (config?.brevo_configured || config?.resend_configured) ? (
+                    <Badge className="bg-emerald-600 text-white text-[10px] font-black">
+                      ● {config.outbound_provider === 'brevo' ? 'BREVO LIVE' : 'RESEND LIVE'}
+                    </Badge>
                   ) : (
                     <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-black">
                       ● MODO SIMULACIÓN
@@ -594,21 +596,21 @@ export default function UnifiedMailHub({
                       type="button"
                       size="sm"
                       variant={editMailMode === 'live' ? 'default' : 'outline'}
-                      disabled={!config?.resend_configured}
+                      disabled={!(config?.brevo_configured || config?.resend_configured)}
                       onClick={() => setEditMailMode('live')}
                       className="flex-1 h-9 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40"
                       title={
-                        config?.resend_configured
-                          ? 'Activar envío real vía Resend'
-                          : 'Configura RESEND_API_KEY en tu servidor para habilitar Modo Live'
+                        config?.brevo_configured || config?.resend_configured
+                          ? `Activar envío real vía ${config?.outbound_provider === 'brevo' ? 'Brevo' : 'Resend'}`
+                          : 'Configura BREVO_API_KEY o RESEND_API_KEY en tu servidor para habilitar Modo Live'
                       }
                     >
-                      Live (Resend)
+                      Live ({config?.outbound_provider === 'brevo' ? 'Brevo' : 'Resend'})
                     </Button>
                   </div>
-                  {!config?.resend_configured && (
+                  {!(config?.brevo_configured || config?.resend_configured) && (
                     <p className="text-[10px] text-amber-600 dark:text-amber-400">
-                      Agrega <code>RESEND_API_KEY</code> en Firebase App Hosting para habilitar Live.
+                      Agrega <code>BREVO_API_KEY</code> o <code>RESEND_API_KEY</code> en Firebase App Hosting para habilitar Live.
                     </p>
                   )}
                 </div>

@@ -685,9 +685,9 @@ export function DteEmailSimulationModal({
             <Button variant="outline" onClick={() => onOpenChange(false)} className="rounded-xl h-10 text-xs font-bold">
               Cerrar
             </Button>
-            {mailConfig?.mail_mode === 'live' && mailConfig?.resend_configured ? (
+            {mailConfig?.mail_mode === 'live' && (mailConfig?.brevo_configured || mailConfig?.resend_configured) ? (
               <Badge variant="outline" className="h-8 px-2.5 text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30">
-                ● Resend Live ({mailConfig.emails_sent_count}/{mailConfig.mail_monthly_limit} mes)
+                ● {mailConfig.outbound_provider === 'brevo' ? 'Brevo Live' : 'Resend Live'} ({mailConfig.emails_sent_count}/{mailConfig.mail_monthly_limit} mes)
               </Badge>
             ) : (
               <Badge variant="outline" className="h-8 px-2.5 text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30">
