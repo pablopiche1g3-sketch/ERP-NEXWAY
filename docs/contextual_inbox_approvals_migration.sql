@@ -102,6 +102,9 @@ BEGIN
 END $$;
 
 -- 5. HABILITAR RLS MULTI-TENANT LIVIANO
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS tenant_id text DEFAULT 'tenant-principal';
+
 ALTER TABLE public.erp_inbox_threads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.erp_inbox_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.erp_inbox_reads ENABLE ROW LEVEL SECURITY;
@@ -112,14 +115,14 @@ CREATE POLICY "erp_inbox_threads_auth_all"
   FOR ALL
   TO authenticated
   USING (
-    tenant_id = COALESCE(
-      (SELECT p.tenant_id FROM public.profiles p WHERE p.id = auth.uid() LIMIT 1),
+    tenant_id::text = COALESCE(
+      (SELECT p.tenant_id::text FROM public.profiles p WHERE p.id::text = auth.uid()::text LIMIT 1),
       'tenant-principal'
     )
   )
   WITH CHECK (
-    tenant_id = COALESCE(
-      (SELECT p.tenant_id FROM public.profiles p WHERE p.id = auth.uid() LIMIT 1),
+    tenant_id::text = COALESCE(
+      (SELECT p.tenant_id::text FROM public.profiles p WHERE p.id::text = auth.uid()::text LIMIT 1),
       'tenant-principal'
     )
   );
@@ -130,14 +133,14 @@ CREATE POLICY "erp_inbox_messages_auth_all"
   FOR ALL
   TO authenticated
   USING (
-    tenant_id = COALESCE(
-      (SELECT p.tenant_id FROM public.profiles p WHERE p.id = auth.uid() LIMIT 1),
+    tenant_id::text = COALESCE(
+      (SELECT p.tenant_id::text FROM public.profiles p WHERE p.id::text = auth.uid()::text LIMIT 1),
       'tenant-principal'
     )
   )
   WITH CHECK (
-    tenant_id = COALESCE(
-      (SELECT p.tenant_id FROM public.profiles p WHERE p.id = auth.uid() LIMIT 1),
+    tenant_id::text = COALESCE(
+      (SELECT p.tenant_id::text FROM public.profiles p WHERE p.id::text = auth.uid()::text LIMIT 1),
       'tenant-principal'
     )
   );
