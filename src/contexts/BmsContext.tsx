@@ -2,6 +2,11 @@
 
 import React, { createContext, useContext, useState, useEffect, useMemo, ReactNode } from 'react';
 import { supabase } from '@/supabase/client';
+import {
+  COMPANY_VISIBILITY_EVENT,
+  isCompanyTabVisible,
+  readCachedCompanyVisibility,
+} from '@/lib/company-visibility';
 import { loadLinkableSupplySkus, loadProductFractionRules } from '@/lib/product-fraction-rules';
 import { loadStandbyExcludedSkuSet } from '@/lib/standby-catalog';
 
@@ -654,6 +659,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       window.addEventListener('branchChanged', handleRefresh);
       window.addEventListener('nexway:bms-sync', handleRefresh);
       window.addEventListener('nexway:inventory-updated', handleRefresh);
+      window.addEventListener(COMPANY_VISIBILITY_EVENT, handleRefresh);
     }
     const interval = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
@@ -667,6 +673,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         window.removeEventListener('branchChanged', handleRefresh);
         window.removeEventListener('nexway:bms-sync', handleRefresh);
         window.removeEventListener('nexway:inventory-updated', handleRefresh);
+        window.removeEventListener(COMPANY_VISIBILITY_EVENT, handleRefresh);
       }
     };
   }, []);
@@ -763,7 +770,9 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    if (stats.pendingTransfersCount > 0) {
+    const transfersVisible = isCompanyTabVisible(readCachedCompanyVisibility(), 'traslados');
+
+    if (transfersVisible && stats.pendingTransfersCount > 0) {
       const pendingTrList = (stats.activeTransfersList || []).filter(
         t => t.estado === 'SOLICITADO' || t.estado === 'EN_PICKING'
       );
@@ -783,7 +792,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    if (stats.inTransitTransfersCount > 0) {
+    if (transfersVisible && stats.inTransitTransfersCount > 0) {
       const transitTrList = (stats.activeTransfersList || []).filter(t => t.estado === 'DESPACHADO');
       list.push({
         id: 'ops_intransit_transfers',

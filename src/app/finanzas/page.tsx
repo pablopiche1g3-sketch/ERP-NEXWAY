@@ -34,7 +34,7 @@ import { loadBankAccountsForTreasury } from '@/lib/treasury-documents';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
 
 function FinanzasContent() {
-  const { payrollEnabled } = useTenantPlan();
+  const { payrollEnabled, isTabVisible } = useTenantPlan();
   const searchParams = useSearchParams();
   const queryTab = searchParams?.get('tab');
   const [activeTab, setActiveTab] = useState(queryTab || 'cxc');
@@ -214,25 +214,29 @@ function FinanzasContent() {
           >
             <Receipt size={14} /> 2. Cuentas por Pagar (CXP)
           </TabsTrigger>
-          <TabsTrigger
-            value="quedan"
-            className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-          >
-            <FileText size={14} /> 3. Gestión de Quedan
-          </TabsTrigger>
-          <TabsTrigger
-            value="banking"
-            className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-          >
-            <Building2 size={14} /> 4. Bancos & Pagos TXT
-          </TabsTrigger>
+          {isTabVisible('quedan') && (
+            <TabsTrigger
+              value="quedan"
+              className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
+            >
+              <FileText size={14} /> 3. Gestión de Quedan
+            </TabsTrigger>
+          )}
+          {isTabVisible('bancos') && (
+            <TabsTrigger
+              value="banking"
+              className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
+            >
+              <Building2 size={14} /> 4. Bancos & Pagos TXT
+            </TabsTrigger>
+          )}
           <TabsTrigger
             value="cashflow"
             className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
           >
             <TrendingUp size={14} /> 5. Flujo de Caja (Cash Flow)
           </TabsTrigger>
-          {payrollEnabled && (
+          {payrollEnabled && isTabVisible('nomina') && (
             <TabsTrigger
               value="payroll"
               className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"

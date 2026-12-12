@@ -62,6 +62,7 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { useBms, GuideTask } from '@/contexts/BmsContext';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { useToast } from '@/hooks/use-toast';
 
 export interface AgendaTask {
@@ -141,6 +142,7 @@ export function AsistenteGuiaERP() {
   const [priorityFilter, setPriorityFilter] = useState<'ALL' | 'URGENTE' | 'ALTA' | 'NORMAL'>('ALL');
 
   const { tasks, loading, auditSystem, stats } = useBms();
+  const { isTabVisible } = useTenantPlan();
   const { toast } = useToast();
 
   // Estado local para la Agenda Táctica
@@ -844,26 +846,28 @@ export function AsistenteGuiaERP() {
               <span className="font-mono font-black">{stats.pendingOrdersCount}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (totalTransfersActiveCount > 0) {
-                  setIsOpen(true);
-                } else {
-                  router.push('/logistica?tab=traslados');
-                }
-              }}
-              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
-                totalTransfersActiveCount > 0
-                  ? 'bg-sky-500/10 border-sky-500/35 hover:bg-sky-500/20 text-sky-600 dark:text-sky-400'
-                  : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
-              }`}
-              title="Solicitudes de traslado y envíos en tránsito entre tiendas"
-            >
-              <ArrowLeftRight size={12} />
-              <span>Traslados:</span>
-              <span className="font-mono font-black">{totalTransfersActiveCount}</span>
-            </button>
+            {isTabVisible('traslados') && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (totalTransfersActiveCount > 0) {
+                    setIsOpen(true);
+                  } else {
+                    router.push('/logistica?tab=traslados');
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+                  totalTransfersActiveCount > 0
+                    ? 'bg-sky-500/10 border-sky-500/35 hover:bg-sky-500/20 text-sky-600 dark:text-sky-400'
+                    : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
+                }`}
+                title="Solicitudes de traslado y envíos en tránsito entre tiendas"
+              >
+                <ArrowLeftRight size={12} />
+                <span>Traslados:</span>
+                <span className="font-mono font-black">{totalTransfersActiveCount}</span>
+              </button>
+            )}
 
             <button
               type="button"

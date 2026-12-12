@@ -13,6 +13,15 @@ import {
   isModuleEnabledByPlan,
   isTenantOperationBlocked,
 } from '@/lib/tenant-plans';
+import {
+  COMPANY_VISIBILITY_EVENT,
+  CompanyVisibilityConfig,
+  DEFAULT_COMPANY_VISIBILITY,
+  isCompanyModuleVisible,
+  isCompanyTabVisible,
+  loadCompanyVisibilityFromSupabase,
+  readCachedCompanyVisibility,
+} from '@/lib/company-visibility';
 
 interface TenantPlanContextValue {
   tenant: TenantRecord | null;
@@ -25,6 +34,11 @@ interface TenantPlanContextValue {
   cloudStorageEnabled: boolean;
   payrollEnabled: boolean;
   isModuleAllowed: (moduleIdOrRoute: string) => boolean;
+  isModuleAllowedByPlanOnly: (moduleIdOrRoute: string) => boolean;
+  isTabVisible: (tabId: string) => boolean;
+  singleStoreMode: boolean;
+  companyVisibility: CompanyVisibilityConfig;
+  refreshVisibility: () => Promise<void>;
   refreshPlan: () => Promise<void>;
   validateStorageUpload: (fileSizeBytes: number) => Promise<{ ok: boolean; error?: string }>;
 }
@@ -48,6 +62,11 @@ const TenantPlanContext = createContext<TenantPlanContextValue>({
   cloudStorageEnabled: true,
   payrollEnabled: true,
   isModuleAllowed: () => true,
+  isModuleAllowedByPlanOnly: () => true,
+  isTabVisible: () => true,
+  singleStoreMode: false,
+  companyVisibility: DEFAULT_COMPANY_VISIBILITY,
+  refreshVisibility: async () => {},
   refreshPlan: async () => {},
   validateStorageUpload: async () => ({ ok: true }),
 });
@@ -59,6 +78,29 @@ export function TenantPlanProvider({ children }: { children: React.ReactNode }) 
   const [usage, setUsage] = useState<TenantUsage>(DEFAULT_USAGE);
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [companyVisibility, setCompanyVisibility] = useState<CompanyVisibilityConfig>(
+    DEFAULT_COMPANY_VISIBILITY
+  );
+
+  const refreshVisibility = useCallback(async () => {
+    const cfg = await loadCompanyVisibilityFromSupabase();
+    setCompanyVisibility(cfg);
+  }, []);
+
+  useEffect(() => {
+    setCompanyVisibility(readCachedCompanyVisibility());
+    if (user) {
+      refreshVisibility();
+    }
+  }, [user, refreshVisibility]);
+
+  useEffect(() => {
+    const handler = () => {
+      refreshVisibility();
+    };
+    window.addEventListener(COMPANY_VISIBILITY_EVENT, handler);
+    return () => window.removeEventListener(COMPANY_VISIBILITY_EVENT, handler);
+  }, [refreshVisibility]);
 
   const refreshPlan = useCallback(async () => {
     if (!user) {
@@ -140,9 +182,21 @@ export function TenantPlanProvider({ children }: { children: React.ReactNode }) 
     [plan.cloud_storage_enabled]
   );
 
-  const isModuleAllowed = useCallback(
+  const isModuleAllowedByPlanOnly = useCallback(
     (moduleIdOrRoute: string) => isModuleEnabledByPlan(plan, moduleIdOrRoute),
     [plan]
+  );
+
+  const isModuleAllowed = useCallback(
+    (moduleIdOrRoute: string) =>
+      isModuleEnabledByPlan(plan, moduleIdOrRoute) &&
+      isCompanyModuleVisible(companyVisibility, moduleIdOrRoute),
+    [plan, companyVisibility]
+  );
+
+  const isTabVisible = useCallback(
+    (tabId: string) => isCompanyTabVisible(companyVisibility, tabId),
+    [companyVisibility]
   );
 
   return (
@@ -158,6 +212,11 @@ export function TenantPlanProvider({ children }: { children: React.ReactNode }) 
         cloudStorageEnabled: Boolean(plan.cloud_storage_enabled),
         payrollEnabled: Boolean(plan.payroll_enabled),
         isModuleAllowed,
+        isModuleAllowedByPlanOnly,
+        isTabVisible,
+        singleStoreMode: Boolean(companyVisibility.singleStoreMode),
+        companyVisibility,
+        refreshVisibility,
         refreshPlan,
         validateStorageUpload,
       }}

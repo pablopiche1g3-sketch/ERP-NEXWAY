@@ -211,6 +211,7 @@ export default function BillingPage() {
 
   const [searchTerm, setSearchTerm] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
+  const [isCustomerPopoverOpen, setIsCustomerPopoverOpen] = useState(false);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [productFractionRules, setProductFractionRules] = useState<Record<string, ProductFractionRule>>({});
 
@@ -5865,7 +5866,7 @@ export default function BillingPage() {
               </div>
 
               {/* Cliente y DTE */}
-              <div className="bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 p-4 rounded-[13px] flex flex-col sm:flex-row gap-4 shadow-sm dark:shadow-none">
+              <div className="relative z-30 bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 p-4 rounded-[13px] flex flex-col sm:flex-row gap-4 shadow-sm dark:shadow-none">
                 <div className="flex-1 space-y-1.5">
                   <Label className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/30 tracking-wider">Cliente Receptor</Label>
                   <div className="flex gap-2">
@@ -5929,7 +5930,7 @@ export default function BillingPage() {
                               className="h-10 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-xl text-xs font-medium text-slate-800 dark:text-white/70" 
                             />
                             {liveMatches.length > 0 && (
-                              <div className="absolute left-0 right-0 top-11 z-40 rounded-xl border border-indigo-500/30 bg-card shadow-xl overflow-hidden divide-y divide-border/60">
+                              <div className="absolute left-0 right-0 top-11 z-[90] rounded-xl border border-indigo-500/30 bg-card shadow-2xl overflow-hidden divide-y divide-border/60">
                                 {liveMatches.map((c: any, idx: number) => {
                                   const hasNrc = Boolean(c.nrc && String(c.nrc).trim().length > 0);
                                   const displayName = normalizeCustName(c.name);
@@ -5963,13 +5964,18 @@ export default function BillingPage() {
                         );
                       })()}
                     </div>
-                    <Popover>
+                    <Popover open={isCustomerPopoverOpen} onOpenChange={setIsCustomerPopoverOpen}>
                       <PopoverTrigger asChild>
-                        <Button variant="outline" className="h-10 w-10 shrink-0 border-slate-200 dark:border-white/10 bg-white/50 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 rounded-xl px-0 flex items-center justify-center transition-colors">
+                        <Button type="button" variant="outline" title="Seleccionar cliente del directorio" className="h-10 w-10 shrink-0 border-slate-200 dark:border-white/10 bg-white/50 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 rounded-xl px-0 flex items-center justify-center transition-colors">
                           <Users size={16} className="text-slate-500 dark:text-white/40" />
                         </Button>
                       </PopoverTrigger>
-                      <PopoverContent className="w-80 p-0 rounded-2xl overflow-hidden bg-white dark:bg-[#0a0a14] border-slate-200 dark:border-white/10 shadow-lg" align="end">
+                      <PopoverContent
+                        className="z-[120] w-80 p-0 rounded-2xl overflow-hidden bg-white dark:bg-[#0a0a14] border-slate-200 dark:border-white/10 shadow-2xl"
+                        align="end"
+                        sideOffset={8}
+                        collisionPadding={12}
+                      >
                         <div className="p-3 border-b border-slate-100 dark:border-white/5">
                           <Input placeholder="Buscar cliente..." value={customerSearch} onChange={e => setCustomerSearch(e.target.value)} className="h-8 text-xs bg-slate-50 dark:bg-white/5 border-none rounded-lg text-slate-800 dark:text-white" />
                         </div>
@@ -5998,6 +6004,7 @@ export default function BillingPage() {
                                   setCustomerName(cleanName);
                                   setCustomerEmail(c.email || '');
                                   setDocType(isCcfClient ? 'CCF' : 'CF');
+                                  setIsCustomerPopoverOpen(false);
                                 }}
                                 className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer border-b border-slate-100 dark:border-white/5 transition-colors flex items-center justify-between gap-2"
                               >

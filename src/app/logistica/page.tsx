@@ -13,6 +13,7 @@ import KardexValuedTab from './components/KardexValuedTab';
 import ProductionTab from './components/ProductionTab';
 import FractionAndDischargesTab from './components/FractionAndDischargesTab';
 import { useUser, hasTabPermission } from '@/supabase/use-user';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { Package, Factory, Scissors, ArrowLeftRight, BarChart3, Warehouse, Gift, Shield } from 'lucide-react';
 import { ModeToggle } from '@/components/mode-toggle';
 
@@ -30,16 +31,17 @@ const LOGISTICS_TABS: Array<{ id: LogisticsTabId; label: string }> = [
 function LogisticaContent() {
   const searchParams = useSearchParams();
   const { role, isAdmin, permissions } = useUser();
+  const { isTabVisible } = useTenantPlan();
 
   const canTab = (tabId: string) =>
-    isAdmin || hasTabPermission(role, 'logistica', tabId, permissions);
+    isTabVisible(tabId) && (isAdmin || hasTabPermission(role, 'logistica', tabId, permissions));
 
-  const canSeeCostsAndPrices = canTab('ver_costos_precios');
-  const canApproveAdjustments = canTab('aprobar_ajustes');
+  const canSeeCostsAndPrices = isAdmin || hasTabPermission(role, 'logistica', 'ver_costos_precios', permissions);
+  const canApproveAdjustments = isAdmin || hasTabPermission(role, 'logistica', 'aprobar_ajustes', permissions);
 
   const allowedTabs = useMemo(
     () => LOGISTICS_TABS.filter((t) => canTab(t.id)),
-    [role, isAdmin, permissions]
+    [role, isAdmin, permissions, isTabVisible]
   );
 
   const initialTab = searchParams?.get('tab') || 'inventario';

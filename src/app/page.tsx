@@ -58,6 +58,7 @@ import { useUiStyle } from '@/components/theme-provider';
 import { useToast } from '@/hooks/use-toast';
 import { useRouter } from 'next/navigation';
 import { AsistenteGuiaERP } from '@/components/AsistenteGuiaERP';
+import { BMS_SNOOZE_EVENT, isBmsTaskSnoozed, readBmsSnoozedMap } from '@/components/AgendaWidget';
 import { RoleOperationalAssistant, type RoleLiveMetrics } from '@/components/RoleOperationalAssistant';
 import { WarehouseRestockModal } from '@/components/WarehouseRestockModal';
 import { PwaInstallButton } from '@/components/PwaInstallButton';
@@ -89,9 +90,16 @@ export default function Home() {
   const isEnterprise = uiStyle === 'empresarial';
   const { tasks: bmsTasks } = useBms();
   const { openEntityThread } = useInbox();
+  const [bmsSnoozedMap, setBmsSnoozedMap] = useState<Record<string, { date: string; signature: string }>>({});
+  useEffect(() => {
+    setBmsSnoozedMap(readBmsSnoozedMap());
+    const sync = () => setBmsSnoozedMap(readBmsSnoozedMap());
+    window.addEventListener(BMS_SNOOZE_EVENT, sync);
+    return () => window.removeEventListener(BMS_SNOOZE_EVENT, sync);
+  }, []);
   const bmsPendingCount = useMemo(
-    () => (bmsTasks || []).filter(t => t.status === 'pending').length,
-    [bmsTasks]
+    () => (bmsTasks || []).filter(t => t.status === 'pending' && !isBmsTaskSnoozed(t, bmsSnoozedMap)).length,
+    [bmsTasks, bmsSnoozedMap]
   );
 
   // Estados para Buscador Rápido de Existencias

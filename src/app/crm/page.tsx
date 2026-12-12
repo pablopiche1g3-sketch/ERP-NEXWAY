@@ -62,6 +62,7 @@ import DailySalesAgendaTab from './components/DailySalesAgendaTab';
 import PromotionsAiTab from './components/PromotionsAiTab';
 import { CrmMap, SellerRouteStop, calculateDistanceKm } from '@/components/CrmMap';
 import MotoRoutesTab from '@/components/MotoRoutesTab';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { useBms } from '@/contexts/BmsContext';
 import { fetchSystemAppUsers } from '@/lib/session-operator';
 
@@ -135,6 +136,7 @@ export default function CRMPage() {
 
   // Estado persistente de Rutas de Vendedores y Motociclistas (Mapa CRM)
   const [crmActiveTab, setCrmActiveTab] = useState<string>('agenda');
+  const { isTabVisible } = useTenantPlan();
   const [mapSubTab, setMapSubTab] = useState<'vendedores' | 'motociclistas'>('vendedores');
   const [sellerRouteStops, setSellerRouteStops] = useState<SellerRouteStop[]>([]);
 
@@ -796,9 +798,11 @@ export default function CRMPage() {
             <TabsTrigger value="agenda" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
               <Calendar size={14} /> 1. Agenda Diaria (Vendedores)
             </TabsTrigger>
-            <TabsTrigger value="promociones" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-              <Sparkles size={14} /> 2. Promociones IA (Word / Excel)
-            </TabsTrigger>
+            {isTabVisible('promociones_ia') && (
+              <TabsTrigger value="promociones" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                <Sparkles size={14} /> 2. Promociones IA (Word / Excel)
+              </TabsTrigger>
+            )}
             <TabsTrigger data-tour-id="tab-kanban" value="kanban" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
               <SlidersHorizontal size={14} /> 3. Embudo Comercial (Kanban)
             </TabsTrigger>
@@ -808,9 +812,11 @@ export default function CRMPage() {
             <TabsTrigger data-tour-id="tab-retention" value="retention" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
               <AlertTriangle size={14} /> 5. Retención de Clientes
             </TabsTrigger>
-            <TabsTrigger data-tour-id="tab-mapa" value="mapa" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-              <Navigation size={14} /> 6. Mapa de Rutas
-            </TabsTrigger>
+            {isTabVisible('rutas_moto') && (
+              <TabsTrigger data-tour-id="tab-mapa" value="mapa" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                <Navigation size={14} /> 6. Mapa de Rutas
+              </TabsTrigger>
+            )}
           </TabsList>
 
           <TabsContent value="agenda" className="mt-0 outline-none">

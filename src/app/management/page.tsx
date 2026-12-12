@@ -45,6 +45,7 @@ import { ModeToggle } from '@/components/mode-toggle';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import DocumentsTab from './components/DocumentsTab';
 import CloudStorageSettingsCard from './components/CloudStorageSettingsCard';
+import ModuleVisibilitySettingsCard from './components/ModuleVisibilitySettingsCard';
 import WarehousesAndRegistersTab from '@/app/logistica/components/WarehousesAndRegistersTab';
 import { HaciendaGiroSelector } from '@/components/shared/HaciendaGiroSelector';
 import {
@@ -1813,6 +1814,7 @@ export default function ManagementPage() {
 
           {/* pestaña 1: CONFIGURACIÓN GLOBAL */}
           <TabsContent value="operativos" className="space-y-6 outline-none">
+            <ModuleVisibilitySettingsCard />
             <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
               <div className="md:col-span-7 space-y-6">
                 <Card className="border shadow-md rounded-2xl bg-card overflow-hidden">

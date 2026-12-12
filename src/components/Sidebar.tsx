@@ -44,7 +44,7 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   const pathname = usePathname();
   const { user, role, isAdmin, branchId: userAssignedBranchId, permissions } = useUser();
   const isBranchLocked = !isAdmin && Boolean(userAssignedBranchId);
-  const { isModuleAllowed, isSuperAdmin } = useTenantPlan();
+  const { isModuleAllowed, isSuperAdmin, singleStoreMode } = useTenantPlan();
   const { openInbox, totalActionableCount, unreadCount } = useInbox();
   const { uiStyle } = useUiStyle();
   const isEnterprise = uiStyle === 'empresarial';
@@ -190,32 +190,34 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
               <ChevronLeft size={16} />
             </Button>
           </div>
-          <div className="px-6 py-3 border-b border-border space-y-1.5 animate-in fade-in duration-200 shrink-0">
-            <div className={`text-[9px] font-black uppercase tracking-widest px-0.5 flex items-center justify-between ${
-              isEnterprise ? 'text-primary' : 'text-indigo-600 dark:text-indigo-400'
-            }`}>
-              <span>Sucursal Activa</span>
-              {isBranchLocked && (
-                <span className="text-[8px] font-black text-amber-500 uppercase">Asignada 🔒</span>
-              )}
+          {!singleStoreMode && (
+            <div className="px-6 py-3 border-b border-border space-y-1.5 animate-in fade-in duration-200 shrink-0">
+              <div className={`text-[9px] font-black uppercase tracking-widest px-0.5 flex items-center justify-between ${
+                isEnterprise ? 'text-primary' : 'text-indigo-600 dark:text-indigo-400'
+              }`}>
+                <span>Sucursal Activa</span>
+                {isBranchLocked && (
+                  <span className="text-[8px] font-black text-amber-500 uppercase">Asignada 🔒</span>
+                )}
+              </div>
+              <Select value={activeBranch} onValueChange={handleBranchChange} disabled={isBranchLocked}>
+                <SelectTrigger
+                  title={isBranchLocked ? 'Sucursal asignada por el administrador (bloqueada)' : 'Cambiar sucursal activa'}
+                  className="h-9 w-full bg-accent/40 border border-border hover:bg-accent rounded-xl text-xs font-bold text-foreground flex items-center justify-between transition-colors focus:ring-0 focus:ring-offset-0 disabled:opacity-80 disabled:cursor-not-allowed"
+                >
+                  <div className="flex items-center gap-2 truncate">
+                    <Building size={14} className={`${isEnterprise ? 'text-primary' : 'text-indigo-600 dark:text-indigo-400'} shrink-0`} />
+                    <SelectValue placeholder="Seleccionar sucursal..." />
+                  </div>
+                </SelectTrigger>
+                <SelectContent className="bg-popover border-border rounded-xl shadow-2xl">
+                  {branches.map(b => (
+                    <SelectItem key={b.id} value={b.id} className="text-xs font-semibold focus:bg-accent focus:text-accent-foreground">{b.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
-            <Select value={activeBranch} onValueChange={handleBranchChange} disabled={isBranchLocked}>
-              <SelectTrigger
-                title={isBranchLocked ? 'Sucursal asignada por el administrador (bloqueada)' : 'Cambiar sucursal activa'}
-                className="h-9 w-full bg-accent/40 border border-border hover:bg-accent rounded-xl text-xs font-bold text-foreground flex items-center justify-between transition-colors focus:ring-0 focus:ring-offset-0 disabled:opacity-80 disabled:cursor-not-allowed"
-              >
-                <div className="flex items-center gap-2 truncate">
-                  <Building size={14} className={`${isEnterprise ? 'text-primary' : 'text-indigo-600 dark:text-indigo-400'} shrink-0`} />
-                  <SelectValue placeholder="Seleccionar sucursal..." />
-                </div>
-              </SelectTrigger>
-              <SelectContent className="bg-popover border-border rounded-xl shadow-2xl">
-                {branches.map(b => (
-                  <SelectItem key={b.id} value={b.id} className="text-xs font-semibold focus:bg-accent focus:text-accent-foreground">{b.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          )}
         </>
       ) : (
         <>
@@ -239,11 +241,13 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
               <ChevronRight size={15} />
             </Button>
           </div>
-          <div className={`py-2.5 border-b border-border flex justify-center animate-in fade-in duration-200 shrink-0 ${
-            isEnterprise ? 'text-primary' : 'text-indigo-600 dark:text-indigo-400'
-          }`} title={branches.find(b => b.id === activeBranch)?.name || 'Sucursal'}>
-            <Building size={18} />
-          </div>
+          {!singleStoreMode && (
+            <div className={`py-2.5 border-b border-border flex justify-center animate-in fade-in duration-200 shrink-0 ${
+              isEnterprise ? 'text-primary' : 'text-indigo-600 dark:text-indigo-400'
+            }`} title={branches.find(b => b.id === activeBranch)?.name || 'Sucursal'}>
+              <Building size={18} />
+            </div>
+          )}
         </>
       )}
 
