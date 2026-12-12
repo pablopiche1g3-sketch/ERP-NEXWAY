@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import zlib from 'zlib';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   DEFAULT_TENANT_ID,
@@ -449,8 +450,115 @@ export async function recordMailLogServer(entry: {
   }
 }
 
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function computeCrc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 /**
- * Envío unificado multi-empresa vía Resend (o simulación controlada).
+ * Empaqueta un archivo individual (ej. DTE .json) en un ZIP estándar PKZIP 2.0
+ * para compatibilidad con la API de Brevo (que rechaza adjuntos .json directos).
+ */
+function packSingleFileToZipBase64(innerFilename: string, rawData: Buffer): string {
+  const safeName = innerFilename.replace(/^.*[\\/]/, '') || 'documento.json';
+  const nameBuf = Buffer.from(safeName, 'utf8');
+  const compressed = zlib.deflateRawSync(rawData);
+  const crc = computeCrc32(rawData);
+
+  const now = new Date();
+  const dosTime =
+    ((now.getHours() & 0x1f) << 11) |
+    ((now.getMinutes() & 0x3f) << 5) |
+    ((now.getSeconds() >> 1) & 0x1f);
+  const dosDate =
+    (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) |
+    (((now.getMonth() + 1) & 0x0f) << 5) |
+    (now.getDate() & 0x1f);
+
+  // Local File Header (30 bytes + filename)
+  const localHeader = Buffer.alloc(30);
+  localHeader.writeUInt32LE(0x04034b50, 0); // signature
+  localHeader.writeUInt16LE(20, 4); // version needed (2.0)
+  localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+  localHeader.writeUInt16LE(8, 8); // compression method: DEFLATE
+  localHeader.writeUInt16LE(dosTime, 10);
+  localHeader.writeUInt16LE(dosDate, 12);
+  localHeader.writeUInt32LE(crc, 14);
+  localHeader.writeUInt32LE(compressed.length, 18);
+  localHeader.writeUInt32LE(rawData.length, 22);
+  localHeader.writeUInt16LE(nameBuf.length, 26);
+  localHeader.writeUInt16LE(0, 28); // extra length
+
+  const localRecordLen = localHeader.length + nameBuf.length + compressed.length;
+
+  // Central Directory File Header (46 bytes + filename)
+  const centralHeader = Buffer.alloc(46);
+  centralHeader.writeUInt32LE(0x02014b50, 0); // signature
+  centralHeader.writeUInt16LE(20, 4); // version made by
+  centralHeader.writeUInt16LE(20, 6); // version needed
+  centralHeader.writeUInt16LE(0x0800, 8); // UTF-8 flag
+  centralHeader.writeUInt16LE(8, 10); // DEFLATE
+  centralHeader.writeUInt16LE(dosTime, 12);
+  centralHeader.writeUInt16LE(dosDate, 14);
+  centralHeader.writeUInt32LE(crc, 16);
+  centralHeader.writeUInt32LE(compressed.length, 20);
+  centralHeader.writeUInt32LE(rawData.length, 24);
+  centralHeader.writeUInt16LE(nameBuf.length, 28);
+  centralHeader.writeUInt16LE(0, 30); // extra length
+  centralHeader.writeUInt16LE(0, 32); // comment length
+  centralHeader.writeUInt16LE(0, 34); // disk number start
+  centralHeader.writeUInt16LE(0, 36); // internal attrs
+  centralHeader.writeUInt32LE(0, 38); // external attrs
+  centralHeader.writeUInt32LE(0, 42); // local header offset
+
+  const centralDirLen = centralHeader.length + nameBuf.length;
+
+  // End of Central Directory Record (22 bytes)
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); // signature
+  eocd.writeUInt16LE(0, 4); // disk number
+  eocd.writeUInt16LE(0, 6); // start disk
+  eocd.writeUInt16LE(1, 8); // entries on disk
+  eocd.writeUInt16LE(1, 10); // total entries
+  eocd.writeUInt32LE(centralDirLen, 12); // central dir size
+  eocd.writeUInt32LE(localRecordLen, 16); // central dir offset
+  eocd.writeUInt16LE(0, 20); // comment length
+
+  return Buffer.concat([localHeader, nameBuf, compressed, centralHeader, nameBuf, eocd]).toString('base64');
+}
+
+function normalizeBrevoAttachment(att: MailAttachmentPayload): { name: string; content: string } {
+  if (att.filename.toLowerCase().endsWith('.json')) {
+    const rawBuf = Buffer.from(att.contentBase64, 'base64');
+    const baseName = att.filename.replace(/\.json$/i, '');
+    return {
+      name: `${baseName}_JSON.zip`,
+      content: packSingleFileToZipBase64(att.filename, rawBuf),
+    };
+  }
+  return {
+    name: att.filename,
+    content: att.contentBase64,
+  };
+}
+
+/**
+ * Envío unificado multi-empresa vía Brevo / Resend (o simulación controlada).
  * Remitente: "<Nombre Comercial>" <dte@dominio-plataforma> + Reply-To al correo real del cliente.
  */
 export async function sendUnifiedMailServer(
@@ -564,10 +672,7 @@ export async function sendUnifiedMailServer(
       }
 
       if (Array.isArray(params.attachments) && params.attachments.length > 0) {
-        brevoBody.attachment = params.attachments.map((att) => ({
-          name: att.filename,
-          content: att.contentBase64,
-        }));
+        brevoBody.attachment = params.attachments.map(normalizeBrevoAttachment);
       }
 
       const res = await fetch('https://api.brevo.com/v3/smtp/email', {
