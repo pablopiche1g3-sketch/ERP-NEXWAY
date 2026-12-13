@@ -12,6 +12,17 @@ export type MailMode = 'simulation' | 'live';
 export type MailDocCategory = 'DTE_VENTA' | 'COTIZACION' | 'ESTADO_CUENTA' | 'COMPRA_DTE' | 'OTRO';
 export type OutboundMailProvider = 'brevo' | 'resend' | 'simulation';
 
+export interface MailAreaChannel {
+  id: string;
+  doc_category: MailDocCategory;
+  label: string;
+  display_name: string;
+  reply_to_email: string;
+  bcc_to_channel_email: boolean;
+  extra_bcc?: string;
+  active: boolean;
+}
+
 export interface TenantMailConfig {
   tenant_id: string;
   company_name: string;
@@ -40,6 +51,7 @@ export interface TenantMailConfig {
   cloud_storage_enabled: boolean;
   storage_limit_mb: number;
   storage_used_mb: number;
+  channels: MailAreaChannel[];
 }
 
 export interface MailAttachmentPayload {
@@ -178,6 +190,7 @@ export async function saveTenantMailConfigServer(
     mail_mode?: MailMode;
     auto_send_cf_without_email?: boolean;
     mail_monthly_limit?: number;
+    channels?: MailAreaChannel[];
   }
 ): Promise<TenantMailConfig> {
   const sb = getAdminSupabase();
@@ -226,6 +239,7 @@ export async function saveTenantMailConfigServer(
     ...(patch.mail_monthly_limit !== undefined
       ? { mail_monthly_limit: Math.max(0, Number(patch.mail_monthly_limit) || 0) }
       : {}),
+    ...(Array.isArray(patch.channels) ? { channels: patch.channels } : {}),
   };
 
   await sb
@@ -362,6 +376,7 @@ export async function loadTenantMailConfigServer(
     cloud_storage_enabled: Boolean(plan.cloud_storage_enabled),
     storage_limit_mb: Number(plan.storage_limit_mb || 0),
     storage_used_mb: Number(usage.storage_used_mb || 0),
+    channels: Array.isArray((fallbackCfg as any).channels) ? ((fallbackCfg as any).channels as MailAreaChannel[]) : [],
   };
 }
 
@@ -608,9 +623,31 @@ export async function sendUnifiedMailServer(
     };
   }
 
-  const safeDisplayName = config.company_name.replace(/["<>]/g, '').trim() || 'ERP NEXWAY';
+  // Resolver canal multi-correo por área (docCategory): Display Name, Reply-To y Copia Oculta Automática (BCC)
+  const matchedChannel = (config.channels || []).find(
+    (ch) => ch && ch.active !== false && ch.doc_category === params.docCategory && ch.reply_to_email?.trim()
+  );
+
+  const safeDisplayName =
+    (matchedChannel?.display_name || config.company_name).replace(/["<>]/g, '').trim() || 'ERP NEXWAY';
   const fromHeader = `"${safeDisplayName}" <${config.from_address}>`;
-  const replyToHeader = config.reply_to_email || undefined;
+  const replyToHeader = matchedChannel?.reply_to_email?.trim() || config.reply_to_email || undefined;
+
+  const bccSet = new Set<string>();
+  const toLower = params.to.trim().toLowerCase();
+  if (matchedChannel?.bcc_to_channel_email && matchedChannel.reply_to_email?.trim()) {
+    const em = matchedChannel.reply_to_email.trim();
+    if (em.toLowerCase() !== toLower) bccSet.add(em);
+  }
+  if (matchedChannel?.extra_bcc && matchedChannel.extra_bcc.trim()) {
+    matchedChannel.extra_bcc
+      .split(',')
+      .map((e) => e.trim())
+      .filter((e) => e && e.includes('@') && e.toLowerCase() !== toLower)
+      .forEach((e) => bccSet.add(e));
+  }
+  const resolvedBccList = Array.from(bccSet);
+
   const hasJson = Boolean(params.attachments?.some((a) => a.filename.toLowerCase().endsWith('.json')));
   const hasPdf = Boolean(params.attachments?.some((a) => a.filename.toLowerCase().endsWith('.pdf')));
 
@@ -669,6 +706,10 @@ export async function sendUnifiedMailServer(
 
       if (replyToHeader) {
         brevoBody.replyTo = { email: replyToHeader, name: safeDisplayName };
+      }
+
+      if (resolvedBccList.length > 0) {
+        brevoBody.bcc = resolvedBccList.map((email) => ({ email }));
       }
 
       if (Array.isArray(params.attachments) && params.attachments.length > 0) {
@@ -794,6 +835,10 @@ export async function sendUnifiedMailServer(
 
     if (replyToHeader) {
       resendBody.reply_to = replyToHeader;
+    }
+
+    if (resolvedBccList.length > 0) {
+      resendBody.bcc = resolvedBccList;
     }
 
     if (Array.isArray(params.attachments) && params.attachments.length > 0) {

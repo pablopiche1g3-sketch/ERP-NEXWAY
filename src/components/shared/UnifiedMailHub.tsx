@@ -35,7 +35,7 @@ import { Switch } from '@/components/ui/switch';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { getAuthHeadersClient } from '@/lib/mail/client-mail';
-import type { MailMode, TenantMailConfig } from '@/lib/mail/mail-service';
+import type { MailAreaChannel, MailDocCategory, MailMode, TenantMailConfig } from '@/lib/mail/mail-service';
 import { getDteTypeLabel } from '@/lib/mail/dte-parser';
 
 export interface DteInboxRow {
@@ -112,6 +112,7 @@ export default function UnifiedMailHub({
   const [editReplyTo, setEditReplyTo] = useState('');
   const [editMailMode, setEditMailMode] = useState<MailMode>('simulation');
   const [editAutoSendCf, setEditAutoSendCf] = useState(false);
+  const [editChannels, setEditChannels] = useState<MailAreaChannel[]>([]);
 
   // Vista estilo Gmail / Outlook (3 paneles)
   const [activeFolder, setActiveFolder] = useState<'inbox_pend' | 'inbox_ing' | 'inbox_desc' | 'inbox_all' | 'sent' | 'failed'>(
@@ -141,6 +142,7 @@ export default function UnifiedMailHub({
         setEditReplyTo(c.reply_to_email || '');
         setEditMailMode(c.mail_mode || 'simulation');
         setEditAutoSendCf(Boolean(c.auto_send_cf_without_email));
+        setEditChannels(Array.isArray(c.channels) ? c.channels : []);
       }
       if (Array.isArray(cfgRes?.recentLogs)) {
         setRecentLogs(cfgRes.recentLogs);
@@ -234,6 +236,7 @@ export default function UnifiedMailHub({
           reply_to_email: editReplyTo,
           mail_mode: editMailMode,
           auto_send_cf_without_email: editAutoSendCf,
+          channels: editChannels,
         }),
       });
       const data = await res.json();
@@ -621,6 +624,128 @@ export default function UnifiedMailHub({
                     </p>
                   )}
                 </div>
+              </div>
+
+              {/* CANALES MULTI-CORREO POR ÁREA / DEPARTAMENTO (CON COPIA OCULTA BCC A SU GMAIL/OUTLOOK) */}
+              <div className="pt-3 border-t border-border/60 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-black text-foreground">
+                      Canales Multi-Correo por Área / Departamento
+                    </div>
+                    <p className="text-[10.5px] text-muted-foreground">
+                      Asigna un correo distinto para Facturación, Compras, Cobros o Cotizaciones. Activa <strong>Copia Oculta (BCC)</strong> para recibir respaldo automático en tu Gmail/Outlook.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { cat: 'DTE_VENTA' as MailDocCategory, label: 'Facturación DTE' },
+                        { cat: 'COMPRA_DTE' as MailDocCategory, label: 'Compras / OC' },
+                        { cat: 'ESTADO_CUENTA' as MailDocCategory, label: 'Cobros / CXC' },
+                        { cat: 'COTIZACION' as MailDocCategory, label: 'Cotizaciones' },
+                      ]
+                    ).map((preset) => {
+                      const exists = editChannels.some((c) => c.doc_category === preset.cat);
+                      return (
+                        <Button
+                          key={preset.cat}
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={exists}
+                          onClick={() =>
+                            setEditChannels((prev) => [
+                              ...prev,
+                              {
+                                id: `ch-${preset.cat}-${Date.now()}`,
+                                doc_category: preset.cat,
+                                label: preset.label,
+                                display_name: `${preset.label} · ${config?.company_name || 'ERP NEXWAY'}`,
+                                reply_to_email: '',
+                                bcc_to_channel_email: true,
+                                extra_bcc: '',
+                                active: true,
+                              },
+                            ])
+                          }
+                          className="h-7 px-2.5 text-[10px] font-bold rounded-lg"
+                        >
+                          + {preset.label}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {editChannels.length > 0 && (
+                  <div className="space-y-2">
+                    {editChannels.map((ch) => (
+                      <div
+                        key={ch.id}
+                        className="p-2.5 rounded-xl bg-muted/30 border border-border grid grid-cols-1 md:grid-cols-12 gap-2 items-center"
+                      >
+                        <div className="md:col-span-2">
+                          <Badge variant="secondary" className="text-[9.5px] font-black">
+                            {ch.label}
+                          </Badge>
+                        </div>
+                        <div className="md:col-span-3">
+                          <Input
+                            value={ch.display_name}
+                            onChange={(e) =>
+                              setEditChannels((prev) =>
+                                prev.map((x) => (x.id === ch.id ? { ...x, display_name: e.target.value } : x))
+                              )
+                            }
+                            placeholder="Nombre visible..."
+                            className="h-8 text-xs"
+                          />
+                        </div>
+                        <div className="md:col-span-3">
+                          <Input
+                            type="email"
+                            value={ch.reply_to_email}
+                            onChange={(e) =>
+                              setEditChannels((prev) =>
+                                prev.map((x) => (x.id === ch.id ? { ...x, reply_to_email: e.target.value } : x))
+                              )
+                            }
+                            placeholder="correo.area@gmail.com"
+                            className="h-8 text-xs"
+                          />
+                        </div>
+                        <div className="md:col-span-3 flex items-center gap-2">
+                          <label className="flex items-center gap-1.5 text-[10.5px] font-semibold cursor-pointer">
+                            <Switch
+                              checked={ch.bcc_to_channel_email}
+                              onCheckedChange={(val) =>
+                                setEditChannels((prev) =>
+                                  prev.map((x) =>
+                                    x.id === ch.id ? { ...x, bcc_to_channel_email: val } : x
+                                  )
+                                )
+                              }
+                            />
+                            <span>Copia BCC a este correo</span>
+                          </label>
+                        </div>
+                        <div className="md:col-span-1 text-right">
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            onClick={() => setEditChannels((prev) => prev.filter((x) => x.id !== ch.id))}
+                            className="h-7 w-7 text-rose-500 hover:bg-rose-500/10"
+                            title="Eliminar canal"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/60">

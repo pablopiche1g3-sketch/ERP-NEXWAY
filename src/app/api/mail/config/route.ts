@@ -8,6 +8,7 @@ import {
 import {
   loadTenantMailConfigServer,
   saveTenantMailConfigServer,
+  type MailAreaChannel,
   type MailMode,
 } from '@/lib/mail/mail-service';
 
@@ -64,6 +65,7 @@ export async function PATCH(req: NextRequest) {
       reply_to_email?: string;
       mail_mode?: MailMode;
       auto_send_cf_without_email?: boolean;
+      channels?: MailAreaChannel[];
     } = {};
 
     if (typeof body?.inbound_alias === 'string' && body.inbound_alias.trim()) {
@@ -77,6 +79,9 @@ export async function PATCH(req: NextRequest) {
     }
     if (typeof body?.auto_send_cf_without_email === 'boolean') {
       patch.auto_send_cf_without_email = body.auto_send_cf_without_email;
+    }
+    if (Array.isArray(body?.channels)) {
+      patch.channels = body.channels;
     }
 
     const updated = await saveTenantMailConfigServer(tenantId, patch);
