@@ -9,11 +9,11 @@ import { TrendingUp, ArrowUpRight, ArrowDownRight, Wallet, Calendar, Sparkles, R
 
 export default function CashFlowTab() {
   const [loading, setLoading] = useState(true);
-  const [bankBalance, setBankBalance] = useState(12540.50);
-  const [cxcPending, setCxcPending] = useState(8450.00);
-  const [quedanPending, setQuedanPending] = useState(3200.00);
-  const [cxpPending, setCxpPending] = useState(4120.00);
-  const [payrollEstimate, setPayrollEstimate] = useState(3850.00);
+  const [bankBalance, setBankBalance] = useState(0);
+  const [cxcPending, setCxcPending] = useState(0);
+  const [quedanPending, setQuedanPending] = useState(0);
+  const [cxpPending, setCxpPending] = useState(0);
+  const [payrollEstimate, setPayrollEstimate] = useState(0);
 
   const loadMetrics = async () => {
     setLoading(true);
@@ -25,15 +25,16 @@ export default function CashFlowTab() {
         supabase
           .from('system_config')
           .select('key, value')
-          .in('key', ['bank_accounts_registry', 'cxc_manual_records', 'cxp_manual_records', 'cxc_payments_registry', 'cxp_payments_registry'])
+          .in('key', ['bank_accounts_registry', 'cxc_manual_records', 'cxp_manual_records', 'cxc_payments_registry', 'cxp_payments_registry', 'payroll_hr_registry'])
       ]);
 
       const cfgRows = cfgRes.data || [];
-      const bankList: any[] = cfgRows.find((r: any) => r.key === 'bank_accounts_registry')?.value || [];
+      const bankList: any[] = (cfgRows.find((r: any) => r.key === 'bank_accounts_registry')?.value || []).filter((b: any) => b?.id !== 'acc_default_1');
       const cxcMan: any[] = cfgRows.find((r: any) => r.key === 'cxc_manual_records')?.value || [];
       const cxpMan: any[] = cfgRows.find((r: any) => r.key === 'cxp_manual_records')?.value || [];
       const cxcPay: any[] = cfgRows.find((r: any) => r.key === 'cxc_payments_registry')?.value || [];
       const cxpPay: any[] = cfgRows.find((r: any) => r.key === 'cxp_payments_registry')?.value || [];
+      const hrList: any[] = cfgRows.find((r: any) => r.key === 'payroll_hr_registry')?.value || [];
 
       // 1. Calcular CXC pendiente real
       const creditSales = (salesRes.data || []).filter((s: any) => {
@@ -44,7 +45,7 @@ export default function CashFlowTab() {
       const totalCxcBruto = [...creditSales, ...cxcMan].reduce((acc, s: any) => acc + (parseFloat(s.total) || 0), 0);
       const totalCxcAbonos = cxcPay.reduce((acc, p: any) => acc + (parseFloat(p.amount) || 0), 0);
       const pendingCxc = Math.max(0, totalCxcBruto - totalCxcAbonos);
-      if (pendingCxc > 0) setCxcPending(pendingCxc);
+      setCxcPending(pendingCxc);
 
       // 2. Calcular CXP pendiente real
       const creditPurchases = (purchasesRes.data || []).filter((p: any) => {
@@ -55,24 +56,30 @@ export default function CashFlowTab() {
       const totalCxpBruto = [...creditPurchases, ...cxpMan].reduce((acc, p: any) => acc + (parseFloat(p.total) || 0), 0);
       const totalCxpPagos = cxpPay.reduce((acc, p: any) => acc + (parseFloat(p.amount) || 0), 0);
       const pendingCxp = Math.max(0, totalCxpBruto - totalCxpPagos);
-      if (pendingCxp > 0) setCxpPending(pendingCxp);
+      setCxpPending(pendingCxp);
 
       // 3. Quedan pendientes
       const totalQuedan = (quedanRes.data || [])
         .filter((q: any) => q.status !== 'Pagado' && q.status !== 'PAGADO')
         .reduce((acc, q: any) => acc + (parseFloat(q.total_amount) || 0), 0);
-      if (totalQuedan > 0) setQuedanPending(totalQuedan);
+      setQuedanPending(totalQuedan);
 
-      // 4. Saldo en bancos
-      let totalBank = bankList.reduce((acc, b: any) => acc + (parseFloat(b.balance) || 0), 0);
-      if (totalBank === 0 && typeof window !== 'undefined') {
+      // 4. Saldo en bancos real
+      let totalBank = bankList.reduce((acc, b: any) => acc + (parseFloat(b.current_balance ?? b.balance) || 0), 0);
+      if (bankList.length === 0 && typeof window !== 'undefined') {
         const localBanks = localStorage.getItem('nexway_bank_accounts');
         if (localBanks) {
-          const parsed = JSON.parse(localBanks);
-          totalBank = (parsed || []).reduce((acc: number, b: any) => acc + (parseFloat(b.balance) || 0), 0);
+          const parsed = (JSON.parse(localBanks) || []).filter((b: any) => b?.id !== 'acc_default_1');
+          totalBank = parsed.reduce((acc: number, b: any) => acc + (parseFloat(b.current_balance ?? b.balance) || 0), 0);
         }
       }
-      if (totalBank > 0) setBankBalance(totalBank);
+      setBankBalance(totalBank);
+
+      // 5. Estimación de planilla mensual real desde registro RH
+      const realPayrollEst = (Array.isArray(hrList) ? hrList : [])
+        .filter((e: any) => e?.status !== 'INACTIVO')
+        .reduce((acc: number, e: any) => acc + (parseFloat(e.baseSalary || e.salary || 0) || 0), 0);
+      setPayrollEstimate(realPayrollEst);
 
     } catch (e) {
       console.error(e);

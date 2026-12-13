@@ -19,7 +19,7 @@ import {
   Crown,
   Inbox
 } from 'lucide-react';
-import { useUser, getTenantName, ROLE_PERMISSIONS } from '@/supabase/use-user';
+import { useUser, getTenantName, ROLE_PERMISSIONS, canViewAllBranches } from '@/supabase/use-user';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { useInbox } from '@/contexts/InboxContext';
 import { Button } from '@/components/ui/button';
@@ -43,7 +43,8 @@ interface SidebarProps {
 export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   const pathname = usePathname();
   const { user, role, isAdmin, branchId: userAssignedBranchId, permissions } = useUser();
-  const isBranchLocked = !isAdmin && Boolean(userAssignedBranchId);
+  const canSwitchBranches = canViewAllBranches(role, permissions);
+  const isBranchLocked = !canSwitchBranches && Boolean(userAssignedBranchId);
   const { isModuleAllowed, isSuperAdmin, singleStoreMode } = useTenantPlan();
   const { openInbox, totalActionableCount, unreadCount } = useInbox();
   const { uiStyle } = useUiStyle();
@@ -58,8 +59,21 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
       try {
         const { data } = await supabase.from('branches').select('*').order('name');
         if (data) {
-          setBranches(data);
-          
+          // Aislamiento estricto: usuarios sin permiso multi-sucursal solo ven su propia sucursal
+          const scopedBranches =
+            !canSwitchBranches && userAssignedBranchId
+              ? data.filter((b: any) => b.id === userAssignedBranchId)
+              : data;
+          setBranches(scopedBranches.length > 0 ? scopedBranches : data);
+
+          if (!canSwitchBranches && userAssignedBranchId && data.some((b: any) => b.id === userAssignedBranchId)) {
+            setActiveBranch(userAssignedBranchId);
+            localStorage.setItem('active_branch_id', userAssignedBranchId);
+            const name = data.find((b: any) => b.id === userAssignedBranchId)?.name || '';
+            localStorage.setItem('active_branch_name', name);
+            return;
+          }
+
           const storedBranch = localStorage.getItem('active_branch_id');
           if (storedBranch && data.some((b: any) => b.id === storedBranch)) {
             setActiveBranch(storedBranch);
@@ -149,6 +163,15 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
     bodeguero: 'Bodeguero',
     motociclista: 'Motociclista',
     pedidos: 'Pedidos',
+  };
+
+  const formatRoleLabel = (rawRole?: string | null) => {
+    const key = (rawRole || '').toLowerCase().trim();
+    if (!key) return 'Personal';
+    if (ROLE_LABELS[key]) return ROLE_LABELS[key];
+    return key
+      .replace(/[_-]+/g, ' ')
+      .replace(/\b\w/g, (l) => l.toUpperCase());
   };
 
   return (
@@ -437,7 +460,7 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
                 {user?.email?.split('@')[0] || 'Usuario'}
               </span>
               <span className="text-[9px] font-black uppercase text-muted-foreground mt-0.5 truncate tracking-wider">
-                {ROLE_LABELS[(role || '').toLowerCase().trim()] || 'Personal'}
+                {formatRoleLabel(role)}
               </span>
             </div>
           </div>

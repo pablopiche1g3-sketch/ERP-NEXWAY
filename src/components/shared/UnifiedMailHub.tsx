@@ -113,6 +113,13 @@ export default function UnifiedMailHub({
   const [editMailMode, setEditMailMode] = useState<MailMode>('simulation');
   const [editAutoSendCf, setEditAutoSendCf] = useState(false);
 
+  // Vista estilo Gmail / Outlook (3 paneles)
+  const [activeFolder, setActiveFolder] = useState<'inbox_pend' | 'inbox_ing' | 'inbox_desc' | 'inbox_all' | 'sent' | 'failed'>(
+    context === 'gerencia' ? 'sent' : 'inbox_pend'
+  );
+  const [selectedInboxId, setSelectedInboxId] = useState<string | null>(null);
+  const [selectedLogId, setSelectedLogId] = useState<string | null>(null);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
@@ -643,304 +650,412 @@ export default function UnifiedMailHub({
         </CardContent>
       </Card>
 
-      {/* SUB-PESTAÑAS: BANDEJA DTE ENTRANTE vs HISTORIAL DE ENVÍOS SALIENTES */}
-      <Tabs defaultValue={context === 'gerencia' ? 'salientes' : 'bandeja'} className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <TabsList className="bg-muted/60 border border-border rounded-xl p-1 h-9">
-            <TabsTrigger value="bandeja" className="rounded-lg text-xs font-bold gap-1.5 px-3">
-              <Inbox className="h-3.5 w-3.5" />
-              Bandeja DTE Entrante
-              {counts.pend > 0 && (
-                <Badge className="h-4 px-1.5 text-[9px] bg-indigo-600 text-white">{counts.pend}</Badge>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="salientes" className="rounded-lg text-xs font-bold gap-1.5 px-3">
-              <Send className="h-3.5 w-3.5" />
-              Auditoría de Envíos ({recentLogs.length})
-            </TabsTrigger>
-          </TabsList>
+      {/* INTERFAZ ESTILO GMAIL / OUTLOOK (3 PANELES CON ESTÉTICA NEXWAY) */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".json,.pdf"
+        multiple
+        onChange={handleManualDropFiles}
+        className="hidden"
+      />
 
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json,.pdf"
-              multiple
-              onChange={handleManualDropFiles}
-              className="hidden"
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploadingFiles}
-              className="h-8 rounded-xl text-xs font-bold gap-1.5"
-            >
-              {uploadingFiles ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-              Cargar .JSON (+ .PDF)
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={handleSimulateInboundDte}
-              disabled={simulating}
-              className="h-8 rounded-xl text-xs font-bold gap-1.5 border-indigo-400/50 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20"
-            >
-              {simulating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-              Probar Recepción DTE
-            </Button>
-          </div>
-        </div>
+      {(() => {
+        const isOutboxFolder = activeFolder === 'sent' || activeFolder === 'failed';
+        const q = searchQuery.trim().toLowerCase();
 
-        {/* PESTAÑA 1: BANDEJA DTE ENTRANTE */}
-        <TabsContent value="bandeja" className="space-y-3 m-0">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'PENDIENTE', label: `Pendientes (${counts.pend})` },
-                  { id: 'INGRESADO', label: `Ingresados (${counts.ing})` },
-                  { id: 'DESCARTADO', label: `Descartados (${counts.desc})` },
-                  { id: 'TODOS', label: `Todos (${counts.total})` },
-                ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
+        const visibleInboxList = inboxRows.filter((row) => {
+          if (activeFolder === 'inbox_pend' && row.status !== 'PENDIENTE') return false;
+          if (activeFolder === 'inbox_ing' && row.status !== 'INGRESADO') return false;
+          if (activeFolder === 'inbox_desc' && row.status !== 'DESCARTADO') return false;
+          if (!q) return true;
+          return (
+            String(row.proveedor_nombre || '').toLowerCase().includes(q) ||
+            String(row.documento_numero || '').toLowerCase().includes(q) ||
+            String(row.from_email || '').toLowerCase().includes(q) ||
+            String(row.proveedor_nit || '').toLowerCase().includes(q)
+          );
+        });
+
+        const visibleLogsList = recentLogs.filter((log) => {
+          if (activeFolder === 'failed' && log.status !== 'FAILED') return false;
+          if (!q) return true;
+          return (
+            String(log.to_email || '').toLowerCase().includes(q) ||
+            String(log.subject || '').toLowerCase().includes(q) ||
+            String(log.doc_ref || '').toLowerCase().includes(q)
+          );
+        });
+
+        const failedCount = recentLogs.filter((l) => l.status === 'FAILED').length;
+        const activeInboxItem =
+          visibleInboxList.find((r) => r.id === selectedInboxId) || visibleInboxList[0] || null;
+        const activeLogItem =
+          visibleLogsList.find((l) => l.id === selectedLogId) || visibleLogsList[0] || null;
+
+        return (
+          <Card className="rounded-2xl border-border/80 bg-card shadow-sm overflow-hidden">
+            {/* Barra superior estilo Gmail/Outlook */}
+            <div className="px-4 py-2.5 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="relative flex-1 min-w-[220px] max-w-lg">
+                <Search className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Buscar en el correo por remitente, destinatario, asunto o DTE..."
+                  className="pl-9 h-9 text-xs rounded-full bg-background border-border"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
                   type="button"
-                  onClick={() => setStatusFilter(f.id)}
-                  className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all ${
-                    statusFilter === f.id
-                      ? 'bg-primary text-primary-foreground border-primary shadow-sm'
-                      : 'bg-card text-muted-foreground border-border hover:text-foreground'
-                  }`}
+                  size="sm"
+                  variant="outline"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadingFiles}
+                  className="h-8 rounded-xl text-xs font-bold gap-1.5"
                 >
-                  {f.label}
-                </button>
-              ))}
+                  {uploadingFiles ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                  Cargar .JSON/.PDF
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleSimulateInboundDte}
+                  disabled={simulating}
+                  className="h-8 rounded-xl text-xs font-bold gap-1.5 border-indigo-400/50 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10"
+                >
+                  {simulating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                  Probar Recepción
+                </Button>
+              </div>
             </div>
 
-            <div className="relative w-full sm:w-72">
-              <Search className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value.toUpperCase())}
-                placeholder="Buscar proveedor, NIT o número DTE..."
-                className="pl-8 h-8 text-xs rounded-xl"
-              />
-            </div>
-          </div>
-
-          {loading ? (
-            <div className="py-16 flex items-center justify-center gap-2 text-xs text-muted-foreground border rounded-2xl bg-card">
-              <Loader2 className="h-4 w-4 animate-spin text-indigo-500" /> Cargando Bandeja DTE...
-            </div>
-          ) : filteredInbox.length === 0 ? (
-            <div className="py-16 text-center space-y-2 border border-dashed rounded-2xl bg-card/50 px-4">
-              <Inbox className="h-8 w-8 text-muted-foreground/50 mx-auto" />
-              <p className="text-sm font-bold text-foreground">No hay facturas DTE en esta vista</p>
-              <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                Cuando tus proveedores envíen facturas (.json + .pdf) a{' '}
-                <strong className="font-mono text-foreground">{config?.inbound_address}</strong> aparecerán aquí
-                automáticamente en tiempo real. También puedes usar <strong>Probar Recepción DTE</strong>.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3">
-              {filteredInbox.map((row) => (
-                <Card
-                  key={row.id}
-                  className="rounded-2xl border-border/80 bg-card hover:border-indigo-500/40 transition-all shadow-sm"
-                >
-                  <CardContent className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                    <div className="space-y-1.5 min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge
-                          variant="outline"
-                          className={`text-[10px] font-black ${
-                            row.status === 'PENDIENTE'
-                              ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                              : row.status === 'INGRESADO'
-                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                              : 'border-slate-400/40 bg-slate-500/10 text-muted-foreground'
+            {/* 3 Paneles: Carpetas (Izq) | Lista de Mensajes (Centro) | Panel de Lectura (Der) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[540px]">
+              {/* PANEL 1: CARPETAS */}
+              <div className="lg:col-span-2 border-b lg:border-b-0 lg:border-r border-border p-2.5 bg-muted/15 space-y-1">
+                <div className="px-2 py-1 text-[10px] font-black uppercase tracking-wider text-muted-foreground">
+                  Carpetas
+                </div>
+                {[
+                  { id: 'inbox_pend', label: 'Recibidos DTE', count: counts.pend, icon: Inbox },
+                  { id: 'inbox_ing', label: 'Ingresados', count: counts.ing, icon: Check },
+                  { id: 'inbox_all', label: 'Todos Entrantes', count: counts.total, icon: Mail },
+                  { id: 'sent', label: 'Enviados', count: recentLogs.length, icon: Send },
+                  { id: 'failed', label: 'Con Error', count: failedCount, icon: Trash2 },
+                  { id: 'inbox_desc', label: 'Descartados', count: counts.desc, icon: Trash2 },
+                ].map((folder) => {
+                  const Icon = folder.icon;
+                  const active = activeFolder === folder.id;
+                  return (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      onClick={() => setActiveFolder(folder.id as any)}
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all ${
+                        active
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'text-foreground/80 hover:bg-muted'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{folder.label}</span>
+                      </span>
+                      {folder.count > 0 && (
+                        <span
+                          className={`text-[10px] font-black px-1.5 py-0.5 rounded-full ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : folder.id === 'failed'
+                              ? 'bg-rose-500/15 text-rose-600'
+                              : 'bg-muted-foreground/15 text-muted-foreground'
                           }`}
                         >
-                          {row.status}
-                        </Badge>
-                        <Badge variant="secondary" className="text-[10px] font-bold">
-                          {getDteTypeLabel(row.tipo_dte)}
-                        </Badge>
-                        {row.pdf_storage_path ? (
-                          <Badge variant="outline" className="text-[10px] font-bold border-emerald-500/30 text-emerald-700 dark:text-emerald-300 gap-1">
-                            <Cloud className="h-3 w-3" /> PDF Original en Nube
-                          </Badge>
-                        ) : (
-                          <Badge variant="outline" className="text-[10px] font-bold border-indigo-500/30 text-indigo-700 dark:text-indigo-300 gap-1">
-                            <Zap className="h-3 w-3" /> PDF al vuelo · 0 MB
-                          </Badge>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                        <h4 className="text-sm font-black text-foreground truncate">{row.proveedor_nombre}</h4>
-                        {row.proveedor_nit && (
-                          <span className="text-[11px] font-mono text-muted-foreground">NIT: {row.proveedor_nit}</span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
-                        <span className="font-mono font-bold text-foreground">{row.documento_numero}</span>
-                        <span>Fecha: <strong>{row.fecha_emision || 'N/D'}</strong></span>
-                        <span>Ítems: <strong>{row.items_count}</strong></span>
-                        {row.from_email && <span className="truncate max-w-[220px]">De: {row.from_email}</span>}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 lg:justify-end shrink-0">
-                      <div className="text-right mr-2">
-                        <div className="text-[10px] uppercase font-bold text-muted-foreground">Total DTE</div>
-                        <div className="text-lg font-black font-mono text-emerald-600 dark:text-emerald-400">
-                          ${Number(row.total || 0).toFixed(2)}
-                        </div>
-                      </div>
-
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={openingPdfId === row.id}
-                        onClick={() => handleOpenOrDownloadPdf(row, false)}
-                        className="h-9 rounded-xl text-xs font-bold gap-1.5"
-                        title={
-                          row.pdf_storage_path
-                            ? 'Abrir PDF original del proveedor guardado en nube'
-                            : 'Generar y abrir PDF visual al vuelo desde JSON (0 MB en Storage)'
-                        }
-                      >
-                        {openingPdfId === row.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Printer className="h-3.5 w-3.5" />
-                        )}
-                        Ver / Imprimir PDF
-                      </Button>
-
-                      {onImportDteToPurchase && row.status !== 'DESCARTADO' && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => handleImportToPurchase(row)}
-                          className="h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black gap-1.5 shadow-sm"
-                        >
-                          <FileCode className="h-3.5 w-3.5" />
-                          {row.status === 'INGRESADO' ? 'Reabrir en Compra' : 'Ingresar a Compra (1 clic)'}
-                        </Button>
+                          {folder.count}
+                        </span>
                       )}
+                    </button>
+                  );
+                })}
+              </div>
 
-                      {row.status === 'PENDIENTE' ? (
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          onClick={() => handleUpdateStatus(row, 'DESCARTADO')}
-                          title="Descartar de la bandeja"
-                          className="h-9 w-9 rounded-xl text-muted-foreground hover:text-rose-600 hover:bg-rose-500/10"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      ) : row.status === 'DESCARTADO' ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => handleUpdateStatus(row, 'PENDIENTE')}
-                          className="h-9 rounded-xl text-xs font-bold"
-                        >
-                          Restaurar
-                        </Button>
-                      ) : null}
+              {/* PANEL 2: LISTA DE CORREOS COMPACTA */}
+              <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-border max-h-[600px] overflow-y-auto divide-y divide-border/60">
+                {loading ? (
+                  <div className="py-16 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                    <Loader2 className="h-4 w-4 animate-spin text-indigo-500" /> Cargando correos...
+                  </div>
+                ) : !isOutboxFolder ? (
+                  visibleInboxList.length === 0 ? (
+                    <div className="py-16 px-4 text-center text-xs text-muted-foreground">
+                      <Inbox className="h-7 w-7 mx-auto mb-2 opacity-40" />
+                      No hay mensajes DTE en esta carpeta.
                     </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          )}
-        </TabsContent>
-
-        {/* PESTAÑA 2: AUDITORÍA DE ENVÍOS SALIENTES */}
-        <TabsContent value="salientes" className="m-0">
-          <Card className="rounded-2xl border-border/80 bg-card overflow-hidden">
-            <CardHeader className="p-4 border-b border-border/60">
-              <CardTitle className="text-sm font-black">Historial de Envíos Salientes (mail_logs)</CardTitle>
-              <CardDescription className="text-xs">
-                Registro auditable de DTEs, Cotizaciones y Estados de Cuenta despachados desde el ERP.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="p-0 overflow-x-auto">
-              {recentLogs.length === 0 ? (
-                <div className="py-12 text-center text-xs text-muted-foreground">
-                  Aún no hay envíos registrados en <code>mail_logs</code>.
-                </div>
-              ) : (
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="bg-muted/40 border-b text-[10px] uppercase text-muted-foreground">
-                      <th className="py-2.5 px-4 text-left">Fecha</th>
-                      <th className="py-2.5 px-4 text-left">Documento</th>
-                      <th className="py-2.5 px-4 text-left">Destinatario</th>
-                      <th className="py-2.5 px-4 text-left">Adjuntos</th>
-                      <th className="py-2.5 px-4 text-center">Modo</th>
-                      <th className="py-2.5 px-4 text-right">Estado</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/60">
-                    {recentLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-muted/20">
-                        <td className="py-2.5 px-4 whitespace-nowrap text-muted-foreground">
-                          {new Date(log.created_at).toLocaleString('es-SV')}
-                        </td>
-                        <td className="py-2.5 px-4">
-                          <div className="font-mono font-bold text-foreground">{log.doc_ref || log.doc_category}</div>
-                          <div className="text-[10px] text-muted-foreground truncate max-w-[240px]">{log.subject}</div>
-                        </td>
-                        <td className="py-2.5 px-4 font-medium">{log.to_email}</td>
-                        <td className="py-2.5 px-4">
-                          <div className="flex items-center gap-1">
-                            {log.has_pdf && <Badge variant="outline" className="text-[9px]">PDF</Badge>}
-                            {log.has_json && <Badge variant="outline" className="text-[9px]">JSON</Badge>}
+                  ) : (
+                    visibleInboxList.map((row) => {
+                      const isSel = activeInboxItem?.id === row.id;
+                      return (
+                        <button
+                          key={row.id}
+                          type="button"
+                          onClick={() => setSelectedInboxId(row.id)}
+                          className={`w-full text-left p-3 transition-colors border-l-2 ${
+                            isSel
+                              ? 'bg-indigo-500/10 border-l-indigo-600'
+                              : 'hover:bg-muted/40 border-l-transparent'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-black text-foreground truncate">
+                              {row.proveedor_nombre || 'Proveedor DTE'}
+                            </span>
+                            <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                              {row.fecha_emision || ''}
+                            </span>
                           </div>
-                        </td>
-                        <td className="py-2.5 px-4 text-center">
-                          <Badge variant="secondary" className="text-[9px] uppercase">
-                            {log.mode}
-                          </Badge>
-                        </td>
-                        <td className="py-2.5 px-4 text-right">
+                          <div className="text-[11px] font-semibold text-foreground/80 truncate mt-0.5">
+                            {getDteTypeLabel(row.tipo_dte)} · {row.documento_numero}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 mt-1.5">
+                            <span className="text-[10px] text-muted-foreground truncate">
+                              {row.from_email || `${row.items_count} ítems`}
+                            </span>
+                            <span className="text-xs font-mono font-black text-emerald-600 dark:text-emerald-400 shrink-0">
+                              ${Number(row.total || 0).toFixed(2)}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )
+                ) : visibleLogsList.length === 0 ? (
+                  <div className="py-16 px-4 text-center text-xs text-muted-foreground">
+                    <Send className="h-7 w-7 mx-auto mb-2 opacity-40" />
+                    No hay envíos registrados en esta carpeta.
+                  </div>
+                ) : (
+                  visibleLogsList.map((log) => {
+                    const isSel = activeLogItem?.id === log.id;
+                    return (
+                      <button
+                        key={log.id}
+                        type="button"
+                        onClick={() => setSelectedLogId(log.id)}
+                        className={`w-full text-left p-3 transition-colors border-l-2 ${
+                          isSel
+                            ? 'bg-indigo-500/10 border-l-indigo-600'
+                            : 'hover:bg-muted/40 border-l-transparent'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-black text-foreground truncate">
+                            Para: {log.to_email}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground shrink-0">
+                            {new Date(log.created_at).toLocaleDateString('es-SV')}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-semibold text-foreground/80 truncate mt-0.5">
+                          {log.subject || log.doc_ref || log.doc_category}
+                        </div>
+                        <div className="flex items-center justify-between gap-2 mt-1.5">
+                          <div className="flex items-center gap-1">
+                            {log.has_pdf && <Badge variant="outline" className="text-[9px] h-4 px-1">PDF</Badge>}
+                            {log.has_json && <Badge variant="outline" className="text-[9px] h-4 px-1">JSON</Badge>}
+                          </div>
                           <Badge
                             variant="outline"
-                            className={`text-[9px] font-black ${
+                            className={`text-[9px] h-4 px-1.5 font-black ${
                               log.status === 'SENT'
-                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                                : log.status === 'SIMULATED'
-                                ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
-                                : log.status === 'SKIPPED'
-                                ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                                : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                                ? 'border-emerald-500/40 text-emerald-600'
+                                : log.status === 'FAILED'
+                                ? 'border-rose-500/40 text-rose-600'
+                                : 'border-indigo-500/40 text-indigo-600'
                             }`}
                           >
                             {log.status}
                           </Badge>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </CardContent>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* PANEL 3: VISTA DE LECTURA ESTILO GMAIL / OUTLOOK */}
+              <div className="lg:col-span-6 p-5 bg-background/40 flex flex-col justify-between">
+                {!isOutboxFolder ? (
+                  activeInboxItem ? (
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="secondary" className="text-[10px] font-bold">
+                              {getDteTypeLabel(activeInboxItem.tipo_dte)}
+                            </Badge>
+                            <Badge variant="outline" className="text-[10px] font-black">
+                              {activeInboxItem.status}
+                            </Badge>
+                            {activeInboxItem.pdf_storage_path ? (
+                              <Badge variant="outline" className="text-[10px] border-emerald-500/30 text-emerald-600 gap-1">
+                                <Cloud className="h-3 w-3" /> PDF en Nube
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" className="text-[10px] border-indigo-500/30 text-indigo-600 gap-1">
+                                <Zap className="h-3 w-3" /> PDF al vuelo
+                              </Badge>
+                            )}
+                          </div>
+                          <h3 className="text-base font-black text-foreground">
+                            {activeInboxItem.proveedor_nombre}
+                          </h3>
+                          <p className="text-xs text-muted-foreground">
+                            De: <strong className="text-foreground">{activeInboxItem.from_email || 'Correo DTE'}</strong> · NIT:{' '}
+                            <span className="font-mono">{activeInboxItem.proveedor_nit || '—'}</span>
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-[10px] uppercase font-bold text-muted-foreground">Total Documento</div>
+                          <div className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400">
+                            ${Number(activeInboxItem.total || 0).toFixed(2)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                        <div className="p-3 rounded-xl bg-card border border-border">
+                          <div className="text-[10px] uppercase font-bold text-muted-foreground">Número DTE</div>
+                          <div className="font-mono font-bold mt-0.5 break-all">{activeInboxItem.documento_numero}</div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-card border border-border">
+                          <div className="text-[10px] uppercase font-bold text-muted-foreground">Fecha Emisión</div>
+                          <div className="font-bold mt-0.5">{activeInboxItem.fecha_emision || 'N/D'}</div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-card border border-border">
+                          <div className="text-[10px] uppercase font-bold text-muted-foreground">Ítems en JSON</div>
+                          <div className="font-bold mt-0.5">{activeInboxItem.items_count} líneas</div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={openingPdfId === activeInboxItem.id}
+                          onClick={() => handleOpenOrDownloadPdf(activeInboxItem, false)}
+                          className="h-9 rounded-xl text-xs font-bold gap-1.5"
+                        >
+                          {openingPdfId === activeInboxItem.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Printer className="h-3.5 w-3.5" />
+                          )}
+                          Ver / Imprimir PDF
+                        </Button>
+                        {onImportDteToPurchase && activeInboxItem.status !== 'DESCARTADO' && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => handleImportToPurchase(activeInboxItem)}
+                            className="h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black gap-1.5"
+                          >
+                            <FileCode className="h-3.5 w-3.5" />
+                            {activeInboxItem.status === 'INGRESADO' ? 'Reabrir en Compra' : 'Ingresar a Compra (1 clic)'}
+                          </Button>
+                        )}
+                        {activeInboxItem.status === 'PENDIENTE' ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleUpdateStatus(activeInboxItem, 'DESCARTADO')}
+                            className="h-9 rounded-xl text-xs text-rose-600 hover:bg-rose-500/10 gap-1"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Descartar
+                          </Button>
+                        ) : activeInboxItem.status === 'DESCARTADO' ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleUpdateStatus(activeInboxItem, 'PENDIENTE')}
+                            className="h-9 rounded-xl text-xs font-bold"
+                          >
+                            Restaurar a Pendientes
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="m-auto text-center text-xs text-muted-foreground py-16">
+                      <Mail className="h-10 w-10 mx-auto mb-2 opacity-25" />
+                      Selecciona un correo de la lista para ver su contenido y adjuntos.
+                    </div>
+                  )
+                ) : activeLogItem ? (
+                  <div className="space-y-4">
+                    <div className="border-b border-border pb-4 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Badge
+                          variant="outline"
+                          className={`text-[10px] font-black ${
+                            activeLogItem.status === 'SENT'
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700'
+                              : activeLogItem.status === 'FAILED'
+                              ? 'border-rose-500/40 bg-rose-500/10 text-rose-700'
+                              : 'border-indigo-500/40 bg-indigo-500/10 text-indigo-700'
+                          }`}
+                        >
+                          {activeLogItem.status} · {activeLogItem.mode.toUpperCase()}
+                        </Badge>
+                        <span className="text-[11px] font-mono text-muted-foreground">
+                          {new Date(activeLogItem.created_at).toLocaleString('es-SV')}
+                        </span>
+                      </div>
+                      <h3 className="text-base font-black text-foreground">
+                        {activeLogItem.subject || activeLogItem.doc_ref || activeLogItem.doc_category}
+                      </h3>
+                      <p className="text-xs text-muted-foreground">
+                        Destinatario: <strong className="text-foreground">{activeLogItem.to_email}</strong>
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div className="p-3 rounded-xl bg-card border border-border">
+                        <div className="text-[10px] uppercase font-bold text-muted-foreground">Referencia Documento</div>
+                        <div className="font-mono font-bold mt-0.5">{activeLogItem.doc_ref || '—'}</div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-card border border-border">
+                        <div className="text-[10px] uppercase font-bold text-muted-foreground">Adjuntos Enviados</div>
+                        <div className="flex items-center gap-1.5 mt-1">
+                          {activeLogItem.has_pdf && <Badge variant="secondary" className="text-[10px]">PDF</Badge>}
+                          {activeLogItem.has_json && <Badge variant="secondary" className="text-[10px]">JSON (.zip)</Badge>}
+                          {!activeLogItem.has_pdf && !activeLogItem.has_json && <span className="text-muted-foreground">Solo cuerpo HTML</span>}
+                        </div>
+                      </div>
+                    </div>
+
+                    {activeLogItem.error_message && (
+                      <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+                        <strong>Detalle del error:</strong> {activeLogItem.error_message}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="m-auto text-center text-xs text-muted-foreground py-16">
+                    <Send className="h-10 w-10 mx-auto mb-2 opacity-25" />
+                    Selecciona un correo enviado para ver su auditoría y adjuntos.
+                  </div>
+                )}
+              </div>
+            </div>
           </Card>
-        </TabsContent>
-      </Tabs>
+        );
+      })()}
     </div>
   );
 }

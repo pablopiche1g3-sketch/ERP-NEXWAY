@@ -17,18 +17,47 @@ import {
   RefreshCw,
   Pencil,
   Save,
+  Printer,
+  Landmark,
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
+import { printHtmlDocument } from '@/lib/print-engine';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 
 interface ValuedRow {
   sku: string;
   description: string;
   category: string;
+  unit: string;
   quantity: number;
+  warehouseStock: Record<string, number>;
   avg_cost: number;
   last_purchase_cost: number | null;
   purchase_count: number;
   sale_price: number;
   warehouse: string;
+}
+
+async function fetchAllPaginated<T = any>(
+  table: string,
+  selectStr: string,
+  orderCol?: string
+): Promise<T[]> {
+  const PAGE = 1000;
+  const out: T[] = [];
+  let from = 0;
+  while (true) {
+    let q = supabase.from(table).select(selectStr).range(from, from + PAGE - 1);
+    if (orderCol) q = q.order(orderCol, { ascending: true });
+    const { data, error } = await q;
+    if (error || !data || data.length === 0) break;
+    out.push(...(data as T[]));
+    if (data.length < PAGE) break;
+    from += PAGE;
+    if (from >= 25000) break;
+  }
+  return out;
 }
 
 export default function KardexValuedTab({
@@ -40,6 +69,12 @@ export default function KardexValuedTab({
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [stockValued, setStockValued] = useState<ValuedRow[]>([]);
+  const [companyProfile, setCompanyProfile] = useState<any>({});
+  const [selectedWarehouse, setSelectedWarehouse] = useState<string>('ALL');
+  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+  const [onlyWithStock, setOnlyWithStock] = useState<boolean>(true);
+  const [valuationMethod, setValuationMethod] = useState<'avg' | 'last'>('avg');
+  const [cutoffDate, setCutoffDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
 
   // Modal de Edición Rápida de Producto directo desde Kardex
   const [editingProd, setEditingProd] = useState<ValuedRow | null>(null);
@@ -51,34 +86,41 @@ export default function KardexValuedTab({
   const loadValuedKardex = async () => {
     setLoading(true);
     try {
-      const [invRes, stockRes, purchItemsRes, purchasesRes, kardexRes, costCfgRes] = await Promise.all([
-        supabase.from('inventory').select('*').order('sku', { ascending: true }),
-        supabase.from('inventory_stock').select('sku, quantity, warehouses(name)'),
+      const [invData, stockRows, purchItemsRes, purchasesRes, kardexRes, costCfgRes, compCfgRes] = await Promise.all([
+        fetchAllPaginated('inventory', '*', 'sku'),
+        fetchAllPaginated('inventory_stock', 'sku, quantity, warehouses(name)'),
         supabase
           .from('purchase_items')
           .select('id, purchase_id, sku, quantity, cost, subtotal')
           .order('id', { ascending: false })
-          .limit(4000),
+          .limit(5000),
         supabase
           .from('purchases')
           .select('id, created_at, status')
           .order('created_at', { ascending: false })
-          .limit(1000),
+          .limit(1500),
         supabase
           .from('kardex')
           .select('sku, movement_type, qty_in, unit_cost, created_at')
           .gt('qty_in', 0)
           .order('created_at', { ascending: false })
-          .limit(3000),
+          .limit(4000),
         supabase
           .from('system_config')
           .select('value')
           .eq('key', 'product_costs_registry')
           .maybeSingle(),
+        supabase
+          .from('system_config')
+          .select('value')
+          .eq('key', 'company_profile')
+          .maybeSingle(),
       ]);
 
-      const invData = invRes.data || [];
-      const stockRows = stockRes.data || [];
+      if (compCfgRes?.data?.value && typeof compCfgRes.data.value === 'object') {
+        setCompanyProfile(compCfgRes.data.value);
+      }
+
       const purchRows = purchItemsRes.data || [];
       const purchasesList = purchasesRes.data || [];
       const kardexRows = kardexRes.data || [];
@@ -93,15 +135,16 @@ export default function KardexValuedTab({
         };
       });
 
-      // 1. Agrupar existencias reales por SKU (normalizado) y bodegas
-      const stockBySku: Record<string, { totalQty: number; warehouses: Set<string> }> = {};
+      // 1. Agrupar existencias reales por SKU (normalizado) y por cada bodega
+      const stockBySku: Record<string, { totalQty: number; warehouses: Set<string>; byWh: Record<string, number> }> = {};
       stockRows.forEach((sr: any) => {
         const skuKey = String(sr.sku || '').trim().toUpperCase();
         if (!skuKey) return;
         const qty = Number(sr.quantity || 0);
-        if (!stockBySku[skuKey]) stockBySku[skuKey] = { totalQty: 0, warehouses: new Set() };
+        if (!stockBySku[skuKey]) stockBySku[skuKey] = { totalQty: 0, warehouses: new Set(), byWh: {} };
         stockBySku[skuKey].totalQty += qty;
-        const whName = sr.warehouses?.name;
+        const whName = sr.warehouses?.name || 'Bodega Principal';
+        stockBySku[skuKey].byWh[whName] = (stockBySku[skuKey].byWh[whName] || 0) + qty;
         if (whName && qty > 0) stockBySku[skuKey].warehouses.add(whName);
       });
 
@@ -179,7 +222,9 @@ export default function KardexValuedTab({
           sku: item.sku,
           description: item.name || item.description || item.sku,
           category: item.category || 'General',
+          unit: item.unit || item.unidad_medida || 'Unidad',
           quantity: qty,
+          warehouseStock: stInfo?.byWh || {},
           avg_cost: avgCost,
           last_purchase_cost: lastPurchaseCost,
           purchase_count: cInfo?.count ?? 0,
@@ -234,58 +279,248 @@ export default function KardexValuedTab({
     }
   };
 
+  const availableWarehouses = useMemo(() => {
+    const s = new Set<string>();
+    stockValued.forEach(r => Object.keys(r.warehouseStock || {}).forEach(w => s.add(w)));
+    return Array.from(s).sort();
+  }, [stockValued]);
+
+  const availableCategories = useMemo(() => {
+    const s = new Set<string>();
+    stockValued.forEach(r => { if (r.category) s.add(r.category); });
+    return Array.from(s).sort();
+  }, [stockValued]);
+
+  const getEffectiveQty = (row: ValuedRow) => {
+    if (selectedWarehouse === 'ALL') return row.quantity;
+    return Number((row.warehouseStock?.[selectedWarehouse] || 0).toFixed(2));
+  };
+
+  const getEffectiveCost = (row: ValuedRow) => {
+    if (valuationMethod === 'last' && row.last_purchase_cost !== null && row.last_purchase_cost > 0) {
+      return row.last_purchase_cost;
+    }
+    return row.avg_cost;
+  };
+
   const filteredStock = useMemo(
     () =>
-      stockValued.filter(
-        s =>
-          s.sku.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          s.description.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          s.warehouse.toLowerCase().includes(searchTerm.toLowerCase())
-      ),
-    [stockValued, searchTerm]
+      stockValued.filter(s => {
+        const qty = selectedWarehouse === 'ALL' ? s.quantity : Number(s.warehouseStock?.[selectedWarehouse] || 0);
+        if (onlyWithStock && qty <= 0) return false;
+        if (selectedCategory !== 'ALL' && s.category !== selectedCategory) return false;
+        const q = searchTerm.trim().toLowerCase();
+        if (!q) return true;
+        return (
+          s.sku.toLowerCase().includes(q) ||
+          s.description.toLowerCase().includes(q) ||
+          s.category.toLowerCase().includes(q) ||
+          s.warehouse.toLowerCase().includes(q)
+        );
+      }),
+    [stockValued, searchTerm, selectedWarehouse, selectedCategory, onlyWithStock]
   );
 
   const handleExportExcel = () => {
-    const headers = canViewCostsAndPrices
-      ? ['SKU', 'Producto', 'Bodega', 'Existencia', 'Último Costo Compra ($)', 'Costo Promedio FIFO ($)', 'Valor Inventario ($)', 'PVP ($)', 'Margen %']
-      : ['SKU', 'Producto', 'Bodega', 'Existencia'];
-    const rows = filteredStock.map(s => {
+    const dataRows = filteredStock.map((s, idx) => {
+      const qty = getEffectiveQty(s);
+      const unitCost = getEffectiveCost(s);
+      const totalCost = qty * unitCost;
       if (!canViewCostsAndPrices) {
-        return [s.sku, s.description, s.warehouse, s.quantity.toFixed(2)];
+        return {
+          'N°': idx + 1,
+          'Código / SKU': s.sku,
+          'Descripción': s.description,
+          'Categoría': s.category,
+          'Unidad': s.unit,
+          'Bodega': selectedWarehouse === 'ALL' ? s.warehouse : selectedWarehouse,
+          'Existencia': Number(qty.toFixed(2)),
+        };
       }
-      const val = s.quantity * s.avg_cost;
-      const margin = s.sale_price > 0 && s.avg_cost > 0 ? ((s.sale_price - s.avg_cost) / s.sale_price) * 100 : 0;
-      return [
-        s.sku,
-        s.description,
-        s.warehouse,
-        s.quantity.toFixed(2),
-        s.last_purchase_cost !== null ? s.last_purchase_cost.toFixed(2) : '0.00',
-        s.avg_cost.toFixed(2),
-        val.toFixed(2),
-        s.sale_price.toFixed(2),
-        `${margin.toFixed(1)}%`,
-      ];
+      return {
+        'N°': idx + 1,
+        'Código / SKU': s.sku,
+        'Descripción': s.description,
+        'Categoría': s.category,
+        'Unidad': s.unit,
+        'Bodega': selectedWarehouse === 'ALL' ? s.warehouse : selectedWarehouse,
+        'Existencia': Number(qty.toFixed(2)),
+        'Costo Unitario ($)': Number(unitCost.toFixed(4)),
+        'Costo Total ($)': Number(totalCost.toFixed(2)),
+        'Última Compra ($)': Number((s.last_purchase_cost || 0).toFixed(4)),
+        'PVP ($)': Number(s.sale_price.toFixed(2)),
+      };
     });
-    const csv = '\uFEFF' + [headers.join(','), ...rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(','))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${canViewCostsAndPrices ? 'Kardex_Valorizado_FIFO' : 'Kardex_Existencias'}_${new Date().toISOString().slice(0, 10)}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+
+    if (canViewCostsAndPrices) {
+      const totQty = filteredStock.reduce((a, r) => a + getEffectiveQty(r), 0);
+      const totCost = filteredStock.reduce((a, r) => a + getEffectiveQty(r) * getEffectiveCost(r), 0);
+      dataRows.push({
+        'N°': '' as any,
+        'Código / SKU': 'TOTAL GLOBAL',
+        'Descripción': `Corte al ${cutoffDate} · ${valuationMethod === 'avg' ? 'Costo Promedio Ponderado' : 'Último Costo'}`,
+        'Categoría': '',
+        'Unidad': '',
+        'Bodega': selectedWarehouse === 'ALL' ? 'TODAS LAS BODEGAS' : selectedWarehouse,
+        'Existencia': Number(totQty.toFixed(2)),
+        'Costo Unitario ($)': '' as any,
+        'Costo Total ($)': Number(totCost.toFixed(2)),
+        'Última Compra ($)': '' as any,
+        'PVP ($)': '' as any,
+      });
+    }
+
+    const ws = XLSX.utils.json_to_sheet(dataRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Inventario_Hacienda_F983');
+    XLSX.writeFile(
+      wb,
+      `${canViewCostsAndPrices ? 'Inventario_Global_Hacienda_F983' : 'Existencias_Bodega'}_${cutoffDate}.xlsx`
+    );
     toast({
-      title: 'Kardex Exportado 📊',
-      description: canViewCostsAndPrices
-        ? `Se exportaron ${filteredStock.length} productos con costos de compra.`
-        : `Se exportaron ${filteredStock.length} productos (solo cantidades operativas).`,
+      title: 'Excel F-983 Exportado 📊',
+      description: `Se exportaron ${filteredStock.length} SKUs con totales globales al ${cutoffDate}.`,
     });
   };
 
-  const totalInventoryValue = filteredStock.reduce((sum, s) => sum + s.quantity * s.avg_cost, 0);
-  const totalUnits = filteredStock.reduce((sum, s) => sum + s.quantity, 0);
-  const totalSaleValue = filteredStock.reduce((sum, s) => sum + s.quantity * s.sale_price, 0);
+  const handlePrintHaciendaArt142 = () => {
+    const companyName = String(companyProfile.legalName || companyProfile.razonSocial || companyProfile.commercialName || 'ERP NEXWAY').replace(/TECNICOLOR/gi, 'ERP NEXWAY');
+    const nit = companyProfile.nit || '—';
+    const nrc = companyProfile.nrc || '—';
+    const methodLabel = valuationMethod === 'avg' ? 'Costo Promedio Ponderado' : 'Último Costo de Adquisición';
+    const scopeLabel = selectedWarehouse === 'ALL' ? 'GLOBAL CONSOLIDADO (TODAS LAS BODEGAS)' : selectedWarehouse;
+
+    const byCat: Record<string, { skus: number; units: number; cost: number }> = {};
+    let grandUnits = 0;
+    let grandCost = 0;
+
+    const rowsHtml = filteredStock
+      .map((r, i) => {
+        const qty = getEffectiveQty(r);
+        const unitCost = getEffectiveCost(r);
+        const totalCost = qty * unitCost;
+        grandUnits += qty;
+        grandCost += totalCost;
+        const cat = r.category || 'General';
+        if (!byCat[cat]) byCat[cat] = { skus: 0, units: 0, cost: 0 };
+        byCat[cat].skus += 1;
+        byCat[cat].units += qty;
+        byCat[cat].cost += totalCost;
+        return `
+          <tr>
+            <td style="text-align:center;">${i + 1}</td>
+            <td style="font-family:monospace;font-weight:700;">${r.sku}</td>
+            <td>${r.description}</td>
+            <td>${cat}</td>
+            <td style="text-align:center;">${r.unit}</td>
+            <td style="text-align:right;font-family:monospace;">${qty.toFixed(2)}</td>
+            <td style="text-align:right;font-family:monospace;">$${unitCost.toFixed(4)}</td>
+            <td style="text-align:right;font-family:monospace;font-weight:700;">$${totalCost.toFixed(2)}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const catSummaryHtml = Object.entries(byCat)
+      .sort((a, b) => b[1].cost - a[1].cost)
+      .map(
+        ([cat, st]) => `
+        <tr>
+          <td><strong>${cat}</strong></td>
+          <td style="text-align:right;">${st.skus}</td>
+          <td style="text-align:right;font-family:monospace;">${st.units.toFixed(2)}</td>
+          <td style="text-align:right;font-family:monospace;font-weight:700;">$${st.cost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+        </tr>
+      `
+      )
+      .join('');
+
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Inventario Físico Valuado Art. 142 CT - ${cutoffDate}</title>
+<style>
+  @page { size: letter; margin: 12mm; }
+  body { font-family: Arial, Helvetica, sans-serif; font-size: 10px; color: #0f172a; margin: 0; }
+  .header { border: 1.5px solid #1e293b; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-start; }
+  .title { font-size: 14px; font-weight: 900; text-transform: uppercase; margin: 0 0 4px 0; color: #0f172a; }
+  .sub { font-size: 10px; color: #475569; margin: 2px 0; }
+  .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+  .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; background: #f8fafc; }
+  .kpi-l { font-size: 8.5px; text-transform: uppercase; font-weight: 700; color: #64748b; }
+  .kpi-v { font-size: 14px; font-weight: 900; font-family: monospace; margin-top: 2px; color: #0f172a; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+  th { background: #1e293b; color: #fff; font-size: 9px; text-transform: uppercase; padding: 5px 6px; border: 1px solid #1e293b; text-align: left; }
+  td { padding: 4px 6px; border: 1px solid #cbd5e1; font-size: 9.5px; }
+  tr:nth-child(even) td { background: #f8fafc; }
+  tfoot td { background: #e2e8f0 !important; font-weight: 900; border-top: 2px solid #0f172a; }
+  .sigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 34px; text-align: center; }
+  .sig-line { border-top: 1px solid #0f172a; padding-top: 5px; font-size: 9.5px; font-weight: 700; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <div class="title">${companyName}</div>
+      <div class="sub"><strong>INVENTARIO FÍSICO VALUADO GLOBAL — DECLARACIÓN HACIENDA (ART. 142 C.T. / F-983)</strong></div>
+      <div class="sub">NIT: <strong>${nit}</strong> &nbsp;|&nbsp; NRC: <strong>${nrc}</strong> &nbsp;|&nbsp; Alcance: <strong>${scopeLabel}</strong></div>
+    </div>
+    <div style="text-align:right;">
+      <div class="sub">Fecha de Corte: <strong>${cutoffDate}</strong></div>
+      <div class="sub">Método Valuación: <strong>${methodLabel}</strong></div>
+      <div class="sub">Generado: ${new Date().toLocaleString('es-SV')}</div>
+    </div>
+  </div>
+  <div class="kpi-row">
+    <div class="kpi"><div class="kpi-l">Total SKUs Declarados</div><div class="kpi-v">${filteredStock.length}</div></div>
+    <div class="kpi"><div class="kpi-l">Existencia Total Global</div><div class="kpi-v">${grandUnits.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} uds</div></div>
+    <div class="kpi"><div class="kpi-l">Costo Total Global del Inventario</div><div class="kpi-v">$${grandCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:30px;text-align:center;">N°</th>
+        <th style="width:95px;">SKU</th>
+        <th>Descripción del Bien</th>
+        <th style="width:95px;">Categoría</th>
+        <th style="width:55px;text-align:center;">Unidad</th>
+        <th style="width:65px;text-align:right;">Existencia</th>
+        <th style="width:75px;text-align:right;">Costo Unit.</th>
+        <th style="width:85px;text-align:right;">Costo Total</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+    <tfoot>
+      <tr>
+        <td colspan="5" style="text-align:right;">TOTAL GLOBAL DE INVENTARIO AL ${cutoffDate}:</td>
+        <td style="text-align:right;font-family:monospace;">${grandUnits.toFixed(2)}</td>
+        <td></td>
+        <td style="text-align:right;font-family:monospace;">$${grandCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+      </tr>
+    </tfoot>
+  </table>
+  <h4 style="margin:10px 0 6px 0;font-size:10px;text-transform:uppercase;">Resumen Agrupado por Categoría</h4>
+  <table style="width:65%;">
+    <thead>
+      <tr><th>Categoría</th><th style="text-align:right;">SKUs</th><th style="text-align:right;">Existencia</th><th style="text-align:right;">Costo Total ($)</th></tr>
+    </thead>
+    <tbody>${catSummaryHtml}</tbody>
+  </table>
+  <div class="sigs">
+    <div><div class="sig-line">Representante Legal / Propietario</div></div>
+    <div><div class="sig-line">Contador General</div></div>
+    <div><div class="sig-line">Auditor / Revisado por</div></div>
+  </div>
+</body>
+</html>`;
+
+    printHtmlDocument(html, `Inventario_Global_Hacienda_${cutoffDate}`);
+  };
+
+  const totalInventoryValue = filteredStock.reduce((sum, s) => sum + getEffectiveQty(s) * getEffectiveCost(s), 0);
+  const totalUnits = filteredStock.reduce((sum, s) => sum + getEffectiveQty(s), 0);
+  const totalSaleValue = filteredStock.reduce((sum, s) => sum + getEffectiveQty(s) * s.sale_price, 0);
   const withPurchaseCostCount = filteredStock.filter(s => s.purchase_count > 0).length;
 
   return (
@@ -304,12 +539,17 @@ export default function KardexValuedTab({
               : 'Consulta rápida de unidades disponibles y bodega asignada por SKU (costos protegidos).'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={loadValuedKardex} disabled={loading} className="h-9 rounded-xl text-xs font-bold gap-1.5">
             <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Actualizar
           </Button>
-          <Button size="sm" onClick={handleExportExcel} className="h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold gap-1.5">
-            <FileSpreadsheet size={14} /> Exportar CSV
+          {canViewCostsAndPrices && (
+            <Button size="sm" onClick={handlePrintHaciendaArt142} disabled={loading} className="h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold gap-1.5">
+              <Landmark size={14} /> Reporte Hacienda (Art. 142 / PDF)
+            </Button>
+          )}
+          <Button size="sm" onClick={handleExportExcel} disabled={loading} className="h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold gap-1.5">
+            <FileSpreadsheet size={14} /> {canViewCostsAndPrices ? 'Excel F-983 (.xlsx)' : 'Exportar Excel'}
           </Button>
         </div>
       </div>
@@ -355,21 +595,66 @@ export default function KardexValuedTab({
       </div>
 
       <Card className="bg-card border-border rounded-2xl shadow-sm overflow-hidden">
-        <CardHeader className="p-4 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-md">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              placeholder="Buscar por SKU, producto o bodega en Kardex..."
-              className="pl-9 h-9 text-xs rounded-xl"
-            />
+        <CardHeader className="p-4 border-b border-border space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[220px] max-w-md">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={searchTerm}
+                onChange={e => setSearchTerm(e.target.value)}
+                placeholder="Buscar por SKU, producto, categoría o bodega..."
+                className="pl-9 h-9 text-xs rounded-xl"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={selectedWarehouse} onValueChange={setSelectedWarehouse}>
+                <SelectTrigger className="h-9 w-[170px] text-xs rounded-xl">
+                  <SelectValue placeholder="Bodega" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">Global (Todas Bodegas)</SelectItem>
+                  {availableWarehouses.map(w => (
+                    <SelectItem key={w} value={w}>{w}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={selectedCategory} onValueChange={setSelectedCategory}>
+                <SelectTrigger className="h-9 w-[150px] text-xs rounded-xl">
+                  <SelectValue placeholder="Categoría" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">Todas Categorías</SelectItem>
+                  {availableCategories.map(c => (
+                    <SelectItem key={c} value={c}>{c}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {canViewCostsAndPrices && (
+                <>
+                  <Select value={valuationMethod} onValueChange={(v: any) => setValuationMethod(v)}>
+                    <SelectTrigger className="h-9 w-[165px] text-xs rounded-xl">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="avg">Costo Prom. Ponderado</SelectItem>
+                      <SelectItem value="last">Último Costo Compra</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Input
+                    type="date"
+                    value={cutoffDate}
+                    onChange={e => setCutoffDate(e.target.value)}
+                    title="Fecha de corte para declaración a Hacienda"
+                    className="h-9 w-[135px] text-xs rounded-xl"
+                  />
+                </>
+              )}
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground bg-muted/50 px-2.5 h-9 rounded-xl border border-border cursor-pointer">
+                <Switch checked={onlyWithStock} onCheckedChange={setOnlyWithStock} />
+                <span>Solo stock &gt; 0</span>
+              </label>
+            </div>
           </div>
-          {canViewCostsAndPrices && (
-            <span className="text-[11px] text-muted-foreground">
-              Usa el botón <strong>Editar</strong> en cualquier fila para actualizar nombre, categoría o PVP.
-            </span>
-          )}
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
           {loading ? (
@@ -397,16 +682,18 @@ export default function KardexValuedTab({
               </thead>
               <tbody>
                 {filteredStock.map(row => {
-                  const invVal = row.quantity * row.avg_cost;
-                  const margin = row.sale_price > 0 && row.avg_cost > 0 ? ((row.sale_price - row.avg_cost) / row.sale_price) * 100 : 0;
+                  const rowQty = getEffectiveQty(row);
+                  const rowCost = getEffectiveCost(row);
+                  const invVal = rowQty * rowCost;
+                  const margin = row.sale_price > 0 && rowCost > 0 ? ((row.sale_price - rowCost) / row.sale_price) * 100 : 0;
                   return (
                     <tr key={row.sku} className="border-b border-border/50 hover:bg-muted/30">
                       <td className="px-4 py-2.5">
                         <div className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{row.sku}</div>
                         <div className="font-semibold text-foreground truncate max-w-[240px]">{row.description}</div>
                       </td>
-                      <td className="px-3 py-2.5 text-muted-foreground">{row.warehouse}</td>
-                      <td className="px-3 py-2.5 text-right font-mono font-bold">{row.quantity.toFixed(2)}</td>
+                      <td className="px-3 py-2.5 text-muted-foreground">{selectedWarehouse === 'ALL' ? row.warehouse : selectedWarehouse}</td>
+                      <td className="px-3 py-2.5 text-right font-mono font-bold">{rowQty.toFixed(2)}</td>
                       {canViewCostsAndPrices && (
                         <>
                           <td className="px-3 py-2.5 text-right font-mono">
@@ -416,7 +703,7 @@ export default function KardexValuedTab({
                               <span className="text-muted-foreground">Sin compra</span>
                             )}
                           </td>
-                          <td className="px-3 py-2.5 text-right font-mono font-bold">${row.avg_cost.toFixed(2)}</td>
+                          <td className="px-3 py-2.5 text-right font-mono font-bold">${rowCost.toFixed(2)}</td>
                           <td className="px-3 py-2.5 text-right font-mono font-black">${invVal.toFixed(2)}</td>
                           <td className="px-3 py-2.5 text-right font-mono font-bold">${row.sale_price.toFixed(2)}</td>
                           <td className="px-3 py-2.5 text-right">
@@ -450,6 +737,29 @@ export default function KardexValuedTab({
                   );
                 })}
               </tbody>
+              <tfoot>
+                <tr className="bg-muted/70 border-t-2 border-border font-black text-xs">
+                  <td colSpan={2} className="px-4 py-3 uppercase text-foreground">
+                    TOTAL GLOBAL ({filteredStock.length} SKUs · Corte {cutoffDate})
+                  </td>
+                  <td className="px-3 py-3 text-right font-mono text-indigo-600 dark:text-indigo-400">
+                    {totalUnits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </td>
+                  {canViewCostsAndPrices && (
+                    <>
+                      <td className="px-3 py-3"></td>
+                      <td className="px-3 py-3 text-right text-[10px] uppercase text-muted-foreground">Costo Total:</td>
+                      <td className="px-3 py-3 text-right font-mono text-sm text-foreground">
+                        ${totalInventoryValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono text-emerald-600 dark:text-emerald-400">
+                        ${totalSaleValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                      <td colSpan={2} className="px-4 py-3"></td>
+                    </>
+                  )}
+                </tr>
+              </tfoot>
             </table>
           )}
         </CardContent>

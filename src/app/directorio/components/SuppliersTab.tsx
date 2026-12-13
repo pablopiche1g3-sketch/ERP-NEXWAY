@@ -712,6 +712,16 @@ export default function SuppliersTab() {
                       />
                     </label>
                   </div>
+                  <label className="flex items-center justify-between p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 cursor-pointer">
+                    <div>
+                      <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 block">Gran Contribuyente (MH)</span>
+                      <span className="text-[9.5px] text-muted-foreground">Clasificación fiscal ante Ministerio de Hacienda</span>
+                    </div>
+                    <Switch
+                      checked={form.is_gran_contribuyente}
+                      onCheckedChange={val => setForm({ ...form, is_gran_contribuyente: val })}
+                    />
+                  </label>
                 </div>
 
                 {/* Contacto del Ejecutivo de Ventas */}
@@ -1378,6 +1388,16 @@ export default function SuppliersTab() {
                   />
                 </label>
               </div>
+              <label className="flex items-center justify-between p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 cursor-pointer">
+                <div>
+                  <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 block">Gran Contribuyente (MH)</span>
+                  <span className="text-[9.5px] text-muted-foreground">Aplica clasificación de Gran Contribuyente</span>
+                </div>
+                <Switch
+                  checked={editForm.is_gran_contribuyente}
+                  onCheckedChange={val => setEditForm({ ...editForm, is_gran_contribuyente: val })}
+                />
+              </label>
             </div>
 
             <DialogFooter className="pt-2 gap-2">

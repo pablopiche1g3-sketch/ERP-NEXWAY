@@ -45,7 +45,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
 import { useRouter } from 'next/navigation';
 import { ModeToggle } from '@/components/mode-toggle';
-import { fetchSystemAppUsers, SystemUserOption } from '@/lib/session-operator';
+import { fetchSystemAppUsers, filterUsersAuthorizedForModule, SystemUserOption } from '@/lib/session-operator';
 import { postDoubleEntryJournal } from '@/lib/accounting-journal';
 import { promoteStandbySkusToActiveRotation } from '@/lib/standby-catalog';
 import { EntityThreadButton } from '@/components/EntityThreadButton';
@@ -367,10 +367,11 @@ export default function PurchasesTab({
     setLoadingUsers(true);
     try {
       const appUsers = await fetchSystemAppUsers();
-      setSystemUsers(appUsers || []);
+      const authorized = filterUsersAuthorizedForModule(appUsers || [], 'compras');
+      setSystemUsers(authorized);
       setUsersLoaded(true);
-      if (!enteredBy && appUsers && appUsers.length > 0) {
-        setEnteredBy(appUsers[0].full_name || appUsers[0].email);
+      if (!enteredBy && authorized.length > 0) {
+        setEnteredBy(authorized[0].full_name || authorized[0].email);
       }
     } catch (e) {
       console.error('Error al cargar usuarios:', e);

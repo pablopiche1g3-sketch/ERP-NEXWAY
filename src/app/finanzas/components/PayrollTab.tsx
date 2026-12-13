@@ -11,6 +11,7 @@ import { isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
 import { useUser } from '@/supabase/use-user';
 import {
   buildPayrollSlipDocumentHtml,
+  buildCompactPayrollSlipsGridHtml,
   loadPrintBranding,
   printHtmlDocument,
 } from '@/lib/print-engine';
@@ -126,6 +127,9 @@ export default function PayrollTab() {
 
   // Modal: Detalle de planilla histórica
   const [viewingRun, setViewingRun] = useState<PayrollRunRecord | null>(null);
+  // Método de pago compacto por colaborador (Efectivo vs Transferencia) y régimen de comisiones (Planilla vs Sujeto Excluido DTE-14)
+  const [employeePayMethods, setEmployeePayMethods] = useState<Record<string, 'EFECTIVO' | 'TRANSFERENCIA'>>({});
+  const [employeeFiscalRegime, setEmployeeFiscalRegime] = useState<Record<string, 'PLANILLA' | 'SUJETO_EXCLUIDO'>>({});
 
   const getEmployeeName = (emp: any) =>
     emp?.full_name || emp?.permissions?.full_name || emp?.email?.split('@')[0] || 'Colaborador';
@@ -151,6 +155,12 @@ export default function PayrollTab() {
       const savedHistory: PayrollRunRecord[] = Array.isArray(hrData.history) ? hrData.history : [];
       const savedGoals: Record<string, CommissionGoalConfig> =
         hrData.commissionGoals && typeof hrData.commissionGoals === 'object' ? hrData.commissionGoals : {};
+      const savedPayMethods: Record<string, 'EFECTIVO' | 'TRANSFERENCIA'> =
+        hrData.paymentMethods && typeof hrData.paymentMethods === 'object' ? hrData.paymentMethods : {};
+      const savedRegimes: Record<string, 'PLANILLA' | 'SUJETO_EXCLUIDO'> =
+        hrData.fiscalRegimes && typeof hrData.fiscalRegimes === 'object' ? hrData.fiscalRegimes : {};
+      setEmployeePayMethods(savedPayMethods);
+      setEmployeeFiscalRegime(savedRegimes);
 
       const profMap: Record<string, any> = {};
       profs.forEach((p: any) => {
@@ -192,6 +202,8 @@ export default function PayrollTab() {
     nextSalaries?: Record<string, number>;
     nextHistory?: PayrollRunRecord[];
     nextGoals?: Record<string, CommissionGoalConfig>;
+    nextPayMethods?: Record<string, 'EFECTIVO' | 'TRANSFERENCIA'>;
+    nextRegimes?: Record<string, 'PLANILLA' | 'SUJETO_EXCLUIDO'>;
   }) => {
     const cleanLoans = (overrides?.nextLoans ?? loans).map(({ profiles, ...rest }) => rest);
     const cleanBonuses = (overrides?.nextBonuses ?? bonuses).map(({ profiles, ...rest }) => rest);
@@ -204,11 +216,64 @@ export default function PayrollTab() {
           baseSalaries: overrides?.nextSalaries ?? baseSalaries,
           history: overrides?.nextHistory ?? payrollHistory,
           commissionGoals: overrides?.nextGoals ?? commissionGoals,
+          paymentMethods: overrides?.nextPayMethods ?? employeePayMethods,
+          fiscalRegimes: overrides?.nextRegimes ?? employeeFiscalRegime,
         },
       },
       { onConflict: 'key' }
     );
     if (error) throw error;
+  };
+
+  const handleToggleEmployeePayMethod = async (empId: string) => {
+    const current = employeePayMethods[empId] || (paymentAccount === '1101' ? 'EFECTIVO' : 'TRANSFERENCIA');
+    const nextVal: 'EFECTIVO' | 'TRANSFERENCIA' = current === 'EFECTIVO' ? 'TRANSFERENCIA' : 'EFECTIVO';
+    const nextMap = { ...employeePayMethods, [empId]: nextVal };
+    setEmployeePayMethods(nextMap);
+    try {
+      await persistHrData({ nextPayMethods: nextMap });
+    } catch {
+      // ignore background save error
+    }
+  };
+
+  const handleToggleEmployeeRegime = async (empId: string) => {
+    const current = employeeFiscalRegime[empId] || 'PLANILLA';
+    const nextVal: 'PLANILLA' | 'SUJETO_EXCLUIDO' = current === 'PLANILLA' ? 'SUJETO_EXCLUIDO' : 'PLANILLA';
+    const nextMap = { ...employeeFiscalRegime, [empId]: nextVal };
+    setEmployeeFiscalRegime(nextMap);
+    try {
+      await persistHrData({ nextRegimes: nextMap });
+    } catch {
+      // ignore
+    }
+  };
+
+  const handlePrintAllCompactSlips = async () => {
+    if (employees.length === 0) return;
+    const branding = await loadPrintBranding('payroll_slip');
+    const now = new Date();
+    const slips = employees.map((emp, idx) => {
+      const base = Number(baseSalaries[emp.id] || 0);
+      const calc = calculatePayrollRow(emp.id, base);
+      const pm = employeePayMethods[emp.id] || (paymentAccount === '1101' ? 'EFECTIVO' : 'TRANSFERENCIA');
+      return {
+        slipNumber: `NOM-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}-${String(idx + 1).padStart(3, '0')}`,
+        employeeName: getEmployeeName(emp),
+        employeeRole: emp.role || 'Empleado',
+        periodLabel: `${payrollPeriod} (${payrollFrequency})`,
+        paymentMethodLabel: pm === 'EFECTIVO' ? 'Efectivo' : 'Transferencia',
+        baseSalary: calc.periodBase + calc.overtime,
+        bonusTotal: calc.bonusTotal,
+        isss: calc.isss,
+        afp: calc.afp,
+        renta: calc.renta,
+        loanDeduction: calc.loanDeduction + calc.otherDeductions,
+        netPaid: calc.netPaid,
+      };
+    });
+    const html = buildCompactPayrollSlipsGridHtml(slips, branding);
+    printHtmlDocument(html, `Boletas_Compactas_6xHoja_${payrollPeriod}`);
   };
 
   useEffect(() => {
@@ -1137,6 +1202,15 @@ export default function PayrollTab() {
                   <Button
                     type="button"
                     variant="outline"
+                    onClick={handlePrintAllCompactSlips}
+                    className="h-10 rounded-xl text-xs font-bold gap-1.5 border-emerald-500/40 text-emerald-700 dark:text-emerald-400"
+                    title="Imprimir todas las boletas en formato compacto (6 por hoja carta)"
+                  >
+                    <Printer size={14} /> Boletas (6/hoja)
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
                     onClick={() => setShowIsrTable((v) => !v)}
                     className={`h-10 rounded-xl text-xs font-bold gap-1.5 ${
                       showIsrTable
@@ -1278,11 +1352,37 @@ export default function PayrollTab() {
                         <tr key={emp.id} className="border-b border-slate-100 dark:border-white/5 hover:bg-slate-50 dark:hover:bg-white/5">
                           <td className="p-3">
                             <p className="font-bold text-foreground">{getEmployeeName(emp)}</p>
-                            <div className="flex items-center gap-1.5 mt-0.5">
+                            <div className="flex flex-wrap items-center gap-1 mt-1">
                               <span className="text-[10px] text-muted-foreground">{emp.email}</span>
                               <Badge variant="outline" className="text-[9px] font-black uppercase text-indigo-500 px-1.5 h-4">
                                 {emp.role || 'Empleado'}
                               </Badge>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleEmployeePayMethod(emp.id)}
+                                title="Clic para alternar pago en Efectivo o Transferencia para este colaborador"
+                                className={`text-[9px] font-black uppercase px-1.5 h-4 rounded-full border transition-colors ${
+                                  (employeePayMethods[emp.id] || (paymentAccount === '1101' ? 'EFECTIVO' : 'TRANSFERENCIA')) === 'EFECTIVO'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+                                    : 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/35'
+                                }`}
+                              >
+                                {(employeePayMethods[emp.id] || (paymentAccount === '1101' ? 'EFECTIVO' : 'TRANSFERENCIA')) === 'EFECTIVO'
+                                  ? '💵 Efec.'
+                                  : '🏦 Transf.'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleEmployeeRegime(emp.id)}
+                                title="Planilla (ISR tabla) vs Comisionista Independiente (DTE-14 Sujeto Excluido 10%)"
+                                className={`text-[9px] font-bold px-1.5 h-4 rounded-full border transition-colors ${
+                                  employeeFiscalRegime[emp.id] === 'SUJETO_EXCLUIDO'
+                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                                    : 'bg-muted/60 text-muted-foreground border-border'
+                                }`}
+                              >
+                                {employeeFiscalRegime[emp.id] === 'SUJETO_EXCLUIDO' ? 'DTE-14 (10%)' : 'Planilla'}
+                              </button>
                             </div>
                           </td>
                           <td className="p-3">

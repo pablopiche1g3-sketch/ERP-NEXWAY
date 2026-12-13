@@ -553,8 +553,24 @@ export default function QuedanTab() {
       ]);
 
       if (qRes.error) throw qRes.error;
-      if (supRes.data) setSuppliers(supRes.data);
-      if (purchRes.data) setSupplierPurchases(purchRes.data);
+      const supList = supRes.data || [];
+      setSuppliers(supList);
+      const supNameById: Record<string, string> = {};
+      supList.forEach((s: any) => {
+        if (s?.id && s?.name) supNameById[s.id] = s.name;
+      });
+      if (purchRes.data) {
+        setSupplierPurchases(
+          purchRes.data.map((p: any) => ({
+            ...p,
+            supplier_name:
+              p.supplier_name ||
+              p.supplier ||
+              (p.supplier_id ? supNameById[p.supplier_id] : '') ||
+              '',
+          }))
+        );
+      }
       if (compRes.data?.value) setCompanyProfile(compRes.data.value);
 
       const list: QuedanRecord[] = (qRes.data || []).map((q: any, idx: number) => {
@@ -998,24 +1014,27 @@ export default function QuedanTab() {
                     Facturas / Documentos a Incluir ({invoices.length})
                   </Label>
 
-                  {/* Selector rápido de facturas registradas del proveedor seleccionado */}
+                  {/* Selector rápido de facturas registradas SOLO cuando ya se eligió proveedor */}
                   {(() => {
                     const supNorm = supplier.trim().toLowerCase();
-                    const matchingPurchases = supNorm
-                      ? supplierPurchases.filter((p) => {
-                          const pName = String(p.supplier_name || p.supplier || '').toLowerCase();
-                          return pName && (pName.includes(supNorm) || supNorm.includes(pName));
-                        })
-                      : supplierPurchases.slice(0, 12);
+                    if (!supNorm) {
+                      return (
+                        <div className="p-2.5 rounded-lg bg-background/60 border border-dashed border-border text-[11px] text-muted-foreground">
+                          Selecciona o escribe un proveedor arriba para cargar únicamente sus facturas registradas.
+                        </div>
+                      );
+                    }
+                    const matchingPurchases = supplierPurchases.filter((p) => {
+                      const pName = String(p.supplier_name || p.supplier || '').toLowerCase();
+                      return pName && (pName.includes(supNorm) || supNorm.includes(pName));
+                    });
 
                     if (matchingPurchases.length === 0) return null;
                     return (
                       <div className="p-2.5 rounded-lg bg-background border border-indigo-500/25 space-y-2">
                         <div className="flex items-center justify-between text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400">
                           <span>
-                            {supNorm
-                              ? `Facturas registradas de ${supplier} (${matchingPurchases.length})`
-                              : `Últimas facturas de proveedores (${matchingPurchases.length})`}
+                            Facturas registradas de {supplier} ({matchingPurchases.length})
                           </span>
                           <span className="font-normal normal-case text-muted-foreground">Clic para incluir</span>
                         </div>

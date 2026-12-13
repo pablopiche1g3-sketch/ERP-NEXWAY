@@ -63,6 +63,7 @@ import { RoleOperationalAssistant, type RoleLiveMetrics } from '@/components/Rol
 import { WarehouseRestockModal } from '@/components/WarehouseRestockModal';
 import { PwaInstallButton } from '@/components/PwaInstallButton';
 import { useBms } from '@/contexts/BmsContext';
+import { loadProductFractionRules, type ProductFractionRule } from '@/lib/product-fraction-rules';
 import { useInbox } from '@/contexts/InboxContext';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import {
@@ -88,7 +89,7 @@ export default function Home() {
   const { isModuleAllowed } = useTenantPlan();
   const { uiStyle } = useUiStyle();
   const isEnterprise = uiStyle === 'empresarial';
-  const { tasks: bmsTasks } = useBms();
+  const { tasks: bmsTasks, operatingDateLabel, isOperatingDateAdvanced } = useBms();
   const { openEntityThread } = useInbox();
   const [bmsSnoozedMap, setBmsSnoozedMap] = useState<Record<string, { date: string; signature: string }>>({});
   useEffect(() => {
@@ -111,19 +112,39 @@ export default function Home() {
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [loadingStock, setLoadingStock] = useState(false);
   const [selectedProductStock, setSelectedProductStock] = useState<any | null>(null);
+  const [priceListsMap, setPriceListsMap] = useState<Record<string, Array<{ listName: string; price: number }>>>({});
+  const [fractionRulesMap, setFractionRulesMap] = useState<Record<string, ProductFractionRule>>({});
 
   useEffect(() => {
     const fetchStockData = async () => {
       setLoadingStock(true);
       try {
-        const [invRes, stockRes, whRes] = await Promise.all([
+        const [invRes, stockRes, whRes, plRes, pliRes, frRules] = await Promise.all([
           supabase.from('inventory').select('*').order('name'),
           supabase.from('inventory_stock').select('*'),
-          supabase.from('warehouses').select('*').order('name')
+          supabase.from('warehouses').select('*').order('name'),
+          supabase.from('price_lists').select('id, name').then((r) => (r.error ? { data: [] } : r)),
+          supabase.from('price_list_items').select('price_list_id, sku, price').then((r) => (r.error ? { data: [] } : r)),
+          loadProductFractionRules().catch(() => ({} as Record<string, ProductFractionRule>)),
         ]);
 
         setInventoryList(invRes.data || []);
         setWarehouses(whRes.data || []);
+        setFractionRulesMap(frRules || {});
+
+        const plNameById: Record<string, string> = {};
+        (plRes.data || []).forEach((pl: any) => {
+          if (pl?.id) plNameById[pl.id] = pl.name || 'Lista';
+        });
+        const pMap: Record<string, Array<{ listName: string; price: number }>> = {};
+        (pliRes.data || []).forEach((it: any) => {
+          const skuKey = String(it?.sku || '').trim().toUpperCase();
+          const pr = Number(it?.price || 0);
+          if (!skuKey || pr <= 0) return;
+          if (!pMap[skuKey]) pMap[skuKey] = [];
+          pMap[skuKey].push({ listName: plNameById[it.price_list_id] || 'Especial', price: pr });
+        });
+        setPriceListsMap(pMap);
 
         const map: Record<string, Record<string, number>> = {};
         (stockRes.data || []).forEach((row: any) => {
@@ -491,8 +512,26 @@ export default function Home() {
                 <h1 className="text-xl md:text-2xl font-black text-foreground font-headline">
                   ¡Bienvenido de vuelta! 👋
                 </h1>
-                <p className="text-muted-foreground text-xs md:text-sm mt-0.5">
-                  Centro de operaciones NexWay
+                <p className="text-muted-foreground text-xs md:text-sm mt-0.5 flex flex-wrap items-center gap-2">
+                  <span>Centro de operaciones NexWay</span>
+                  {operatingDateLabel && (
+                    <Badge
+                      variant="outline"
+                      className={
+                        isOperatingDateAdvanced
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold capitalize'
+                          : 'border-border bg-muted/50 text-muted-foreground text-[10px] font-semibold capitalize'
+                      }
+                      title={
+                        isOperatingDateAdvanced
+                          ? 'El día anterior fue cerrado; la jornada operativa ya avanzó al siguiente día.'
+                          : 'Fecha operativa actual del sistema'
+                      }
+                    >
+                      📅 {operatingDateLabel}
+                      {isOperatingDateAdvanced ? ' · Siguiente jornada activa' : ''}
+                    </Badge>
+                  )}
                 </p>
               </>
             )}
@@ -650,9 +689,46 @@ export default function Home() {
                               {p.sku}
                             </span>
                           </div>
-                          <div className="flex items-center gap-3 text-[11px] text-muted-foreground mt-1">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground mt-1">
                             {!workspace.hidePricesInQuickSearch ? (
-                              <span>Precio: <strong className="text-foreground font-mono">${parseFloat(p.price || 0).toFixed(2)}</strong></span>
+                              <>
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-mono font-black text-[11px]">
+                                  PVP: ${parseFloat(p.price || 0).toFixed(2)}
+                                </span>
+                                <span className="text-[10px] font-mono text-muted-foreground">
+                                  (Sin IVA: ${(parseFloat(p.price || 0) / 1.13).toFixed(2)})
+                                </span>
+                                {(priceListsMap[String(p.sku || '').trim().toUpperCase()] || []).slice(0, 2).map((pl, idx) => (
+                                  <span
+                                    key={`${p.sku}-pl-${idx}`}
+                                    className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-semibold font-mono"
+                                  >
+                                    {pl.listName}: ${pl.price.toFixed(2)}
+                                  </span>
+                                ))}
+                                {(fractionRulesMap[String(p.sku || '').trim().toUpperCase()]?.enabledFractions || [])
+                                  .filter((f: any) => Number(f.customPrice ?? f.salePrice ?? f.price ?? 0) > 0)
+                                  .slice(0, 2)
+                                  .map((f: any, fIdx: number) => (
+                                    <span
+                                      key={`${p.sku}-fr-${f.fractionText || fIdx}`}
+                                      className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 font-semibold font-mono"
+                                    >
+                                      {f.label || f.fractionText}: ${Number(f.customPrice ?? f.salePrice ?? f.price ?? 0).toFixed(2)}
+                                    </span>
+                                  ))}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    navigator.clipboard?.writeText(`${p.name} (${p.sku}) — $${parseFloat(p.price || 0).toFixed(2)}`);
+                                    toast({ title: 'Precio copiado', description: `${p.name}: $${parseFloat(p.price || 0).toFixed(2)}` });
+                                  }}
+                                  className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                                >
+                                  Copiar precio
+                                </button>
+                              </>
                             ) : (
                               <span>Ubicación: <strong className="text-indigo-500 font-semibold">{p.location || 'Sin pasillo'}</strong></span>
                             )}

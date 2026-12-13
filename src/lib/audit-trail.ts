@@ -26,7 +26,7 @@ export interface ErpAuditEvent {
 
 const AUDIT_CONFIG_KEY = 'erp_audit_trail';
 const AUDIT_LOCAL_KEY = 'nexway_erp_audit_trail';
-const MAX_STORED_EVENTS = 300;
+const MAX_STORED_EVENTS = 1000;
 
 export async function loadAuditTrail(): Promise<ErpAuditEvent[]> {
   let localEvents: ErpAuditEvent[] = [];

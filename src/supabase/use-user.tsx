@@ -40,6 +40,21 @@ export function isAdminRole(role?: string | null): boolean {
   return r === 'admin' || r === 'administrador' || r === 'gerencia' || r === 'gerente' || r === 'superadmin';
 }
 
+export function isSupervisorOrAdmin(role?: string | null): boolean {
+  if (isAdminRole(role)) return true;
+  const r = (role || '').toLowerCase().trim();
+  return r === 'encargado' || r === 'supervisor';
+}
+
+export function canViewAllBranches(
+  role?: string | null,
+  customPermissions?: { modules?: string[]; tabs?: string[]; can_view_all_branches?: boolean } | null
+): boolean {
+  if (isSupervisorOrAdmin(role)) return true;
+  if (customPermissions && customPermissions.can_view_all_branches === true) return true;
+  return false;
+}
+
 const MODULE_ALIAS_TO_CANONICAL: Record<string, string> = {
   purchases: 'compras',
   orders: 'compras',
@@ -265,12 +280,12 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
             setAssignedWarehouseId(effectiveWarehouseId);
             setPermissions(profile.permissions || {});
             
-            // Si el usuario tiene una sucursal asignada y no es administrador,
-            // Si el usuario es de operación, forzamos a que su active_branch_id inicial sea la asignada.
-            if (effectiveBranchId && !isAdminRole(profile.role)) {
+            // Si el usuario no tiene llave multi-sucursal (solo Admin/Gerencia/Encargado), forzar estrictamente su sucursal asignada
+            const multiBranchAllowed = canViewAllBranches(profile.role, profile.permissions);
+            if (effectiveBranchId && !multiBranchAllowed) {
               localStorage.setItem('active_branch_id', effectiveBranchId);
             }
-            if (effectiveStationId && !isAdminRole(profile.role)) {
+            if (effectiveStationId && !multiBranchAllowed) {
               localStorage.setItem('active_cash_register_id', effectiveStationId);
             }
             // Disparar evento para que otras vistas se actualicen reactivamente

@@ -122,6 +122,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription, DialogTrigger } from '@/components/ui/dialog';
 import { useUser } from '@/supabase/compat';
+import { canViewAllBranches, isSupervisorOrAdmin } from '@/supabase/use-user';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
@@ -156,10 +157,24 @@ import type { CartItem, PaymentMethod } from './components/types';
 import QuotationsTab from './components/QuotationsTab';
 
 export default function BillingPage() {
-  const { user, role } = useUser();
+  const { user, role, permissions, branchId: userAssignedBranchId } = useUser();
   const router = useRouter();
   const { toast } = useToast();
-  const isUserAdmin = role === 'admin' || role === 'gerencia';
+  const isUserAdmin = isSupervisorOrAdmin(role);
+  const canSeeAllBranches = canViewAllBranches(role, permissions);
+  const [invalidatingSale, setInvalidatingSale] = useState<any | null>(null);
+  const [invalidationReason, setInvalidationReason] = useState('');
+  const [invalidationPin, setInvalidationPin] = useState('');
+  const [isInvalidatingSubmitting, setIsInvalidatingSubmitting] = useState(false);
+  const [paymentCorrectionReason, setPaymentCorrectionReason] = useState('');
+  const [paymentCorrectionPin, setPaymentCorrectionPin] = useState('');
+  const [ticketPrintCopies, setTicketPrintCopies] = useState<number>(() => {
+    try {
+      return Math.max(1, Math.min(5, Number(getCachedDefaultPrinterSettings().ticketCopies || 1)));
+    } catch {
+      return 1;
+    }
+  });
   const { config } = useModuleConfig();
   const { processChange, triggerArqueoAlert } = useBms();
   const { openEntityThread, submitNewThread } = useInbox();
@@ -1745,6 +1760,30 @@ export default function BillingPage() {
   const handleCorrectPaymentMethod = async () => {
     if (!editingPaymentSale || !newPaymentMethod || editingPaymentSale.paymentMethod === newPaymentMethod) return;
 
+    const cleanReason = paymentCorrectionReason.trim();
+    if (cleanReason.length < 8) {
+      toast({
+        variant: 'destructive',
+        title: 'Justificación obligatoria',
+        description: 'Escribe el motivo del cambio de método de pago (mínimo 8 caracteres) para la bitácora.',
+      });
+      return;
+    }
+
+    let authorizedBy = user?.email || 'Supervisor';
+    if (!isUserAdmin) {
+      const pinCheck = await verifySecurityPin(paymentCorrectionPin.trim());
+      if (!pinCheck.valid) {
+        toast({
+          variant: 'destructive',
+          title: 'PIN de Encargado / Admin requerido',
+          description: 'Un cajero no puede corregir métodos de pago sin autorización del encargado.',
+        });
+        return;
+      }
+      authorizedBy = pinCheck.authorizedByName || pinCheck.authorizedByEmail || 'Encargado / Admin (PIN)';
+    }
+
     try {
       const { error: saleErr } = await supabase
         .from('sales')
@@ -1758,31 +1797,49 @@ export default function BillingPage() {
         action: 'CORRECTION_PAYMENT_METHOD',
         entity_id: editingPaymentSale.id,
         old_value: { payment_method: editingPaymentSale.paymentMethod },
-        new_value: { payment_method: newPaymentMethod }
+        new_value: { payment_method: newPaymentMethod, reason: cleanReason, authorized_by: authorizedBy }
       });
 
       await supabase.from('journal').insert({
-        description: `Reversión por Corrección de Pago [${editingPaymentSale.correlative}] - Método anterior: ${editingPaymentSale.paymentMethod}`,
+        description: `Reversión por Corrección de Pago [${editingPaymentSale.correlative}] - Método anterior: ${editingPaymentSale.paymentMethod} · Motivo: ${cleanReason}`,
         type: 'Egreso',
         amount: editingPaymentSale.total
       });
       await supabase.from('journal').insert({
-        description: `Ajuste por Corrección de Pago [${editingPaymentSale.correlative}] - Nuevo método: ${newPaymentMethod}`,
+        description: `Ajuste por Corrección de Pago [${editingPaymentSale.correlative}] - Nuevo método: ${newPaymentMethod} · Motivo: ${cleanReason}`,
         type: 'Ingreso',
         amount: editingPaymentSale.total
+      });
+
+      await logAuditEvent({
+        module: 'FACTURACION',
+        action: 'CORRECCION_METODO_PAGO',
+        entity: editingPaymentSale.correlative || editingPaymentSale.id,
+        summary: `Cambio de método de pago de ${editingPaymentSale.paymentMethod} a ${newPaymentMethod} ($${Number(editingPaymentSale.total || 0).toFixed(2)})`,
+        userEmail: user?.email || 'Cajero',
+        severity: 'WARNING',
+        metadata: {
+          reason: cleanReason,
+          authorizedBy,
+          previousMethod: editingPaymentSale.paymentMethod,
+          newMethod: newPaymentMethod,
+          total: editingPaymentSale.total,
+        },
       });
 
       await logNexbotEvent(
         'billing', 
         'CORRECCION_PAGO', 
-        { correlative: editingPaymentSale.correlative, old: editingPaymentSale.paymentMethod, new: newPaymentMethod, amount: editingPaymentSale.total }, 
-        `El usuario corrigió el método de pago de la venta ${editingPaymentSale.correlative} de ${editingPaymentSale.paymentMethod} a ${newPaymentMethod}. El sistema registró el cambio en auditoría y generó un asiento dual contable.`
+        { correlative: editingPaymentSale.correlative, old: editingPaymentSale.paymentMethod, new: newPaymentMethod, amount: editingPaymentSale.total, reason: cleanReason, authorizedBy }, 
+        `Cambio de pago en ${editingPaymentSale.correlative} (${editingPaymentSale.paymentMethod} -> ${newPaymentMethod}). Motivo: ${cleanReason}. Autorizó: ${authorizedBy}.`
       );
 
-      toast({ title: "Método de Pago Actualizado", description: "El cambio ha sido registrado correctamente." });
+      toast({ title: "Método de Pago Actualizado", description: "Cambio autorizado y registrado en la Bitácora de Gerencia." });
       await loadBillingData();
       setIsPaymentCorrectionOpen(false);
       setEditingPaymentSale(null);
+      setPaymentCorrectionReason('');
+      setPaymentCorrectionPin('');
     } catch (err: any) {
       console.error(err);
       toast({ variant: "destructive", title: "Error", description: err.message || "No se pudo actualizar el método de pago." });
@@ -1791,28 +1848,80 @@ export default function BillingPage() {
 
   const handleInvalidateSale = async (sale: any) => {
     if (sale.status === 'CANCELADA') return;
-    if (!confirm(`¿Estás seguro de invalidar la venta ${sale.correlative}? Esta acción no se puede deshacer.`)) return;
-    
+    setInvalidatingSale(sale);
+    setInvalidationReason('');
+    setInvalidationPin('');
+  };
+
+  const confirmInvalidateSaleWithAudit = async () => {
+    if (!invalidatingSale) return;
+    const cleanReason = invalidationReason.trim();
+    if (cleanReason.length < 8) {
+      toast({
+        variant: 'destructive',
+        title: 'Motivo obligatorio',
+        description: 'Debes escribir una justificación clara (mínimo 8 caracteres) para invalidar este documento.',
+      });
+      return;
+    }
+
+    setIsInvalidatingSubmitting(true);
     try {
+      let authorizedBy = user?.email || 'Encargado / Admin';
+      if (!isUserAdmin) {
+        const pinCheck = await verifySecurityPin(invalidationPin.trim());
+        if (!pinCheck.valid) {
+          toast({
+            variant: 'destructive',
+            title: 'Permiso de Encargado requerido',
+            description: 'Los cajeros no pueden invalidar documentos sin PIN de autorización de Encargado o Administrador.',
+          });
+          setIsInvalidatingSubmitting(false);
+          return;
+        }
+        authorizedBy = pinCheck.authorizedByName || pinCheck.authorizedByEmail || 'Encargado / Admin (PIN)';
+      }
+
       const { error } = await supabase
         .from('sales')
         .update({ status: 'CANCELADA' })
-        .eq('id', sale.id);
-      
+        .eq('id', invalidatingSale.id);
+
       if (error) throw error;
-      
-      toast({
-        title: "Venta Invalidada",
-        description: `El documento ${sale.correlative} ha sido marcado como CANCELADA.`
+
+      await logAuditEvent({
+        module: 'FACTURACION',
+        action: 'VENTA_INVALIDADA',
+        entity: invalidatingSale.correlative || String(invalidatingSale.id).slice(0, 8),
+        summary: `Invalidación de ${invalidatingSale.docType || 'DTE'} ${invalidatingSale.correlative} · Cliente: ${invalidatingSale.customer || 'Consumidor Final'} · Monto: $${Number(invalidatingSale.total || 0).toFixed(2)}`,
+        userEmail: user?.email || 'Cajero',
+        severity: 'CRITICAL',
+        metadata: {
+          reason: cleanReason,
+          authorizedBy,
+          customer: invalidatingSale.customer,
+          total: invalidatingSale.total,
+          paymentMethod: invalidatingSale.paymentMethod,
+        },
       });
+
+      toast({
+        title: 'Venta Invalidada y Auditada',
+        description: `Documento ${invalidatingSale.correlative} marcado como CANCELADA y guardado en Bitácora.`,
+      });
+      setInvalidatingSale(null);
+      setInvalidationReason('');
+      setInvalidationPin('');
       await loadBillingData();
     } catch (err: any) {
       console.error('Error al invalidar:', err);
       toast({
-        variant: "destructive",
-        title: "Error al invalidar",
-        description: err.message || "No se pudo invalidar la venta."
+        variant: 'destructive',
+        title: 'Error al invalidar',
+        description: err.message || 'No se pudo invalidar la venta.',
       });
+    } finally {
+      setIsInvalidatingSubmitting(false);
     }
   };
 
@@ -2007,8 +2116,14 @@ export default function BillingPage() {
       }
 
       let salesQuery = supabase.from('sales').select('*');
-      if (activeBranchId) {
-        salesQuery = salesQuery.or(`branch_id.eq.${activeBranchId},branch_id.is.null`);
+      const enforcedBranchId = !canSeeAllBranches && userAssignedBranchId ? userAssignedBranchId : activeBranchId;
+      if (enforcedBranchId) {
+        if (!canSeeAllBranches) {
+          // Aislamiento estricto por sucursal: usuarios no encargados/admin nunca ven ventas de otra sucursal ni sin sucursal
+          salesQuery = salesQuery.eq('branch_id', enforcedBranchId);
+        } else {
+          salesQuery = salesQuery.or(`branch_id.eq.${enforcedBranchId},branch_id.is.null`);
+        }
       }
 
       const [
@@ -2859,7 +2974,16 @@ export default function BillingPage() {
     const today = new Date();
     const todayLocal = new Date(today.getFullYear(), today.getMonth(), today.getDate());
 
-    // 1. Si existen ventas sin cerrar en la jornada activa, mantener el día de la venta más antigua pendiente de cierre
+    // 1. Si ya se cerró el día actual (ej. hoy es viernes y ya se registró el cierre de viernes),
+    //    la fecha operativa avanza inmediatamente al día siguiente (ej. sábado) aunque el reloj siga en viernes.
+    if (lastClosingDateStr) {
+      const parsedLast = parseLocalYmd(lastClosingDateStr);
+      if (parsedLast && parsedLast.getTime() >= todayLocal.getTime()) {
+        return new Date(parsedLast.getFullYear(), parsedLast.getMonth(), parsedLast.getDate() + 1);
+      }
+    }
+
+    // 2. Si existen ventas sin cerrar en la jornada activa, mantener el día de la venta más antigua pendiente de cierre
     const openSales = (activeShiftSales || []).filter(
       s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && s.timestamp
     );
@@ -2871,20 +2995,17 @@ export default function BillingPage() {
       return new Date(earliest.getFullYear(), earliest.getMonth(), earliest.getDate());
     }
 
-    // 2. Si hay un último cierre registrado, la jornada abierta corresponde al día siguiente de ese último cierre,
-    //    pero NUNCA puede adelantarse a una fecha futura (ej. sábado/domingo si hoy es viernes)
+    // 3. Si hay un último cierre de días anteriores, avanzar al día siguiente de ese último cierre
     if (lastClosingDateStr) {
       const parsedLast = parseLocalYmd(lastClosingDateStr);
       if (parsedLast) {
-        const nextDay = new Date(parsedLast.getFullYear(), parsedLast.getMonth(), parsedLast.getDate() + 1);
-        return nextDay.getTime() > todayLocal.getTime() ? todayLocal : nextDay;
+        return new Date(parsedLast.getFullYear(), parsedLast.getMonth(), parsedLast.getDate() + 1);
       }
     }
 
     if (lastClosingTimestamp) {
       const lastClosing = new Date(lastClosingTimestamp);
-      const nextDay = new Date(lastClosing.getFullYear(), lastClosing.getMonth(), lastClosing.getDate() + 1);
-      return nextDay.getTime() > todayLocal.getTime() ? todayLocal : nextDay;
+      return new Date(lastClosing.getFullYear(), lastClosing.getMonth(), lastClosing.getDate() + 1);
     }
 
     return todayLocal;
@@ -7030,10 +7151,89 @@ export default function BillingPage() {
                       </SelectContent>
                     </Select>
                   </div>
+                  <div className="space-y-2">
+                    <Label className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Justificación / Motivo Obligatorio *</Label>
+                    <Textarea
+                      value={paymentCorrectionReason}
+                      onChange={(e) => setPaymentCorrectionReason(e.target.value)}
+                      placeholder="Ej: El cliente pagó con tarjeta POS pero se digitó en efectivo por error..."
+                      className="min-h-[72px] text-xs rounded-xl"
+                    />
+                  </div>
+                  {!isUserAdmin && (
+                    <div className="space-y-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30">
+                      <Label className="text-xs font-black uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                        PIN de Autorización (Encargado / Administrador) *
+                      </Label>
+                      <Input
+                        type="password"
+                        value={paymentCorrectionPin}
+                        onChange={(e) => setPaymentCorrectionPin(e.target.value)}
+                        placeholder="Ingrese PIN de encargado..."
+                        className="h-10 rounded-xl font-mono text-sm"
+                      />
+                    </div>
+                  )}
                 </div>
                 <DialogFooter className="border-t border-slate-100 dark:border-white/10 pt-4 flex gap-2">
                   <Button variant="outline" className="rounded-xl flex-1" onClick={() => setIsPaymentCorrectionOpen(false)}>Cancelar</Button>
                   <Button className="rounded-xl flex-1 bg-amber-500 hover:bg-amber-600 text-white" onClick={handleCorrectPaymentMethod}>Aplicar Corrección</Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+
+            {/* Modal de Invalidación con Motivo Obligatorio y PIN de Encargado para Cajeros */}
+            <Dialog open={Boolean(invalidatingSale)} onOpenChange={(o) => { if (!o) setInvalidatingSale(null); }}>
+              <DialogContent className="max-w-md rounded-2xl border shadow-xl">
+                <DialogHeader>
+                  <DialogTitle className="text-lg font-black tracking-tight text-rose-600 dark:text-rose-400">
+                    Invalidar Documento DTE
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground">
+                    Documento: <strong className="text-foreground">{invalidatingSale?.correlative}</strong> · Cliente: <strong className="text-foreground">{invalidatingSale?.customer || 'Consumidor Final'}</strong> · Monto: <strong className="text-foreground">${Number(invalidatingSale?.total || 0).toFixed(2)}</strong>. Esta acción quedará registrada en la Bitácora de Gerencia.
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="py-3 space-y-4">
+                  <div className="space-y-2">
+                    <Label className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                      Motivo / Justificación de Invalidación *
+                    </Label>
+                    <Textarea
+                      value={invalidationReason}
+                      onChange={(e) => setInvalidationReason(e.target.value)}
+                      placeholder="Indica exactamente por qué se invalida esta venta (mín. 8 caracteres)..."
+                      className="min-h-[84px] text-xs rounded-xl"
+                    />
+                  </div>
+                  {!isUserAdmin && (
+                    <div className="space-y-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30">
+                      <Label className="text-xs font-black uppercase tracking-wide text-rose-700 dark:text-rose-300">
+                        Autorización de Encargado / Administrador (PIN) *
+                      </Label>
+                      <p className="text-[11px] text-muted-foreground">
+                        Los cajeros requieren autorización del encargado para invalidar documentos fiscales.
+                      </p>
+                      <Input
+                        type="password"
+                        value={invalidationPin}
+                        onChange={(e) => setInvalidationPin(e.target.value)}
+                        placeholder="Ingrese PIN de encargado..."
+                        className="h-10 rounded-xl font-mono text-sm"
+                      />
+                    </div>
+                  )}
+                </div>
+                <DialogFooter className="border-t border-slate-100 dark:border-white/10 pt-4 flex gap-2">
+                  <Button variant="outline" className="rounded-xl flex-1" onClick={() => setInvalidatingSale(null)}>
+                    Cancelar
+                  </Button>
+                  <Button
+                    disabled={isInvalidatingSubmitting}
+                    className="rounded-xl flex-1 bg-rose-600 hover:bg-rose-700 text-white font-bold"
+                    onClick={confirmInvalidateSaleWithAudit}
+                  >
+                    {isInvalidatingSubmitting ? 'Registrando...' : 'Confirmar Invalidación'}
+                  </Button>
                 </DialogFooter>
               </DialogContent>
             </Dialog>
@@ -9428,6 +9628,25 @@ export default function BillingPage() {
             </div>
 
             <DialogFooter className="flex flex-col sm:flex-col sm:space-x-0 gap-2.5 w-full pt-2">
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-muted/50 border border-border text-xs">
+                <span className="font-bold text-muted-foreground">Copias de ticket:</span>
+                <div className="flex items-center gap-1">
+                  {[1, 2, 3].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setTicketPrintCopies(n)}
+                      className={`h-6 px-2.5 rounded-lg text-[11px] font-black transition-all ${
+                        ticketPrintCopies === n
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : 'bg-background text-muted-foreground border border-border hover:text-foreground'
+                      }`}
+                    >
+                      {n}x
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full">
                 <Button
                   onClick={async () => {
@@ -9435,6 +9654,7 @@ export default function BillingPage() {
                     const html = buildInvoiceDocumentHtml({
                       branding,
                       paperSize: '80mm',
+                      copies: ticketPrintCopies,
                       correlative: completedSaleData.correlative,
                       docType: completedSaleData.docType,
                       customerName: completedSaleData.customerName,
@@ -9453,12 +9673,12 @@ export default function BillingPage() {
                       ivaRetention1,
                       cashReceived: completedSaleData.cashReceived,
                       change: completedSaleData.change
-                    });
+                    } as any);
                     printHtmlDocument(html, `Ticket ${completedSaleData.correlative}`);
                   }}
                   className="w-full bg-blue-600 hover:bg-blue-700 font-bold text-xs h-11 rounded-xl text-white"
                 >
-                  <Printer size={15} className="mr-1.5" /> TICKET (80mm)
+                  <Printer size={15} className="mr-1.5" /> TICKET ({ticketPrintCopies}x · 80mm)
                 </Button>
                 <Button
                   variant="outline"

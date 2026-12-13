@@ -12,6 +12,7 @@ export interface DefaultPrinterSettings {
   autoPrintOnSale: boolean;
   silentPrintViaLocalAgent: boolean;
   paperSize: PaperSize;
+  ticketCopies?: number;
   localAgentUrl?: string;
 }
 
@@ -23,6 +24,7 @@ export function getCachedDefaultPrinterSettings(): DefaultPrinterSettings {
     autoPrintOnSale: true,
     silentPrintViaLocalAgent: false,
     paperSize: '80mm',
+    ticketCopies: 1,
     localAgentUrl: process.env.NEXT_PUBLIC_PDF_SERVICE_URL || 'http://localhost:8000',
   };
   if (typeof window === 'undefined') return fallback;
@@ -543,25 +545,7 @@ export function buildInvoiceDocumentHtml(params: {
       )
       .join('');
 
-    return `<!DOCTYPE html>
-    <html lang="es">
-    <head>
-      <meta charset="utf-8" />
-      <title>Ticket ${esc(params.correlative)}</title>
-      <style>
-        @page { size: ${paperSize} auto; margin: 2mm; }
-        * { box-sizing: border-box; }
-        html, body { background: #fff !important; color: #000 !important; margin: 0; padding: 0; font-family: 'Consolas', 'Courier New', monospace; font-size: ${paperSize === '58mm' ? '10px' : '11px'}; line-height: 1.3; }
-        .ticket { width: ${widthMm}; margin: 0 auto; }
-        .ctr { text-align: center; }
-        .hr { border-top: 1px dashed #000; margin: 6px 0; }
-        table { width: 100%; border-collapse: collapse; }
-        .tot { display: flex; justify-content: space-between; margin: 2px 0; }
-        .grand { font-size: 13px; font-weight: 900; border-top: 1px solid #000; padding-top: 4px; margin-top: 4px; }
-      </style>
-    </head>
-    <body>
-      <div class="ticket">
+    const ticketInnerHtml = `
         <div class="ctr">
           <div style="font-size:13px;font-weight:900;">${esc(branding.companyName)}</div>
           ${branding.nit ? `<div>NIT: ${esc(branding.nit)}</div>` : ''}
@@ -609,25 +593,114 @@ export function buildInvoiceDocumentHtml(params: {
                ${typeof params.change === 'number' && params.change > 0 ? `<div class="tot"><span>Cambio:</span><span>$${params.change.toFixed(2)}</span></div>` : ''}`
         }
         <div class="hr"></div>
-        <div class="ctr" style="font-size:9.5px;">¡Gracias por su preferencia!<br/>Representación impresa POS</div>
-      </div>
-    </body>
+        <div class="ctr" style="font-size:9.5px;">¡Gracias por su preferencia!<br/>Representación impresa POS</div>`;
+
+    const configuredCopies = Math.max(
+      1,
+      Math.min(5, Number((params as any).copies || getCachedDefaultPrinterSettings().ticketCopies || 1))
+    );
+
+    const buildTicketCopy = (copyIndex: number) => {
+      const copyBanner =
+        configuredCopies > 1
+          ? `<div class="ctr" style="font-size:9px;font-weight:900;letter-spacing:1px;border:1px solid #000;padding:2px 4px;margin-bottom:6px;">${
+              copyIndex === 0 ? 'ORIGINAL — CLIENTE' : `COPIA ${copyIndex} — CONTROL INTERNO`
+            }</div>`
+          : '';
+      const breakStyle = copyIndex < configuredCopies - 1 ? 'page-break-after:always;margin-bottom:14px;' : '';
+      return `<div style="${breakStyle}"><div class="ticket">${copyBanner}${ticketInnerHtml}</div></div>`;
+    };
+
+    const allCopiesHtml = Array.from({ length: configuredCopies }, (_, idx) => buildTicketCopy(idx)).join('');
+
+    return `<!DOCTYPE html>
+    <html lang="es">
+    <head>
+      <meta charset="utf-8" />
+      <title>${esc(params.correlative)}</title>
+      <style>
+        @page { size: ${paperSize === '58mm' ? '58mm' : '80mm'} auto; margin: 2mm; }
+        body { font-family: 'Courier New', monospace; font-size: ${paperSize === '58mm' ? '10px' : '11px'}; margin: 0; padding: 0; color: #000; }
+        .ticket { width: ${paperSize === '58mm' ? '52mm' : '74mm'}; margin: 0 auto; }
+        .ctr { text-align: center; }
+        .hr { border-top: 1px dashed #000; margin: 6px 0; }
+        table { width: 100%; border-collapse: collapse; }
+        td { padding: 2px 0; vertical-align: top; }
+        .tot { display: flex; justify-content: space-between; margin: 2px 0; }
+        .grand { font-weight: 900; font-size: 13px; border-top: 1px solid #000; padding-top: 4px; margin-top: 4px; }
+      </style>
+    </head>
+    <body>${allCopiesHtml}</body>
     </html>`;
   }
 
-  // FORMATO HOJA CARTA / A4
+  // FORMATO HOJA CARTA / A4 — ESTÁNDAR OFICIAL HACIENDA (VER. 2) ELEVADO AL NIVEL NEXWAY PRO
+  const amountToSpanishWords = (amount: number): string => {
+    const units = ['', 'UNO', 'DOS', 'TRES', 'CUATRO', 'CINCO', 'SEIS', 'SIETE', 'OCHO', 'NUEVE'];
+    const teens = ['DIEZ', 'ONCE', 'DOCE', 'TRECE', 'CATORCE', 'QUINCE', 'DIECISÉIS', 'DIECISIETE', 'DIECIOCHO', 'DIECINUEVE'];
+    const tens = ['', 'DIEZ', 'VEINTE', 'TREINTA', 'CUARENTA', 'CINCUENTA', 'SESENTA', 'SETENTA', 'OCHENTA', 'NOVENTA'];
+    const hundreds = ['', 'CIENTO', 'DOSCIENTOS', 'TRESCIENTOS', 'CUATROCIENTOS', 'QUINIENTOS', 'SEISCIENTOS', 'SETECIENTOS', 'OCHOCIENTOS', 'NOVECIENTOS'];
+    const convertBelow1000 = (n: number): string => {
+      if (n === 0) return '';
+      if (n === 100) return 'CIEN';
+      const h = Math.floor(n / 100);
+      const rem = n % 100;
+      let out = h > 0 ? hundreds[h] + (rem > 0 ? ' ' : '') : '';
+      if (rem >= 10 && rem < 20) out += teens[rem - 10];
+      else if (rem >= 20) {
+        const t = Math.floor(rem / 10);
+        const u = rem % 10;
+        out += t === 2 && u > 0 ? `VEINTI${units[u]}` : tens[t] + (u > 0 ? ` Y ${units[u]}` : '');
+      } else if (rem > 0) {
+        out += units[rem];
+      }
+      return out.trim();
+    };
+    const safeVal = Math.max(0, Number(amount || 0));
+    const integerPart = Math.floor(safeVal);
+    const centsPart = Math.round((safeVal - integerPart) * 100);
+    let words = '';
+    if (integerPart === 0) {
+      words = 'CERO';
+    } else {
+      const millions = Math.floor(integerPart / 1000000);
+      const thousands = Math.floor((integerPart % 1000000) / 1000);
+      const rest = integerPart % 1000;
+      if (millions > 0) words += (millions === 1 ? 'UN MILLÓN ' : `${convertBelow1000(millions)} MILLONES `);
+      if (thousands > 0) words += (thousands === 1 ? 'MIL ' : `${convertBelow1000(thousands)} MIL `);
+      if (rest > 0) words += convertBelow1000(rest);
+    }
+    const centsWords = centsPart === 0 ? 'CON CERO CENTAVOS' : `CON ${String(centsPart).padStart(2, '0')}/100 CENTAVOS`;
+    return `${words.trim()} DÓLARES ${centsWords}`;
+  };
+
+  const accent = branding.accentColor || '#1e3a8a';
+  const codGen = (params as any).codigoGeneracion || `DTE-${String(params.correlative || '').replace(/[^A-Z0-9]/gi, '').slice(0, 16).toUpperCase()}`;
+  const numControl = (params as any).numeroControl || `DTE-${isCcf ? '03' : '01'}-M001P001-${String(params.correlative || '000001').replace(/\D/g, '').padStart(15, '0').slice(-15)}`;
+  const selloRec = (params as any).selloRecepcion || 'PENDIENTE TRANSMISIÓN MH / REPRESENTACIÓN INTERNA';
+  const qrPayload = encodeURIComponent(`https://admin.factura.gob.sv/consultaPublica?ambiente=01&codGen=${codGen}&fechaEmi=${new Date().toISOString().slice(0, 10)}`);
+  const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=110x110&margin=2&data=${qrPayload}`;
+
   const rows = params.items
-    .map(
-      (it, i) => `
+    .map((it, i) => {
+      const qty = Number(it.quantity || 0);
+      const unitVal = isCcf ? Number(it.price || 0) / 1.13 : Number(it.price || 0);
+      const lineTotal = unitVal * qty;
+      return `
       <tr>
         <td class="ctr mono">${i + 1}</td>
+        <td class="num mono">${qty.toFixed(2)}</td>
+        <td class="ctr">${esc((it as any).unit || 'Unidad')}</td>
         <td class="mono">${esc(it.sku || '—')}</td>
         <td><strong>${esc(it.name)}</strong></td>
-        <td class="num">${it.quantity}</td>
-        <td class="num">$${(isCcf ? Number(it.price || 0) / 1.13 : Number(it.price || 0)).toFixed(2)}</td>
-        <td class="num"><strong>$${((isCcf ? Number(it.price || 0) / 1.13 : Number(it.price || 0)) * Number(it.quantity || 0)).toFixed(2)}</strong></td>
-      </tr>`
-    )
+        <td class="num mono">$${unitVal.toFixed(2)}</td>
+        <td class="num mono">$0.00</td>
+        <td class="num mono">$0.00</td>
+        <td class="num mono">$0.00</td>
+        <td class="num mono">$0.00</td>
+        <td class="num mono"><strong>$${lineTotal.toFixed(2)}</strong></td>
+      </tr>`;
+    })
     .join('');
 
   return `<!DOCTYPE html>
@@ -635,80 +708,190 @@ export function buildInvoiceDocumentHtml(params: {
   <head>
     <meta charset="utf-8" />
     <title>${esc(params.correlative)}</title>
-    <style>${baseLetterStyles(branding.accentColor, paperSize === 'a4' ? 'a4' : 'letter')}</style>
+    <style>
+      @page { size: ${paperSize === 'a4' ? 'A4' : 'letter'} portrait; margin: 10mm; }
+      * { box-sizing: border-box; }
+      body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; font-size: 9.5px; color: #0f172a; margin: 0; background: #fff; }
+      .frame { border: 1.5px solid #1e293b; border-radius: 14px; padding: 14px 16px 12px 16px; position: relative; min-height: 252mm; display: flex; flex-direction: column; justify-content: space-between; }
+      .top-accent { position: absolute; top: 0; left: 16px; right: 16px; height: 4px; background: linear-gradient(90deg, ${accent}, #4f46e5, #0ea5e9); border-radius: 0 0 6px 6px; }
+      .ver-tag { position: absolute; top: 10px; right: 16px; font-size: 9px; font-weight: 800; color: #475569; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 99px; padding: 1px 8px; }
+      .mh-head { text-align: center; margin-top: 6px; margin-bottom: 10px; }
+      .mh-head .brand-row { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 4px; }
+      .mh-head img.logo { max-height: 36px; max-width: 140px; object-fit: contain; }
+      .mh-head .dte-kicker { font-size: 10px; font-weight: 800; letter-spacing: 1.2px; color: ${accent}; text-transform: uppercase; }
+      .mh-head .dte-title { font-size: 14px; font-weight: 900; text-transform: uppercase; color: #0f172a; margin-top: 1px; }
+      .meta-grid { display: grid; grid-template-columns: 1fr 104px 1fr; gap: 10px; align-items: center; margin-bottom: 12px; padding: 8px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; }
+      .meta-col { font-size: 8.8px; line-height: 1.55; }
+      .meta-col.right { text-align: right; }
+      .meta-col strong { color: #334155; }
+      .mono { font-family: Consolas, 'Courier New', monospace; }
+      .qr-box { width: 96px; height: 96px; margin: 0 auto; border: 1px solid #cbd5e1; border-radius: 8px; padding: 3px; background: #fff; display: flex; align-items: center; justify-content: center; }
+      .qr-box img { width: 88px; height: 88px; }
+      .twin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 10px; }
+      .party-wrap { display: flex; flex-direction: column; }
+      .party-title { text-align: center; font-size: 9.5px; font-weight: 900; letter-spacing: 0.8px; color: ${accent}; text-transform: uppercase; margin-bottom: 3px; }
+      .party-card { border: 1.2px solid #334155; border-radius: 10px; padding: 9px 11px; flex: 1; font-size: 9px; line-height: 1.48; background: #fff; }
+      .party-row { display: grid; grid-template-columns: 102px 1fr; gap: 4px; margin-bottom: 2px; }
+      .party-row .lbl { text-align: right; font-weight: 700; color: #475569; }
+      .party-row .val { font-weight: 600; color: #0f172a; word-break: break-word; }
+      .aux-strip { border: 1px solid #94a3b8; border-radius: 8px; padding: 5px 10px; margin-bottom: 8px; display: flex; justify-content: space-between; font-size: 8.5px; color: #475569; background: #f8fafc; }
+      table.items { width: 100%; border-collapse: collapse; margin-top: 4px; }
+      table.items th { background: ${accent}; color: #fff; font-size: 8px; font-weight: 800; padding: 5px 4px; border: 1px solid #1e293b; text-align: center; }
+      table.items td { padding: 4.5px 4px; border: 1px solid #94a3b8; font-size: 8.8px; vertical-align: top; }
+      table.items tbody tr:nth-child(even) td { background: #f8fafc; }
+      .ctr { text-align: center; }
+      .num { text-align: right; }
+      .sum-wrap { display: grid; grid-template-columns: 1fr 270px; gap: 0; }
+      .sum-notes { padding: 8px 10px 0 0; font-size: 8.8px; color: #475569; }
+      table.totals { width: 100%; border-collapse: collapse; }
+      table.totals td { border: 1px solid #94a3b8; padding: 3.5px 6px; font-size: 8.8px; }
+      table.totals td.t-lbl { text-align: right; font-weight: 700; background: #f8fafc; color: #334155; }
+      table.totals td.t-val { text-align: right; font-family: Consolas, monospace; font-weight: 700; width: 92px; }
+      table.totals tr.grand td { background: ${accent}; color: #fff; font-size: 10.5px; font-weight: 900; border-color: #1e293b; }
+      .letters-box { border: 1.2px solid #334155; border-radius: 10px; padding: 8px 12px; margin-top: 10px; display: grid; grid-template-columns: 1.5fr 1fr; gap: 10px; font-size: 9px; background: #f8fafc; }
+      .credit-alert { border: 1.5px solid #b45309; background: #fffbeb; color: #78350f; padding: 7px 10px; border-radius: 8px; margin-top: 8px; font-size: 9px; }
+      .sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 26px; text-align: center; }
+      .sig-line { border-top: 1px solid #334155; padding-top: 4px; font-size: 8.8px; }
+      .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; padding-top: 6px; border-top: 1px solid #e2e8f0; font-size: 8.5px; color: #64748b; }
+    </style>
   </head>
   <body>
-    <div class="doc">
-      ${renderLetterHeader(branding, docTitle, params.correlative, dateStr, params.paymentMethod ? `<div class="doc-meta">Pago: ${esc(params.paymentMethod)}</div>` : '')}
+    <div class="frame">
+      <div>
+        <div class="top-accent"></div>
+        <div class="ver-tag">Ver. 2 · DTE-${isCcf ? '03' : '01'}</div>
 
-      <div class="grid-2">
-        <div class="info-card">
-          <h4>Datos del Receptor</h4>
-          <div class="info-row"><strong>${esc(params.customerName || 'Consumidor Final')}</strong></div>
-          ${params.customerNit || params.customerNrc ? `<div class="info-row mono">NIT: ${esc(params.customerNit || '—')} &nbsp;|&nbsp; NRC: ${esc(params.customerNrc || '—')}</div>` : ''}
-          ${params.customerGiro ? `<div class="info-row">Giro: ${esc(params.customerGiro)}</div>` : ''}
-          ${params.customerAddress ? `<div class="info-row">${esc(params.customerAddress)}</div>` : ''}
+        <div class="mh-head">
+          <div class="brand-row">
+            ${branding.logoUrl ? `<img class="logo" src="${esc(branding.logoUrl)}" alt="Logo" />` : ''}
+            <div>
+              <div class="dte-kicker">DOCUMENTO TRIBUTARIO ELECTRÓNICO</div>
+              <div class="dte-title">${esc(docTitle)}</div>
+            </div>
+          </div>
         </div>
-        <div class="info-card">
-          <h4>Información Operativa</h4>
-          <div class="info-row"><strong>Vendedor / Asesor:</strong> ${esc(params.sellerName || 'Caja Principal')}</div>
-          <div class="info-row"><strong>Condición / Pago:</strong> ${
-            isCreditSale
-              ? `<strong style="color:#b45309;">CRÉDITO (${esc(creditDaysLabel)}) — Saldo CXC: $${creditAmountVal.toFixed(2)}</strong>`
-              : esc(params.paymentMethod || 'Efectivo')
-          }</div>
-          <div class="info-row"><strong>Moneda:</strong> USD ($)</div>
+
+        <div class="meta-grid">
+          <div class="meta-col">
+            <div><strong>Código de Generación:</strong> <span class="mono">${esc(codGen)}</span></div>
+            <div><strong>Número de Control:</strong> <span class="mono">${esc(numControl)}</span></div>
+            <div><strong>Sello de Recepción:</strong> <span class="mono">${esc(selloRec)}</span></div>
+          </div>
+          <div class="qr-box">
+            <img src="${qrImgUrl}" alt="QR DTE" />
+          </div>
+          <div class="meta-col right">
+            <div><strong>Modelo de Facturación:</strong> Previo</div>
+            <div><strong>Tipo de Transmisión:</strong> Normal</div>
+            <div><strong>Fecha y Hora de Generación:</strong> <span class="mono">${esc(dateStr)}</span></div>
+            <div><strong>Correlativo Interno:</strong> <span class="mono">${esc(params.correlative)}</span></div>
+          </div>
         </div>
+
+        <div class="twin-grid">
+          <div class="party-wrap">
+            <div class="party-title">EMISOR</div>
+            <div class="party-card">
+              <div class="party-row"><div class="lbl">Nombre / Razón:</div><div class="val">${esc((branding as any).legalName || branding.companyName)}</div></div>
+              <div class="party-row"><div class="lbl">NIT:</div><div class="val mono">${esc(branding.nit || '—')}</div></div>
+              <div class="party-row"><div class="lbl">NRC:</div><div class="val mono">${esc(branding.nrc || '—')}</div></div>
+              <div class="party-row"><div class="lbl">Actividad Económica:</div><div class="val">${esc((branding as any).giro || 'Comercio al por menor y mayor')}</div></div>
+              <div class="party-row"><div class="lbl">Dirección:</div><div class="val">${esc(branding.address || 'San Salvador, El Salvador')}</div></div>
+              <div class="party-row"><div class="lbl">Teléfono:</div><div class="val">${esc(branding.phone || '—')}</div></div>
+              <div class="party-row"><div class="lbl">Correo Electrónico:</div><div class="val">${esc(branding.email || '—')}</div></div>
+              <div class="party-row"><div class="lbl">Nombre Comercial:</div><div class="val">${esc(branding.companyName)}</div></div>
+            </div>
+          </div>
+
+          <div class="party-wrap">
+            <div class="party-title">RECEPTOR</div>
+            <div class="party-card">
+              <div class="party-row"><div class="lbl">Nombre / Razón:</div><div class="val">${esc(params.customerName || 'Consumidor Final')}</div></div>
+              <div class="party-row"><div class="lbl">NIT / DUI:</div><div class="val mono">${esc(params.customerNit || '00000000')}</div></div>
+              <div class="party-row"><div class="lbl">NRC:</div><div class="val mono">${esc(params.customerNrc || '—')}</div></div>
+              <div class="party-row"><div class="lbl">Actividad Económica:</div><div class="val">${esc(params.customerGiro || '—')}</div></div>
+              <div class="party-row"><div class="lbl">Dirección:</div><div class="val">${esc(params.customerAddress || '—')}</div></div>
+              <div class="party-row"><div class="lbl">Asesor / Vendedor:</div><div class="val">${esc(params.sellerName || 'Caja Principal')}</div></div>
+              <div class="party-row"><div class="lbl">Forma de Pago:</div><div class="val">${esc(params.paymentMethod || 'Efectivo')}</div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="aux-strip">
+          <span><strong>VENTA POR CUENTA DE TERCEROS:</strong> NIT: — &nbsp;|&nbsp; Nombre: —</span>
+          <span><strong>DOCUMENTOS RELACIONADOS:</strong> —</span>
+        </div>
+
+        <table class="items">
+          <thead>
+            <tr>
+              <th style="width:24px;">N°</th>
+              <th style="width:44px;">Cant.</th>
+              <th style="width:46px;">Unidad</th>
+              <th style="width:68px;">Código</th>
+              <th>Descripción</th>
+              <th style="width:56px;">Precio Unit.</th>
+              <th style="width:48px;">Desc. Ítem</th>
+              <th style="width:52px;">Otros No Af.</th>
+              <th style="width:52px;">Ventas No Suj.</th>
+              <th style="width:52px;">Ventas Exentas</th>
+              <th style="width:62px;">Ventas Gravadas</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+
+        <div class="sum-wrap">
+          <div class="sum-notes">
+            ${
+              isCreditSale
+                ? `<div class="credit-alert">
+                     <strong>VENTA AL CRÉDITO (CXC):</strong> Saldo de <strong>$${creditAmountVal.toFixed(2)}</strong> a plazo de <strong>${esc(creditDaysLabel)}</strong>.${
+                       params.creditAuthorizedBy ? ` Autorizó: <strong>${esc(params.creditAuthorizedBy)}</strong>.` : ''
+                     }
+                   </div>`
+                : `<div style="margin-top:6px;line-height:1.45;">
+                     <strong>Representación Gráfica DTE — ERP NEXWAY</strong><br/>
+                     Verifique la autenticidad escaneando el código QR oficial. Conserve este documento para garantías o cambios.
+                   </div>`
+            }
+          </div>
+          <table class="totals">
+            <tr><td class="t-lbl">Suma de Ventas Gravadas:</td><td class="t-val">$${(isCcf ? subtotalGravado : params.total).toFixed(2)}</td></tr>
+            <tr><td class="t-lbl">Descuento Global:</td><td class="t-val">$0.00</td></tr>
+            <tr><td class="t-lbl">Sub-Total:</td><td class="t-val">$${(isCcf ? subtotalGravado : params.total).toFixed(2)}</td></tr>
+            ${isCcf ? `<tr><td class="t-lbl">IVA (13%):</td><td class="t-val">$${ivaAmount.toFixed(2)}</td></tr>` : ''}
+            <tr><td class="t-lbl">IVA Retenido (1%):</td><td class="t-val">${retention > 0 ? `-$${retention.toFixed(2)}` : '$0.00'}</td></tr>
+            <tr><td class="t-lbl">Monto Total de la Operación:</td><td class="t-val">$${params.total.toFixed(2)}</td></tr>
+            <tr class="grand"><td class="t-lbl" style="background:${accent};color:#fff;">TOTAL A PAGAR:</td><td class="t-val">$${netPayable.toFixed(2)}</td></tr>
+          </table>
+        </div>
+
+        <div class="letters-box">
+          <div>
+            <div><strong>Valor en Letras:</strong> ${esc(amountToSpanishWords(netPayable))}</div>
+            <div style="margin-top:4px;"><strong>Observaciones:</strong> ${esc(params.creditAuthReason || '—')}</div>
+          </div>
+          <div>
+            <div><strong>Condición de la Operación:</strong> ${isCreditSale ? `Crédito (${esc(creditDaysLabel)})` : 'Contado'}</div>
+            <div style="margin-top:4px;"><strong>Moneda:</strong> Dólares de los Estados Unidos (USD)</div>
+          </div>
+        </div>
+
+        ${
+          isCreditSale
+            ? `<div class="sigs">
+                 <div class="sig-line"><strong>Entregado por Caja / Despacho</strong><br/>${esc(params.sellerName || branding.companyName)}</div>
+                 <div class="sig-line"><strong>Recibido Conforme al Crédito</strong><br/>Nombre, DUI/NIT, Firma y Sello del Cliente</div>
+               </div>`
+            : ''
+        }
       </div>
 
-      ${
-        isCreditSale
-          ? `<div style="border:2px solid #b45309;background:#fffbeb;color:#78350f;padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:11px;">
-               <strong>VENTA AL CRÉDITO (CUENTA POR COBRAR):</strong> Documento emitido al crédito por <strong>$${creditAmountVal.toFixed(2)}</strong> a plazo de <strong>${esc(creditDaysLabel)}</strong>. <strong>AVISO CAJA:</strong> Solicitar firma y sello de recepción del cliente y archivar copia en Cuentas por Cobrar.${
-                 params.creditAuthorizedBy
-                   ? `<br/><strong>AUTORIZACIÓN DE SOBREGIRO:</strong> Aprobado por <strong>${esc(params.creditAuthorizedBy)}</strong>${params.creditAuthReason ? ` · Motivo: ${esc(params.creditAuthReason)}` : ''}.`
-                   : ''
-               }
-             </div>`
-          : ''
-      }
-
-      <table>
-        <thead>
-          <tr>
-            <th class="ctr" style="width:36px;">#</th>
-            <th style="width:95px;">SKU</th>
-            <th>Descripción</th>
-            <th class="num" style="width:65px;">Cant.</th>
-            <th class="num" style="width:90px;">Precio Unit.</th>
-            <th class="num" style="width:95px;">Venta Gravada</th>
-          </tr>
-        </thead>
-        <tbody>${rows}</tbody>
-      </table>
-
-      <div class="summary-wrap">
-        <div class="notes-box">
-          <strong>Nota Legal:</strong>\nRepresentación impresa del comprobante emitido desde ERP NEXWAY. Conserve este documento para garantías o cambios.
-        </div>
-        <div class="totals-box">
-          <div class="t-row"><span>Ventas Gravadas:</span><span class="mono">$${subtotalGravado.toFixed(2)}</span></div>
-          <div class="t-row"><span>IVA (13%):</span><span class="mono">$${ivaAmount.toFixed(2)}</span></div>
-          ${retention > 0 ? `<div class="t-row" style="color:#b45309;font-weight:700;"><span>Retención 1% IVA:</span><span class="mono">-$${retention.toFixed(2)}</span></div>` : ''}
-          <div class="t-row t-grand"><span>TOTAL A PAGAR:</span><span class="mono">$${netPayable.toFixed(2)}</span></div>
-        </div>
+      <div class="foot">
+        <span>${esc(branding.companyName)} · Emitido con ERP NEXWAY</span>
+        <span><strong>Página 1 de 1</strong></span>
       </div>
-
-      ${
-        isCreditSale
-          ? `<div class="signatures" style="margin-top:34px;">
-               <div class="sig-line"><strong>Entregado por Caja / Despacho</strong><br/>${esc(params.sellerName || branding.companyName)}</div>
-               <div class="sig-line"><strong>Recibido Conforme al Crédito</strong><br/>Nombre, DUI/NIT, Firma y Sello del Cliente</div>
-             </div>`
-          : ''
-      }
-
-      <div class="footer">${esc(branding.companyName)} — Gracias por su compra.</div>
     </div>
   </body>
   </html>`;
@@ -3525,5 +3708,139 @@ export function buildPayrollSlipDocumentHtml(params: PayrollSlipPrintParams): st
     </div>
   </div>
 </body>
+</html>`;
+}
+
+export interface CompactPayrollSlipItem {
+  slipNumber: string;
+  employeeName: string;
+  employeeRole: string;
+  periodLabel: string;
+  paymentMethodLabel: string;
+  baseSalary: number;
+  bonusTotal: number;
+  isss: number;
+  afp: number;
+  renta: number;
+  loanDeduction: number;
+  netPaid: number;
+}
+
+/**
+ * Genera una hoja tamaño Carta con 6 boletas de pago compactas (cuadrícula 2×3)
+ * con líneas punteadas de corte, optimizada para ahorro de papel.
+ */
+export function buildCompactPayrollSlipsGridHtml(
+  slips: CompactPayrollSlipItem[],
+  branding: PrintBranding
+): string {
+  const esc = (s: any) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+  const chunks: CompactPayrollSlipItem[][] = [];
+  for (let i = 0; i < slips.length; i += 6) {
+    chunks.push(slips.slice(i, i + 6));
+  }
+
+  const pagesHtml = chunks
+    .map((chunk) => {
+      const cards = chunk
+        .map((s) => {
+          const totalIng = s.baseSalary + s.bonusTotal;
+          const totalDed = s.isss + s.afp + s.renta + s.loanDeduction;
+          return `
+            <div class="slip-card">
+              <div class="slip-head">
+                <div>
+                  <div class="co">${esc(branding.companyName)}</div>
+                  <div class="sub">BOLETA DE PAGO · ${esc(s.periodLabel)}</div>
+                </div>
+                <div class="badge">${esc(s.paymentMethodLabel)}</div>
+              </div>
+              <div class="emp-bar">
+                <strong>${esc(s.employeeName)}</strong>
+                <span>${esc(s.employeeRole)} · ${esc(s.slipNumber)}</span>
+              </div>
+              <div class="cols">
+                <table>
+                  <tr><th colspan="2">Ingresos</th></tr>
+                  <tr><td>Base/Extras</td><td class="num">$${s.baseSalary.toFixed(2)}</td></tr>
+                  <tr><td>Comis./Bono</td><td class="num">$${s.bonusTotal.toFixed(2)}</td></tr>
+                  <tr class="tot"><td>Total Ing.</td><td class="num">$${totalIng.toFixed(2)}</td></tr>
+                </table>
+                <table>
+                  <tr><th colspan="2">Deducciones</th></tr>
+                  <tr><td>ISSS / AFP</td><td class="num">-$${(s.isss + s.afp).toFixed(2)}</td></tr>
+                  <tr><td>ISR / Otros</td><td class="num">-$${(s.renta + s.loanDeduction).toFixed(2)}</td></tr>
+                  <tr class="tot"><td>Total Ded.</td><td class="num">-$${totalDed.toFixed(2)}</td></tr>
+                </table>
+              </div>
+              <div class="net-bar">
+                <span>NETO A RECIBIR</span>
+                <strong>$${s.netPaid.toFixed(2)}</strong>
+              </div>
+              <div class="sig">
+                <div><span>Firma Empleador</span></div>
+                <div><span>Firma Recibido</span></div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      return `<div class="sheet-page">${cards}</div>`;
+    })
+    .join('');
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Boletas de Pago Compactas (6 por hoja)</title>
+<style>
+  @page { size: letter portrait; margin: 7mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; font-family: Arial, Helvetica, sans-serif; color: #0f172a; background: #fff; }
+  .sheet-page {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    gap: 5mm;
+    width: 100%;
+    height: 263mm;
+    page-break-after: always;
+  }
+  .sheet-page:last-child { page-break-after: auto; }
+  .slip-card {
+    border: 1px dashed #64748b;
+    border-radius: 6px;
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+  }
+  .slip-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }
+  .co { font-size: 10px; font-weight: 900; text-transform: uppercase; color: #0f172a; }
+  .sub { font-size: 7.5px; color: #475569; margin-top: 1px; }
+  .badge { font-size: 7.5px; font-weight: 800; padding: 2px 5px; border-radius: 4px; background: #e0e7ff; color: #3730a3; text-transform: uppercase; }
+  .emp-bar { display: flex; justify-content: space-between; align-items: baseline; background: #f8fafc; padding: 4px 6px; border-radius: 4px; margin: 4px 0; font-size: 9px; }
+  .emp-bar span { font-size: 7.5px; color: #64748b; font-family: monospace; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  table { width: 100%; border-collapse: collapse; font-size: 8px; }
+  th { text-align: left; background: #f1f5f9; padding: 2px 4px; font-size: 7.5px; text-transform: uppercase; border-bottom: 1px solid #cbd5e1; }
+  td { padding: 2px 4px; border-bottom: 1px solid #f1f5f9; }
+  td.num { text-align: right; font-family: Consolas, monospace; font-weight: 600; }
+  tr.tot td { font-weight: 800; background: #f8fafc; border-top: 1px solid #cbd5e1; }
+  .net-bar { display: flex; justify-content: space-between; align-items: center; background: #0f172a; color: #fff; padding: 4px 8px; border-radius: 4px; margin: 4px 0; font-size: 9px; }
+  .net-bar strong { font-size: 12px; font-family: Consolas, monospace; }
+  .sig { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; text-align: center; }
+  .sig div { border-top: 1px solid #475569; padding-top: 2px; font-size: 7.5px; color: #475569; }
+</style>
+</head>
+<body>${pagesHtml}</body>
 </html>`;
 }

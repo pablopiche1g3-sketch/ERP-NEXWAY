@@ -106,9 +106,9 @@ export default function ApprovalsAndAuditTab() {
         supabase
           .from('sales')
           .select('*')
-          .ilike('status', '%ANUL%')
+          .or('status.eq.CANCELADA,status.ilike.%ANUL%')
           .order('created_at', { ascending: false })
-          .limit(40),
+          .limit(60),
         loadAuditTrail(),
         loadPendingCreditNoteAlerts().catch(() => [] as PendingCreditNoteAlert[]),
       ]);
@@ -603,7 +603,7 @@ export default function ApprovalsAndAuditTab() {
               </Button>
             </div>
           </CardHeader>
-          <CardContent className="p-0 overflow-x-auto max-h-[520px]">
+          <CardContent className="p-0 overflow-x-auto max-h-[760px]">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -611,8 +611,8 @@ export default function ApprovalsAndAuditTab() {
                   <TableHead className="text-[10px] font-black uppercase">Módulo</TableHead>
                   <TableHead className="text-[10px] font-black uppercase">Acción</TableHead>
                   <TableHead className="text-[10px] font-black uppercase">Entidad</TableHead>
-                  <TableHead className="text-[10px] font-black uppercase">Detalle</TableHead>
-                  <TableHead className="text-[10px] font-black uppercase">Usuario</TableHead>
+                  <TableHead className="text-[10px] font-black uppercase">Detalle y Justificación</TableHead>
+                  <TableHead className="text-[10px] font-black uppercase">Usuario / Autorizó</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -623,17 +623,17 @@ export default function ApprovalsAndAuditTab() {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  filteredAudit.slice(0, 120).map((ev) => (
-                    <TableRow key={ev.id}>
-                      <TableCell className="font-mono text-[11px] whitespace-nowrap">
+                  filteredAudit.slice(0, 400).map((ev) => (
+                    <TableRow key={ev.id} className={ev.severity === 'CRITICAL' ? 'bg-rose-500/[0.03]' : ''}>
+                      <TableCell className="font-mono text-[11px] whitespace-nowrap align-top">
                         {new Date(ev.timestamp).toLocaleString('es-SV')}
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="align-top">
                         <Badge variant="outline" className="text-[9.5px] font-black">
                           {ev.module}
                         </Badge>
                       </TableCell>
-                      <TableCell className="font-mono text-[10.5px] font-bold">
+                      <TableCell className="font-mono text-[10.5px] font-bold align-top whitespace-nowrap">
                         <span
                           className={
                             ev.severity === 'CRITICAL'
@@ -646,9 +646,23 @@ export default function ApprovalsAndAuditTab() {
                           {ev.action}
                         </span>
                       </TableCell>
-                      <TableCell className="text-xs font-bold max-w-[160px] truncate">{ev.entity}</TableCell>
-                      <TableCell className="text-xs text-muted-foreground max-w-[320px]">{ev.summary}</TableCell>
-                      <TableCell className="text-[11px] font-mono">{ev.userEmail}</TableCell>
+                      <TableCell className="text-xs font-bold max-w-[180px] align-top break-words">{ev.entity}</TableCell>
+                      <TableCell className="text-xs text-foreground/90 min-w-[300px] max-w-[520px] align-top whitespace-normal leading-relaxed">
+                        <div>{ev.summary}</div>
+                        {ev.metadata?.reason && (
+                          <div className="mt-1 inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-amber-300 font-semibold">
+                            Motivo: {String(ev.metadata.reason)}
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-[11px] font-mono align-top">
+                        <div>{ev.userEmail}</div>
+                        {ev.metadata?.authorizedBy && (
+                          <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold mt-0.5">
+                            PIN: {String(ev.metadata.authorizedBy)}
+                          </div>
+                        )}
+                      </TableCell>
                     </TableRow>
                   ))
                 )}

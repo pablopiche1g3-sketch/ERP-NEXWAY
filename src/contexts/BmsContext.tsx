@@ -161,6 +161,10 @@ interface BmsContextType {
   // Map Data
   mapData: MapData;
   setMapData: React.Dispatch<React.SetStateAction<MapData>>;
+  // Fecha Operativa del Sistema (avanza al día siguiente al cerrar el día)
+  operatingDateIso: string;
+  operatingDateLabel: string;
+  isOperatingDateAdvanced: boolean;
 }
 
 const defaultStats: BmsStats = {
@@ -217,7 +221,10 @@ const BmsContext = createContext<BmsContextType>({
   startGuide: () => {},
   stopGuide: () => {},
   mapData: defaultMapData,
-  setMapData: () => {}
+  setMapData: () => {},
+  operatingDateIso: new Date().toISOString().slice(0, 10),
+  operatingDateLabel: '',
+  isOperatingDateAdvanced: false,
 });
 
 export const useBms = () => useContext(BmsContext);
@@ -226,6 +233,11 @@ export function BmsProvider({ children }: { children: ReactNode }) {
   const [stats, setStats] = useState<BmsStats>(defaultStats);
   const [loading, setLoading] = useState(true);
   const [mapData, setMapData] = useState<MapData>(defaultMapData);
+  const [operatingDateIso, setOperatingDateIso] = useState<string>(() => {
+    const n = new Date();
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+  });
+  const [isOperatingDateAdvanced, setIsOperatingDateAdvanced] = useState(false);
   
   // Custom tasks for alerts
   const [customTasks, setCustomTasks] = useState<GuideTask[]>([]);
@@ -303,7 +315,9 @@ export function BmsProvider({ children }: { children: ReactNode }) {
   const auditSystem = async () => {
     setLoading(true);
     try {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const nowLocal = new Date();
+      const todayLocalIso = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+      const todayStr = todayLocalIso;
       const limitDate = new Date();
       limitDate.setDate(limitDate.getDate() - 30);
 
@@ -330,7 +344,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         supabase.from('suppliers').select('name').limit(1),
         supabase.from('supplier_orders').select('*').in('status', ['PENDIENTE', 'ENVIADA']).order('created_at', { ascending: false }).limit(25),
         supabase.from('sales').select('id, total').neq('status', 'CANCELADA').gte('created_at', todayStr),
-        supabase.from('daily_closings').select('id').gte('date', todayStr).limit(1),
+        supabase.from('daily_closings').select('id, date, created_at').order('date', { ascending: false }).limit(1),
         supabase.from('sales_items').select('sku, sales!inner(created_at, status)').neq('sales.status', 'CANCELADA').gte('sales.created_at', limitDate.toISOString()).limit(500),
         supabase.from('traslados_circuito').select('id, correlativo, origen_nombre, destino_nombre, estado, items, total_items, created_at').in('estado', ['SOLICITADO', 'EN_PICKING', 'DESPACHADO']).order('created_at', { ascending: false }).limit(50),
         supabase.from('transfers').select('id, status').limit(100),
@@ -584,6 +598,23 @@ export function BmsProvider({ children }: { children: ReactNode }) {
 
       const extraRestockEstimated = reqList.reduce((acc, r: any) => acc + (Number(r?.total_estimado || 0) || 0), 0);
 
+      // Calcular fecha operativa: si hoy (o un día >= hoy) ya fue cerrado en daily_closings, avanzar automáticamente a último cierre + 1 día
+      const latestClosingRow: any = closingToday[0] || null;
+      const latestClosingDateStr = latestClosingRow?.date ? String(latestClosingRow.date).slice(0, 10) : '';
+      const closedTodayOrAhead = Boolean(latestClosingDateStr && latestClosingDateStr >= todayLocalIso);
+      if (closedTodayOrAhead) {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(latestClosingDateStr);
+        if (m) {
+          const nextD = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1);
+          const nextIso = `${nextD.getFullYear()}-${String(nextD.getMonth() + 1).padStart(2, '0')}-${String(nextD.getDate()).padStart(2, '0')}`;
+          setOperatingDateIso(nextIso);
+          setIsOperatingDateAdvanced(nextIso > todayLocalIso);
+        }
+      } else {
+        setOperatingDateIso(todayLocalIso);
+        setIsOperatingDateAdvanced(false);
+      }
+
       setStats({
         branchesCount: branchesCount || 0,
         productsCount: productsCount || allInventory.length,
@@ -595,7 +626,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         todaySalesCount,
         todaySalesTotal: parseFloat(todaySalesTotal.toFixed(2)),
         hasSalesToday: todaySalesCount > 0,
-        hasClosingToday: closingToday.length > 0,
+        hasClosingToday: closedTodayOrAhead,
         crmTasksCount: pendingCrmTasks,
         pendingOrdersCount: pendingOrdersCount,
         pendingTransfersCount: pendingTransfers,
@@ -908,12 +939,20 @@ export function BmsProvider({ children }: { children: ReactNode }) {
     return [...list, ...customTasks];
   }, [stats, customTasks, bmsRestockQueue, inventoryQuarters, inventoryOnes, changeRequested]);
 
+  const operatingDateLabel = useMemo(() => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(operatingDateIso);
+    if (!m) return operatingDateIso;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return d.toLocaleDateString('es-SV', { weekday: 'long', day: '2-digit', month: 'short', year: 'numeric' });
+  }, [operatingDateIso]);
+
   return (
     <BmsContext.Provider value={{ 
       stats, tasks, loading, auditSystem, 
       processChange, triggerArqueoAlert, requestChange, confirmChange,
       isGuideActive, targetElementId, guideMessage, startGuide, stopGuide,
-      mapData, setMapData
+      mapData, setMapData,
+      operatingDateIso, operatingDateLabel, isOperatingDateAdvanced
     }}>
       {children}
     </BmsContext.Provider>

@@ -35,31 +35,40 @@ export default function BankingTab() {
         .eq('key', 'bank_accounts_registry')
         .maybeSingle();
 
-      if (Array.isArray(cfgRow?.value) && cfgRow.value.length > 0) {
-        setAccounts(cfgRow.value);
-        setSelectedAccountId(cfgRow.value[0].id);
+      const sanitizeBanks = (list: any[]) =>
+        (Array.isArray(list) ? list : [])
+          .filter((b: any) => b && b.id !== 'acc_default_1')
+          .map((b: any) => ({
+            ...b,
+            balance: Number(b.current_balance ?? b.balance ?? 0),
+            current_balance: Number(b.current_balance ?? b.balance ?? 0),
+          }));
+
+      if (Array.isArray(cfgRow?.value)) {
+        const cleaned = sanitizeBanks(cfgRow.value);
+        setAccounts(cleaned);
+        setSelectedAccountId(cleaned[0]?.id || '');
+        if (cleaned.length !== cfgRow.value.length) {
+          // Limpiar cuenta ficticia acc_default_1 si se había guardado antes
+          await supabase
+            .from('system_config')
+            .upsert({ key: 'bank_accounts_registry', value: cleaned }, { onConflict: 'key' });
+        }
         if (typeof window !== 'undefined') {
-          localStorage.setItem('nexway_bank_accounts', JSON.stringify(cfgRow.value));
+          localStorage.setItem('nexway_bank_accounts', JSON.stringify(cleaned));
         }
       } else {
         const stored = typeof window !== 'undefined' ? localStorage.getItem('nexway_bank_accounts') : null;
         if (stored) {
-          const parsed = JSON.parse(stored);
+          const parsed = sanitizeBanks(JSON.parse(stored));
           setAccounts(parsed);
-          if (parsed.length > 0) setSelectedAccountId(parsed[0].id);
+          setSelectedAccountId(parsed[0]?.id || '');
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('nexway_bank_accounts', JSON.stringify(parsed));
+          }
         } else {
-          const defaultBanks = [
-            {
-              id: 'acc_default_1',
-              bank_name: 'Banco Agrícola',
-              account_number: '00300-482910-01',
-              account_type: 'Corriente',
-              balance: 12540.50,
-              currency: 'USD'
-            }
-          ];
-          setAccounts(defaultBanks);
-          setSelectedAccountId(defaultBanks[0].id);
+          setAccounts([]);
+          setSelectedAccountId('');
         }
       }
     } catch (e) {
@@ -77,17 +86,19 @@ export default function BankingTab() {
     e.preventDefault();
     if (!accNumber.trim()) return;
 
+    const initialNum = parseFloat(initialBalance) || 0;
     const newAcc = {
       id: 'acc_' + Date.now(),
       bank_name: bankName,
       account_number: accNumber.trim(),
       account_type: accType,
-      balance: parseFloat(initialBalance) || 0,
+      balance: initialNum,
+      current_balance: initialNum,
       currency: 'USD',
       created_at: new Date().toISOString()
     };
 
-    const updatedAccounts = [newAcc, ...accounts];
+    const updatedAccounts = [newAcc, ...accounts.filter((a: any) => a?.id !== 'acc_default_1')];
     setAccounts(updatedAccounts);
     setSelectedAccountId(newAcc.id);
     setIsAddingAcc(false);

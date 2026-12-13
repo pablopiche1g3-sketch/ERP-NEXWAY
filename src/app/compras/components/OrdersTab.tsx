@@ -13,6 +13,10 @@ import {
   FileSpreadsheet,
   Layers,
   Loader2,
+  Mail,
+  Maximize2,
+  MessageCircle,
+  Minimize2,
   Package,
   Plus,
   Printer,
@@ -46,6 +50,8 @@ import {
   syncExternalSuppliersToDirectory,
 } from '@/lib/hacienda-sandbox';
 import { useBms } from '@/contexts/BmsContext';
+import { sendDocumentEmailClient } from '@/lib/mail/client-mail';
+import { fetchSystemAppUsers, filterUsersAuthorizedForModule, isPlatformOwnerHiddenEmail, SystemUserOption } from '@/lib/session-operator';
 import StandbyCatalogPanel from '@/components/shared/StandbyCatalogPanel';
 import {
   consumeQueuedStandbyItemsForPurchaseOrder,
@@ -146,12 +152,102 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
   const [searchOrders, setSearchOrders] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDIENTE' | 'ENVIADA' | 'RECIBIDA'>('ALL');
   const [previewOrder, setPreviewOrder] = useState<PurchaseOrderRecord | null>(null);
+  const [expandedListMode, setExpandedListMode] = useState(false);
+  const [authorizedComprasUsers, setAuthorizedComprasUsers] = useState<SystemUserOption[]>([]);
+  const [sendingEmailOrderId, setSendingEmailOrderId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (user?.email && !responsible) {
-      setResponsible(user.email);
-    }
+    fetchSystemAppUsers()
+      .then((all) => {
+        const authList = filterUsersAuthorizedForModule(all, 'compras');
+        setAuthorizedComprasUsers(authList);
+        setResponsible((prev) => {
+          if (prev && !isPlatformOwnerHiddenEmail(prev)) return prev;
+          const matchCurrent = user?.email
+            ? authList.find((u) => u.email.toLowerCase() === user.email?.toLowerCase())
+            : null;
+          return matchCurrent?.full_name || authList[0]?.full_name || '';
+        });
+      })
+      .catch(() => {});
   }, [user]);
+
+  const handleSendOrderEmail = async (ord: PurchaseOrderRecord) => {
+    const matchedSup = suppliers.find(
+      (s) => s.name && s.name.toLowerCase() === ord.supplier.toLowerCase()
+    );
+    const targetEmail = (ord.supplierEmail || matchedSup?.email || '').trim() ||
+      (typeof window !== 'undefined' ? window.prompt(`Correo del proveedor ${ord.supplier}:`, '') || '' : '');
+    if (!targetEmail.trim()) return;
+
+    setSendingEmailOrderId(ord.id);
+    try {
+      const res = await sendDocumentEmailClient({
+        docCategory: 'COMPRA_DTE',
+        correlative: ord.code,
+        docTypeLabel: 'Orden de Compra',
+        to: targetEmail.trim(),
+        subject: `Orden de Compra ${ord.code} — ${ord.supplier}`,
+        customerName: ord.supplier,
+        total: ord.total,
+        items: ord.items.map((it) => ({
+          sku: it.sku,
+          name: it.name,
+          quantity: Number(it.quantity || 0),
+          price: Number(it.cost || 0),
+          total: Number(it.quantity || 0) * Number(it.cost || 0),
+        })),
+        customNote: ord.notes || `Bodega destino: ${ord.destinationWarehouse} · Condición: ${ord.paymentTerms || 'Contado'}`,
+      });
+      if (!res.ok) {
+        toast({
+          variant: 'destructive',
+          title: 'Error enviando correo de Orden',
+          description: res.error || 'No se pudo enviar el correo.',
+        });
+        return;
+      }
+      if (ord.status === 'PENDIENTE') {
+        await handleUpdateOrderStatus(ord, 'ENVIADA');
+      }
+      toast({
+        title: res.mode === 'simulation' ? 'Envío Simulado (Orden de Compra)' : 'Orden Enviada por Correo ✉️',
+        description: `${ord.code} enviada a ${targetEmail.trim()} con PDF adjunto.`,
+      });
+    } finally {
+      setSendingEmailOrderId(null);
+    }
+  };
+
+  const handleSendOrderWhatsapp = (ord: PurchaseOrderRecord) => {
+    const matchedSup = suppliers.find(
+      (s) => s.name && s.name.toLowerCase() === ord.supplier.toLowerCase()
+    );
+    const rawPhone = String(ord.supplierPhone || matchedSup?.phone || '').replace(/\D/g, '');
+    const phone = rawPhone.length === 8 ? `503${rawPhone}` : rawPhone;
+    const itemsText = ord.items
+      .slice(0, 15)
+      .map((it, idx) => `${idx + 1}. [${it.sku}] ${it.name} — Cant: ${it.quantity} x $${Number(it.cost || 0).toFixed(2)}`)
+      .join('\n');
+    const msg = [
+      `Hola ${ord.supplier}, compartimos nuestra *Orden de Compra ${ord.code}*:`,
+      `• Bodega destino: ${ord.destinationWarehouse}`,
+      `• Condición: ${ord.paymentTerms || 'Contado'}`,
+      '',
+      itemsText,
+      ord.items.length > 15 ? `... (+${ord.items.length - 15} ítems adicionales)` : '',
+      '',
+      `*Total Estimado: $${ord.total.toFixed(2)}*`,
+      ord.notes ? `Obs: ${ord.notes}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const url = phone
+      ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
+      : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
 
   const loadInitialData = async () => {
     setLoading(true);
@@ -704,7 +800,7 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
       {/* PANEL PRINCIPAL: 3 PASOS SIMPLES (IZQUIERDA) + HISTORIAL ENRIQUECIDO (DERECHA) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* COLUMNA IZQUIERDA: FORMULARIO EN 3 PASOS */}
-        <form onSubmit={handleCreateOrder} className="xl:col-span-5 space-y-4">
+        <form onSubmit={handleCreateOrder} className={`${expandedListMode ? 'xl:col-span-12' : 'xl:col-span-5'} space-y-4`}>
           {/* PASO 1: PROVEEDOR Y CONDICIONES */}
           <Card className="bg-card border-border rounded-2xl shadow-sm overflow-hidden">
             <CardHeader className="p-4 border-b border-border bg-muted/30">
@@ -797,8 +893,23 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
                   <Input type="date" value={expectedDate} onChange={(e) => setExpectedDate(e.target.value)} className="h-9 text-xs" />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-[10px] font-bold uppercase text-muted-foreground">Responsable</Label>
-                  <Input value={responsible} onChange={(e) => setResponsible(e.target.value)} placeholder="Usuario compras" className="h-9 text-xs" />
+                  <Label className="text-[10px] font-bold uppercase text-muted-foreground">Responsable (Autorizados Compras)</Label>
+                  {authorizedComprasUsers.length > 0 ? (
+                    <Select value={responsible} onValueChange={setResponsible}>
+                      <SelectTrigger className="h-9 text-xs bg-background">
+                        <SelectValue placeholder="Seleccionar usuario autorizado..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {authorizedComprasUsers.map((u) => (
+                          <SelectItem key={u.id} value={u.full_name} className="text-xs">
+                            {u.full_name} ({u.role})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <Input value={responsible} onChange={(e) => setResponsible(e.target.value)} placeholder="Nombre del responsable de compras" className="h-9 text-xs" />
+                  )}
                 </div>
               </div>
             </CardContent>
@@ -1018,7 +1129,7 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
         </form>
 
         {/* COLUMNA DERECHA: HISTORIAL ENRIQUECIDO DE ÓRDENES */}
-        <div className="lg:col-span-7 space-y-4">
+        <div className={`${expandedListMode ? 'xl:col-span-12 order-first' : 'xl:col-span-7'} space-y-4`}>
           <div className="bg-card border border-border rounded-2xl p-3 flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between shadow-sm">
             <div className="relative flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={14} />
@@ -1041,6 +1152,17 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
                   {st === 'ALL' ? 'Todas' : st}
                 </Button>
               ))}
+              <Button
+                type="button"
+                size="sm"
+                variant={expandedListMode ? 'default' : 'outline'}
+                onClick={() => setExpandedListMode((v) => !v)}
+                className="h-8 text-[11px] px-2.5 rounded-lg gap-1"
+                title="Ampliar listado de órdenes a pantalla completa"
+              >
+                {expandedListMode ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                {expandedListMode ? 'Normal' : 'Ampliar'}
+              </Button>
               <Button size="icon" variant="outline" onClick={loadInitialData} disabled={loading} className="h-8 w-8 rounded-lg" title="Actualizar">
                 <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
               </Button>
@@ -1048,7 +1170,7 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
           </div>
 
           <Card className="bg-card border-border rounded-2xl overflow-hidden shadow-sm">
-            <ScrollArea className="h-[680px]">
+            <ScrollArea className={expandedListMode ? 'h-[780px]' : 'h-[720px]'}>
               <Table>
                 <TableHeader className="bg-muted/40 sticky top-0 z-10 border-b border-border">
                   <TableRow>
@@ -1142,6 +1264,25 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
                                 Ingresar Factura <ArrowRight size={11} />
                               </Button>
                             )}
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              disabled={sendingEmailOrderId === ord.id}
+                              onClick={() => handleSendOrderEmail(ord)}
+                              className="h-7 w-7 text-sky-600 hover:text-sky-700"
+                              title="Enviar Orden de Compra por Correo (PDF)"
+                            >
+                              {sendingEmailOrderId === ord.id ? <Loader2 size={13} className="animate-spin" /> : <Mail size={13} />}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => handleSendOrderWhatsapp(ord)}
+                              className="h-7 w-7 text-emerald-500 hover:text-emerald-600"
+                              title="Enviar Orden de Compra por WhatsApp"
+                            >
+                              <MessageCircle size={13} />
+                            </Button>
                             <Button variant="ghost" size="icon" onClick={() => handlePrintOrder(ord)} className="h-7 w-7 text-indigo-500" title="Imprimir PDF">
                               <Printer size={13} />
                             </Button>
@@ -1217,7 +1358,25 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
                 </div>
               </div>
 
-              <DialogFooter className="gap-2">
+              <DialogFooter className="gap-2 flex-wrap">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={sendingEmailOrderId === previewOrder.id}
+                  onClick={() => handleSendOrderEmail(previewOrder)}
+                  className="text-xs gap-1.5 border-sky-500/40 text-sky-600 dark:text-sky-400"
+                >
+                  {sendingEmailOrderId === previewOrder.id ? <Loader2 size={14} className="animate-spin" /> : <Mail size={14} />}
+                  Enviar por Correo
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleSendOrderWhatsapp(previewOrder)}
+                  className="text-xs gap-1.5 border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+                >
+                  <MessageCircle size={14} /> WhatsApp
+                </Button>
                 <Button variant="outline" size="sm" onClick={() => handlePrintOrder(previewOrder)} className="text-xs gap-1.5">
                   <Printer size={14} /> Imprimir PDF (Carta)
                 </Button>

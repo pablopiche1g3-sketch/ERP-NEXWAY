@@ -1,4 +1,5 @@
 import { supabase } from '@/supabase/client';
+import { hasPermission } from '@/supabase/use-user';
 
 const PLATFORM_OWNER_HIDDEN_EMAILS = new Set(['pablopiche1g3@gmail.com']);
 
@@ -21,6 +22,17 @@ export interface SystemUserOption {
   branch_id?: string | null;
   station_id?: string | null;
   status?: string;
+  permissions?: any;
+}
+
+export function filterUsersAuthorizedForModule(
+  users: SystemUserOption[],
+  moduleId: string
+): SystemUserOption[] {
+  return (users || []).filter((u) => {
+    if (!u || isPlatformOwnerHiddenEmail(u.email)) return false;
+    return hasPermission(u.role, moduleId, u.permissions || null);
+  });
 }
 
 function formatUserDisplayName(email: string, explicitName?: string | null): string {
@@ -69,6 +81,7 @@ export async function fetchSystemAppUsers(): Promise<SystemUserOption[]> {
       branch_id: raw.branch_id ?? existing?.branch_id ?? null,
       station_id: raw.station_id ?? existing?.station_id ?? null,
       status,
+      permissions: raw.permissions ?? existing?.permissions ?? null,
     });
   };
 
@@ -155,13 +168,5 @@ export async function fetchSystemAppUsers(): Promise<SystemUserOption[]> {
     return result;
   }
 
-  return [
-    {
-      id: 'u1',
-      full_name: 'Pablo Piche (Administrador)',
-      name: 'Pablo Piche (Administrador)',
-      email: 'pablopiche1g3@gmail.com',
-      role: 'admin',
-    },
-  ];
+  return [];
 }

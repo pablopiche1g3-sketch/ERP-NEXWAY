@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -420,19 +420,125 @@ export default function UserAccessManagementTab() {
     }
   };
 
+  const [customPresets, setCustomPresets] = useState<
+    Record<string, { label: string; modules: string[]; tabs: string[] }>
+  >({});
+  const [newRoleName, setNewRoleName] = useState('');
+  const [savingCustomRole, setSavingCustomRole] = useState(false);
+
+  const allRolePresets = useMemo<Record<string, { label: string; modules: string[]; tabs: string[] }>>(
+    () => ({
+      ...ROLE_PRESETS,
+      encargado: {
+        label: '🛡️ Encargado de Sucursal',
+        modules: ['billing', 'directorio', 'logistica', 'compras', 'crm', 'finanzas', 'management'],
+        tabs: MODULE_CATALOG.flatMap((m) => m.tabs.map((t) => `${m.id}_${t.id}`)),
+      },
+      vendedor: {
+        label: '💼 Vendedor / Asesor',
+        modules: ['billing', 'directorio', 'crm'],
+        tabs: ['billing_facturacion', 'billing_historial', 'billing_cotizaciones'],
+      },
+      motociclista: {
+        label: '🏍️ Motociclista / Reparto',
+        modules: ['logistica', 'crm'],
+        tabs: ['logistica_inventario', 'logistica_traslados'],
+      },
+      ...customPresets,
+    }),
+    [customPresets]
+  );
+
+  const loadCustomPresets = async () => {
+    try {
+      const { data } = await supabase
+        .from('system_config')
+        .select('value')
+        .eq('key', 'custom_role_presets')
+        .maybeSingle();
+      if (data?.value && typeof data.value === 'object') {
+        setCustomPresets(data.value as any);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCreateCustomRolePreset = async () => {
+    const cleanLabel = newRoleName.trim();
+    if (cleanLabel.length < 3) {
+      toast({
+        variant: 'destructive',
+        title: 'Nombre de puesto muy corto',
+        description: 'Escribe un nombre descriptivo para el puesto (ej. Supervisor de Bodega).',
+      });
+      return;
+    }
+    const slug = cleanLabel
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+    if (!slug) return;
+
+    setSavingCustomRole(true);
+    try {
+      const next = {
+        ...customPresets,
+        [slug]: {
+          label: `✨ ${cleanLabel}`,
+          modules: selectedModules.length > 0 ? [...selectedModules] : ['billing'],
+          tabs: [...selectedTabs],
+        },
+      };
+      const { error } = await supabase
+        .from('system_config')
+        .upsert({ key: 'custom_role_presets', value: next }, { onConflict: 'key' });
+      if (error) throw error;
+      setCustomPresets(next);
+      setRole(slug);
+      setNewRoleName('');
+      toast({
+        title: `Puesto "${cleanLabel}" creado ✓`,
+        description: 'Se guardó con los módulos y pestañas actualmente seleccionados.',
+      });
+    } catch (err: any) {
+      toast({
+        variant: 'destructive',
+        title: 'No se pudo guardar el puesto',
+        description: err?.message || 'Intenta nuevamente.',
+      });
+    } finally {
+      setSavingCustomRole(false);
+    }
+  };
+
+  const handleDeleteCustomRolePreset = async (slug: string) => {
+    if (!customPresets[slug]) return;
+    const next = { ...customPresets };
+    delete next[slug];
+    setCustomPresets(next);
+    await supabase
+      .from('system_config')
+      .upsert({ key: 'custom_role_presets', value: next }, { onConflict: 'key' });
+    toast({ title: 'Puesto personalizado eliminado' });
+  };
+
   useEffect(() => {
     loadUsers();
     loadActiveDevices();
+    loadCustomPresets();
   }, []);
 
   const handleApplyRolePreset = (presetKey: string) => {
-    const preset = ROLE_PRESETS[presetKey];
+    const preset = (allRolePresets as any)[presetKey];
     if (!preset) return;
     setRole(presetKey);
     setSelectedModules(preset.modules);
     setSelectedTabs(preset.tabs);
     toast({
-      title: `Categoría Aplicada: ${preset.label}`,
+      title: `Puesto Aplicado: ${preset.label}`,
       description: `Se han configurado automáticamente los accesos a módulos y pestañas.`
     });
   };
@@ -1356,24 +1462,60 @@ export default function UserAccessManagementTab() {
               </div>
               
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {Object.entries(ROLE_PRESETS).map(([presetKey, preset]) => {
+                {Object.entries(allRolePresets).map(([presetKey, preset]) => {
                   const isSelected = role === presetKey;
+                  const isCustom = Boolean(customPresets[presetKey]);
                   return (
-                    <Button
-                      key={presetKey}
-                      type="button"
-                      variant={isSelected ? 'default' : 'outline'}
-                      onClick={() => handleApplyRolePreset(presetKey)}
-                      className={`h-9 text-xs font-bold rounded-xl justify-start px-3 transition-all ${
-                        isSelected 
-                          ? 'bg-indigo-600 text-white shadow-md' 
-                          : 'bg-white/50 dark:bg-black/20 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 border-slate-200 dark:border-white/10'
-                      }`}
-                    >
-                      {preset.label}
-                    </Button>
+                    <div key={presetKey} className="relative group flex items-center">
+                      <Button
+                        type="button"
+                        variant={isSelected ? 'default' : 'outline'}
+                        onClick={() => handleApplyRolePreset(presetKey)}
+                        className={`h-9 w-full text-xs font-bold rounded-xl justify-start px-3 transition-all ${
+                          isCustom ? 'pr-7' : ''
+                        } ${
+                          isSelected 
+                            ? 'bg-indigo-600 text-white shadow-md' 
+                            : 'bg-white/50 dark:bg-black/20 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 border-slate-200 dark:border-white/10'
+                        }`}
+                      >
+                        <span className="truncate">{preset.label}</span>
+                      </Button>
+                      {isCustom && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteCustomRolePreset(presetKey);
+                          }}
+                          title="Eliminar puesto personalizado"
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 h-5 w-5 rounded-md flex items-center justify-center text-rose-500 hover:bg-rose-500/15"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
+              </div>
+
+              {/* Crear nuevo puesto personalizado con las funciones seleccionadas */}
+              <div className="pt-2 border-t border-indigo-500/20 flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                <Input
+                  value={newRoleName}
+                  onChange={(e) => setNewRoleName(e.target.value)}
+                  placeholder="Nuevo puesto (ej: Supervisor Nocturno, Auxiliar Bodega)..."
+                  className="h-8 text-xs rounded-xl bg-background/80 flex-1"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={savingCustomRole || !newRoleName.trim()}
+                  onClick={handleCreateCustomRolePreset}
+                  className="h-8 px-3 text-[11px] font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shrink-0"
+                >
+                  {savingCustomRole ? 'Guardando...' : '+ Guardar Puesto con Permisos Actuales'}
+                </Button>
               </div>
             </div>
 

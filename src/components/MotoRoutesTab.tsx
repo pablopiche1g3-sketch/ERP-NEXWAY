@@ -38,6 +38,7 @@ export interface MotoUnit {
   name: string;
   plate?: string;
   phone?: string;
+  driverEmail?: string;
 }
 
 export interface MotoRouteStop {
@@ -63,17 +64,14 @@ interface MotoRoutesPersistedState {
 
 interface MotoRoutesTabProps {
   customers: { id: string; name: string; phone?: string; address?: string }[];
-  sellers: { id: string; full_name: string; email: string }[];
+  sellers: { id: string; full_name: string; email: string; role?: string }[];
   existingStops: SellerRouteStop[];
   userLocation: { lat: number; lng: number } | null;
   originLabel?: string;
   toast: any;
 }
 
-const DEFAULT_UNITS: MotoUnit[] = [
-  { id: 'moto-1', name: 'Moto 1 · Reparto Principal', plate: 'M-101' },
-  { id: 'moto-2', name: 'Moto 2 · Entregas Express', plate: 'M-102' },
-];
+const LEGACY_MOCK_UNIT_IDS = new Set(['moto-1', 'moto-2']);
 
 export default function MotoRoutesTab({
   customers,
@@ -87,9 +85,22 @@ export default function MotoRoutesTab({
   const mapInstanceRef = useRef<any>(null);
   const layersRef = useRef<any[]>([]);
 
-  const [units, setUnits] = useState<MotoUnit[]>(DEFAULT_UNITS);
+  const realMotoUsers = useMemo<MotoUnit[]>(() => {
+    return (sellers || [])
+      .filter((s) => {
+        const r = String(s.role || '').toLowerCase();
+        return r.includes('moto') || r.includes('reparto') || r.includes('entreg') || r.includes('ruta');
+      })
+      .map((s) => ({
+        id: `usr-moto-${s.id}`,
+        name: s.full_name || s.email,
+        driverEmail: s.email,
+      }));
+  }, [sellers]);
+
+  const [units, setUnits] = useState<MotoUnit[]>([]);
   const [stops, setStops] = useState<MotoRouteStop[]>([]);
-  const [selectedMotoId, setSelectedMotoId] = useState<string>('moto-1');
+  const [selectedMotoId, setSelectedMotoId] = useState<string>('');
   const [focusedStopId, setFocusedStopId] = useState<string | null>(null);
 
   // Estado para agregar nueva unidad / motociclista
@@ -111,21 +122,36 @@ export default function MotoRoutesTab({
   const [draftCoords, setDraftCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [pickingOnMap, setPickingOnMap] = useState(false);
 
-  // Cargar rutas de motociclistas desde Supabase system_config
+  // Cargar rutas de motociclistas desde Supabase system_config (sin motos fantasma)
   useEffect(() => {
     let active = true;
+    const filterRealUnits = (rawUnits: MotoUnit[] | undefined, rawStops: MotoRouteStop[]) => {
+      const cleaned = (Array.isArray(rawUnits) ? rawUnits : []).filter((u) => {
+        if (!u?.id) return false;
+        // Ignorar motos ficticias heredadas si no tienen conductor asignado ni paradas activas
+        if (LEGACY_MOCK_UNIT_IDS.has(u.id) && !u.driverEmail) {
+          const hasStops = rawStops.some((st) => st.motoId === u.id);
+          return hasStops;
+        }
+        return true;
+      });
+      const byId = new Map<string, MotoUnit>();
+      realMotoUsers.forEach((u) => byId.set(u.id, u));
+      cleaned.forEach((u) => byId.set(u.id, u));
+      return Array.from(byId.values());
+    };
+
     const loadState = async () => {
+      let currentStops: MotoRouteStop[] = [];
       try {
         const localRaw = localStorage.getItem(MOTO_ROUTES_CONFIG_KEY);
         if (localRaw && active) {
           const parsed = JSON.parse(localRaw) as MotoRoutesPersistedState;
-          if (Array.isArray(parsed?.units) && parsed.units.length > 0) {
-            setUnits(parsed.units);
-            setSelectedMotoId(parsed.units[0].id);
-          }
-          if (Array.isArray(parsed?.stops)) {
-            setStops(parsed.stops);
-          }
+          currentStops = Array.isArray(parsed?.stops) ? parsed.stops : [];
+          const merged = filterRealUnits(parsed?.units, currentStops);
+          setUnits(merged);
+          setSelectedMotoId(merged[0]?.id || '');
+          setStops(currentStops);
         }
       } catch {
         // Ignorar cache local corrupto
@@ -139,20 +165,22 @@ export default function MotoRoutesTab({
 
       if (active && data?.value && typeof data.value === 'object') {
         const val = data.value as Partial<MotoRoutesPersistedState>;
-        if (Array.isArray(val.units) && val.units.length > 0) {
-          setUnits(val.units);
-          setSelectedMotoId((prev) => (val.units!.some((u) => u.id === prev) ? prev : val.units![0].id));
-        }
-        if (Array.isArray(val.stops)) {
-          setStops(val.stops);
-        }
+        const remoteStops = Array.isArray(val.stops) ? val.stops : [];
+        const merged = filterRealUnits(val.units, remoteStops);
+        setUnits(merged);
+        setSelectedMotoId((prev) => (merged.some((u) => u.id === prev) ? prev : merged[0]?.id || ''));
+        setStops(remoteStops);
+      } else if (active) {
+        const merged = filterRealUnits([], currentStops);
+        setUnits(merged);
+        setSelectedMotoId((prev) => (merged.some((u) => u.id === prev) ? prev : merged[0]?.id || ''));
       }
     };
     loadState();
     return () => {
       active = false;
     };
-  }, []);
+  }, [realMotoUsers]);
 
   const persistState = async (nextUnits: MotoUnit[], nextStops: MotoRouteStop[]) => {
     setUnits(nextUnits);
@@ -171,9 +199,9 @@ export default function MotoRoutesTab({
     }
   };
 
-  // Combinar unidades creadas con usuarios del sistema si el usuario quiere elegir rápidamente
-  const activeUnit = useMemo(
-    () => units.find((u) => u.id === selectedMotoId) || units[0] || DEFAULT_UNITS[0],
+  // Unidad activa (null si todavía no hay motociclista designado)
+  const activeUnit = useMemo<MotoUnit | null>(
+    () => units.find((u) => u.id === selectedMotoId) || units[0] || null,
     [units, selectedMotoId]
   );
 
@@ -281,7 +309,17 @@ export default function MotoRoutesTab({
       return;
     }
 
-    const targetMotoId = selectedMotoId === 'all' ? (units[0]?.id || 'moto-1') : selectedMotoId;
+    if (!units.length) {
+      toast({
+        variant: 'destructive',
+        title: 'Sin motociclista asignado',
+        description: 'Primero asigna un usuario con puesto Motociclista en Gerencia o agrega una unidad con conductor.',
+      });
+      setShowAddUnit(true);
+      return;
+    }
+
+    const targetMotoId = selectedMotoId === 'all' || !selectedMotoId ? units[0].id : selectedMotoId;
     const newStop: MotoRouteStop = {
       id: `mstop-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       motoId: targetMotoId,
@@ -314,7 +352,7 @@ export default function MotoRoutesTab({
 
     toast({
       title: newStop.urgent ? '🚨 Entrega URGENTE asignada' : 'Cliente asignado a la moto ✓',
-      description: `${newStop.customerName} fue agregado a la ruta de ${activeUnit.name}.`,
+      description: `${newStop.customerName} fue agregado a la ruta de ${activeUnit?.name || 'Unidad asignada'}.`,
     });
   };
 
@@ -389,7 +427,7 @@ export default function MotoRoutesTab({
       return;
     }
     const lines = [
-      `*RUTA DE ENTREGAS — ${activeUnit.name}*`,
+      `*RUTA DE ENTREGAS — ${activeUnit?.name || 'Unidad asignada'}*`,
       `Recorrido estimado: ${routeStats.totalKm} km (${pending.length} parada(s) pendiente(s))`,
       '',
       ...pending.map((st, idx) => {
@@ -398,7 +436,7 @@ export default function MotoRoutesTab({
         return `${idx + 1}. ${tag}*${st.customerName}*\n   📍 ${st.address}${st.notes ? `\n   📝 ${st.notes}` : ''}\n   🗺️ ${mapsUrl}`;
       }),
     ];
-    const phoneDigits = (activeUnit.phone || '').replace(/[^0-9]/g, '');
+    const phoneDigits = (activeUnit?.phone || '').replace(/[^0-9]/g, '');
     const waUrl = phoneDigits
       ? `https://wa.me/${phoneDigits}?text=${encodeURIComponent(lines.join('\n'))}`
       : `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
@@ -649,24 +687,30 @@ export default function MotoRoutesTab({
             </div>
             <div>
               <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground block">
-                Seleccionar Motocicleta / Repartidor
+                Monitoreo y Planificación de Rutas (Sin rastreo GPS en vivo)
               </span>
               <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                <Select value={selectedMotoId} onValueChange={setSelectedMotoId}>
-                  <SelectTrigger className="w-60 h-9 text-xs font-bold rounded-xl">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all" className="text-xs font-bold">
-                      Todas las Motocicletas (Vista Flota)
-                    </SelectItem>
-                    {units.map((u) => (
-                      <SelectItem key={u.id} value={u.id} className="text-xs font-semibold">
-                        🏍️ {u.name} {u.plate ? `(${u.plate})` : ''}
+                {units.length === 0 ? (
+                  <span className="text-xs font-semibold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/30 px-3 py-1.5 rounded-xl">
+                    Sin motociclista designado — crea un usuario con puesto Motociclista o agrega una unidad
+                  </span>
+                ) : (
+                  <Select value={selectedMotoId || 'all'} onValueChange={setSelectedMotoId}>
+                    <SelectTrigger className="w-60 h-9 text-xs font-bold rounded-xl">
+                      <SelectValue placeholder="Seleccionar unidad..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all" className="text-xs font-bold">
+                        Todas las Unidades ({units.length})
                       </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                      {units.map((u) => (
+                        <SelectItem key={u.id} value={u.id} className="text-xs font-semibold">
+                          🏍️ {u.name} {u.plate ? `(${u.plate})` : ''}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
                 <Button
                   type="button"
                   size="sm"
@@ -674,7 +718,7 @@ export default function MotoRoutesTab({
                   onClick={() => setShowAddUnit((v) => !v)}
                   className="h-9 rounded-xl text-xs font-bold gap-1"
                 >
-                  <Plus size={13} /> Nueva Moto
+                  <Plus size={13} /> Asignar Moto
                 </Button>
               </div>
             </div>
@@ -814,7 +858,7 @@ export default function MotoRoutesTab({
           <div className="bg-card border border-border rounded-2xl p-3.5 shadow-sm space-y-2.5">
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-black uppercase tracking-wider text-foreground flex items-center gap-1.5">
-                <Plus size={14} className="text-red-600" /> Asignar Cliente a {selectedMotoId === 'all' ? 'Moto 1' : activeUnit.name}
+                <Plus size={14} className="text-red-600" /> Asignar Cliente a {selectedMotoId === 'all' ? (activeUnit?.name || 'Unidad') : (activeUnit?.name || 'Unidad')}
               </h4>
               <button
                 type="button"

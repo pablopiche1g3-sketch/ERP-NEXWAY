@@ -696,10 +696,29 @@ export default function PrintDesignerTab() {
             </Select>
           </div>
 
-          <div className="md:col-span-3 flex items-center justify-between gap-2 p-2.5 rounded-xl bg-muted/40 border border-border">
+          <div className="md:col-span-2 space-y-1">
+            <Label className="text-[10px] font-black uppercase text-muted-foreground">Copias Ticket</Label>
+            <Select
+              value={String(printerSettings.ticketCopies || 1)}
+              onValueChange={v => setPrinterSettings(prev => ({ ...prev, ticketCopies: Math.max(1, Math.min(5, Number(v) || 1)) }))}
+            >
+              <SelectTrigger className="h-9 rounded-xl text-xs font-bold">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="1" className="text-xs">1 copia (Solo Original)</SelectItem>
+                <SelectItem value="2" className="text-xs">2 copias (Original + Copia)</SelectItem>
+                <SelectItem value="3" className="text-xs">3 copias</SelectItem>
+                <SelectItem value="4" className="text-xs">4 copias</SelectItem>
+                <SelectItem value="5" className="text-xs">5 copias</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="md:col-span-2 flex items-center justify-between gap-2 p-2.5 rounded-xl bg-muted/40 border border-border">
             <div>
-              <span className="text-[11px] font-bold text-foreground block leading-tight">Auto-imprimir al vender</span>
-              <span className="text-[9px] text-muted-foreground">Dispara impresión inmediata</span>
+              <span className="text-[11px] font-bold text-foreground block leading-tight">Auto-imprimir</span>
+              <span className="text-[9px] text-muted-foreground">Al completar venta</span>
             </div>
             <Switch
               checked={printerSettings.autoPrintOnSale}
@@ -707,16 +726,71 @@ export default function PrintDesignerTab() {
             />
           </div>
 
-          <div className="md:col-span-3 flex items-center justify-between gap-2 p-2.5 rounded-xl bg-muted/40 border border-border">
+          <div className="md:col-span-2 flex items-center justify-between gap-2 p-2.5 rounded-xl bg-muted/40 border border-border">
             <div>
               <span className="text-[11px] font-bold text-foreground block leading-tight">Directa sin diálogo</span>
-              <span className="text-[9px] text-muted-foreground">Usa agente local (puerto 8000)</span>
+              <span className="text-[9px] text-muted-foreground">Agente local :8000</span>
             </div>
             <Switch
               checked={printerSettings.silentPrintViaLocalAgent}
               onCheckedChange={checked => setPrinterSettings(prev => ({ ...prev, silentPrintViaLocalAgent: checked }))}
             />
           </div>
+        </div>
+      </div>
+
+      {/* GALERÍA DE ESTILOS EJECUTIVOS NEXWAY / HACIENDA VER. 2 */}
+      <div className="bg-card border border-border rounded-2xl p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <span className="text-xs font-black text-foreground uppercase tracking-wide block">
+            Nivel de Diseño de Factura / Plantillas Rápidas
+          </span>
+          <span className="text-[10.5px] text-muted-foreground">
+            Aplica un estilo profesional en 1 clic (el formato Carta predeterminado ya usa estructura oficial Hacienda Ver. 2 con QR y Valor en Letras).
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { id: 'mh_nexway', label: 'NexWay Fiscal MH Pro', color: '#1e3a8a', bg: '#eef2ff', font: 'Inter' as const },
+            { id: 'mh_classic', label: 'Clásico Hacienda Ver. 2', color: '#0f172a', bg: '#f8fafc', font: 'Roboto' as const },
+            { id: 'corp_modern', label: 'Corporativo Moderno', color: '#4f46e5', bg: '#f5f3ff', font: 'Montserrat' as const },
+            { id: 'minimal', label: 'Minimalista Boutique', color: '#18181b', bg: '#ffffff', font: 'Inter' as const },
+          ].map((preset) => (
+            <Button
+              key={preset.id}
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                commitTemplateChange(
+                  (tpl) => ({
+                    ...tpl,
+                    accentColor: preset.color,
+                    blocks: tpl.blocks.map((b) => ({
+                      ...b,
+                      fontFamily: preset.font,
+                      color: b.type === 'title_banner' ? '#ffffff' : preset.color,
+                      bgColor:
+                        b.type === 'title_banner'
+                          ? preset.color
+                          : b.type === 'totals'
+                          ? preset.bg
+                          : b.bgColor,
+                    })),
+                  }),
+                  true
+                );
+                toast({
+                  title: `Estilo "${preset.label}" aplicado`,
+                  description: 'Revisa la vista previa y presiona Guardar para aplicarlo a tus documentos.',
+                });
+              }}
+              className="h-8 text-[11px] font-bold rounded-xl gap-1.5"
+            >
+              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: preset.color }} />
+              {preset.label}
+            </Button>
+          ))}
         </div>
       </div>
 

@@ -224,6 +224,8 @@ export function GlobalInboxDrawer() {
     }
   };
 
+  const [compactFab, setCompactFab] = useState(false);
+
   const hasUrgentOpen = useMemo(
     () => visibleThreads.some((t) => !isThreadClosed(t.status) && t.priority === 'URGENTE'),
     [visibleThreads]
@@ -233,7 +235,49 @@ export function GlobalInboxDrawer() {
 
   return (
     <>
-      {/* Overlay + Drawer Lateral Derecho (disparado desde el icono compacto de Mi Buzón en cada módulo y en la barra lateral) */}
+      {/* Botón flotante persistente de Mi Buzón siempre visible en todos los módulos */}
+      {!isOpen && (
+        <div className="fixed bottom-5 right-5 z-[90] print:hidden flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openInbox()}
+            title="Abrir Mi Buzón (Operaciones, Aprobaciones y Notificaciones)"
+            className={`group relative flex items-center gap-2 rounded-full shadow-2xl border transition-all active:scale-95 ${
+              compactFab ? 'h-12 w-12 justify-center p-0' : 'h-11 px-4'
+            } ${
+              hasUrgentOpen
+                ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-400/50 shadow-rose-600/30'
+                : 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-400/40 shadow-indigo-600/30'
+            }`}
+          >
+            <Inbox size={17} className="shrink-0" />
+            {!compactFab && (
+              <span className="text-xs font-black tracking-wide whitespace-nowrap">Mi Buzón</span>
+            )}
+            {totalActionableCount > 0 && (
+              <span
+                className={`inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-[10px] font-black rounded-full ${
+                  hasUrgentOpen
+                    ? 'bg-white text-rose-600 animate-pulse'
+                    : 'bg-amber-400 text-slate-950'
+                } ${compactFab ? 'absolute -top-1 -right-1' : ''}`}
+              >
+                {totalActionableCount > 99 ? '99+' : totalActionableCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCompactFab((v) => !v)}
+            title={compactFab ? 'Expandir botón Mi Buzón' : 'Minimizar a ícono'}
+            className="h-7 w-7 rounded-full bg-card/90 backdrop-blur border border-border text-muted-foreground hover:text-foreground shadow-md flex items-center justify-center text-[10px] font-black"
+          >
+            {compactFab ? '‹' : '›'}
+          </button>
+        </div>
+      )}
+
+      {/* Overlay + Drawer Lateral Derecho */}
       {isOpen && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[2px] animate-in fade-in duration-150">
           <div className="flex-1" onClick={closeInbox} />

@@ -152,7 +152,7 @@ export default function CRMPage() {
       setMapSubTab(st);
     }
   }, []);
-  const [crmSellers, setCrmSellers] = useState<{ id: string; full_name: string; email: string }[]>([]);
+  const [crmSellers, setCrmSellers] = useState<{ id: string; full_name: string; email: string; role?: string }[]>([]);
   const [crmBranches, setCrmBranches] = useState<{ id: string; name: string }[]>([]);
   const [selectedRouteSeller, setSelectedRouteSeller] = useState<string>('all');
   const [focusedStopId, setFocusedStopId] = useState<string | null>(null);
@@ -276,7 +276,7 @@ export default function CRMPage() {
         supabase.from('sales_items').select('sku, sales!inner(created_at, status)').neq('sales.status', 'CANCELADA').gte('sales.created_at', limit30d.toISOString()).limit(500)
       ]);
 
-      setCrmSellers(usersList.map(u => ({ id: u.id, full_name: u.full_name, email: u.email })));
+      setCrmSellers(usersList.map(u => ({ id: u.id, full_name: u.full_name, email: u.email, role: u.role })));
       setCrmBranches((branchesRes.data || []).map((b: any) => ({ id: b.id, name: b.name })));
       setOpportunities(oppsRes.data || []);
       const custs = custsRes.data || [];
@@ -814,7 +814,7 @@ export default function CRMPage() {
             </TabsTrigger>
             {isTabVisible('rutas_moto') && (
               <TabsTrigger data-tour-id="tab-mapa" value="mapa" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <Navigation size={14} /> 6. Mapa de Rutas
+                <Navigation size={14} /> 6. Monitoreo de Rutas y Mapa
               </TabsTrigger>
             )}
           </TabsList>
