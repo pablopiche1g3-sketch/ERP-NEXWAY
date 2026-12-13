@@ -5,9 +5,19 @@ import dynamic from 'next/dynamic';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import PurchasesTab from './components/PurchasesTab';
 import type { PurchaseOrderRecord } from './components/OrdersTab';
+import type { FormalPurchaseOrder } from '@/lib/procurement-flow';
 import { Truck, Loader2 } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { ModeToggle } from '@/components/mode-toggle';
+
+const ProcurementHubTab = dynamic(() => import('./components/ProcurementHubTab'), {
+  ssr: false,
+  loading: () => (
+    <div className="py-16 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+      <Loader2 className="h-4 w-4 animate-spin text-teal-500" /> Cargando Circuito Oficial de Pedidos y OC...
+    </div>
+  ),
+});
 
 const OrdersTab = dynamic(() => import('./components/OrdersTab'), {
   ssr: false,
@@ -39,9 +49,10 @@ const FiscalSpecialDocsTab = dynamic(() => import('./components/FiscalSpecialDoc
 function ComprasContent() {
   const searchParams = useSearchParams();
   const queryTab = searchParams.get('tab');
-  const [activeTab, setActiveTab] = useState(queryTab || 'registro');
+  const [activeTab, setActiveTab] = useState(queryTab || 'circuito');
   const [pendingImportedDte, setPendingImportedDte] = useState<any | null>(null);
   const [pendingPurchaseOrder, setPendingPurchaseOrder] = useState<PurchaseOrderRecord | null>(null);
+  const [pendingFormalPo, setPendingFormalPo] = useState<FormalPurchaseOrder | null>(null);
 
   useEffect(() => {
     if (queryTab) setActiveTab(queryTab);
@@ -54,6 +65,11 @@ function ComprasContent() {
 
   const handleReceiveOrderToPurchase = (order: PurchaseOrderRecord) => {
     setPendingPurchaseOrder(order);
+    setActiveTab('registro');
+  };
+
+  const handleReceiveFormalPoToPurchase = (po: FormalPurchaseOrder) => {
+    setPendingFormalPo(po);
     setActiveTab('registro');
   };
 
@@ -76,16 +92,22 @@ function ComprasContent() {
           <div className="flex items-center gap-2">
             <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-9 rounded-xl gap-1">
               <TabsTrigger
+                value="circuito"
+                className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-teal-600 data-[state=active]:text-white transition-all"
+              >
+                Circuito Pedidos & OC
+              </TabsTrigger>
+              <TabsTrigger
                 value="registro"
                 className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
               >
-                Registro de Compra
+                Recepción / Compra
               </TabsTrigger>
               <TabsTrigger
                 value="ordenes"
                 className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
               >
-                Orden de Compra
+                OC Rápida
               </TabsTrigger>
               <TabsTrigger
                 value="gmail"
@@ -104,12 +126,17 @@ function ComprasContent() {
           </div>
         </div>
 
+        <TabsContent value="circuito" className="m-0 outline-none w-full">
+          <ProcurementHubTab onReceiveFormalPo={handleReceiveFormalPoToPurchase} />
+        </TabsContent>
         <TabsContent value="registro" className="m-0 outline-none w-full">
           <PurchasesTab
             initialImportedDte={pendingImportedDte}
             onConsumeImportedDte={() => setPendingImportedDte(null)}
             initialPurchaseOrder={pendingPurchaseOrder}
             onConsumePurchaseOrder={() => setPendingPurchaseOrder(null)}
+            initialFormalPo={pendingFormalPo}
+            onConsumeFormalPo={() => setPendingFormalPo(null)}
           />
         </TabsContent>
         <TabsContent value="ordenes" className="m-0 outline-none w-full">

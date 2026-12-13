@@ -63,6 +63,16 @@ import {
 } from '@/lib/supplier-credit';
 import { useBms } from '@/contexts/BmsContext';
 import type { PurchaseOrderRecord } from './OrdersTab';
+import { verifySecurityPin } from '@/lib/credit-authorization';
+import { logAuditEvent } from '@/lib/audit-trail';
+import { loadPrintBranding } from '@/lib/print-engine';
+import {
+  FormalPurchaseOrder,
+  PROCUREMENT_UPDATED_EVENT,
+  downloadFormalPoPdf,
+  loadFormalPurchaseOrders,
+  recordPurchaseOrderReception,
+} from '@/lib/procurement-flow';
 
 interface PurchaseItem {
   id: string;
@@ -80,13 +90,17 @@ interface PurchasesTabProps {
   onConsumeImportedDte?: () => void;
   initialPurchaseOrder?: PurchaseOrderRecord | null;
   onConsumePurchaseOrder?: () => void;
+  initialFormalPo?: FormalPurchaseOrder | null;
+  onConsumeFormalPo?: () => void;
 }
 
 export default function PurchasesTab({
   initialImportedDte,
   onConsumeImportedDte,
   initialPurchaseOrder,
-  onConsumePurchaseOrder
+  onConsumePurchaseOrder,
+  initialFormalPo,
+  onConsumeFormalPo,
 }: PurchasesTabProps = {}) {
   const router = useRouter();
   const { toast } = useToast();
@@ -124,6 +138,116 @@ export default function PurchasesTab({
   const [supplierBalancesMap, setSupplierBalancesMap] = useState<Record<string, number>>({});
   const [showPendingInvoicesList, setShowPendingInvoicesList] = useState(false);
   const [pendingPurchasesList, setPendingPurchasesList] = useState<any[]>([]);
+
+  // Regla de Rigor: OC Aprobada/Enviada obligatoria + Cruce 3 Vías + Excepción Urgente con PIN
+  const [openFormalPos, setOpenFormalPos] = useState<FormalPurchaseOrder[]>([]);
+  const [linkedFormalPo, setLinkedFormalPo] = useState<FormalPurchaseOrder | null>(null);
+  const [discrepancyFlags, setDiscrepancyFlags] = useState<Record<string, { flag: boolean; note: string }>>({});
+  const [noPoOverrideAuth, setNoPoOverrideAuth] = useState<{ authorizedBy: string; reason: string } | null>(null);
+  const [isNoPoModalOpen, setIsNoPoModalOpen] = useState(false);
+  const [noPoPin, setNoPoPin] = useState('');
+  const [noPoReason, setNoPoReason] = useState('');
+  const [verifyingNoPoPin, setVerifyingNoPoPin] = useState(false);
+
+  const refreshOpenFormalPos = async () => {
+    const allPos = await loadFormalPurchaseOrders();
+    setOpenFormalPos(
+      allPos.filter(
+        (p) => p.status === 'APROBADA' || p.status === 'ENVIADA' || p.status === 'RECIBIDA_PARCIAL'
+      )
+    );
+  };
+
+  useEffect(() => {
+    void refreshOpenFormalPos();
+    const onUpd = () => {
+      void refreshOpenFormalPos();
+    };
+    window.addEventListener(PROCUREMENT_UPDATED_EVENT, onUpd);
+    return () => window.removeEventListener(PROCUREMENT_UPDATED_EVENT, onUpd);
+  }, []);
+
+  const applyFormalPoToForm = (po: FormalPurchaseOrder) => {
+    setLinkedFormalPo(po);
+    setNoPoOverrideAuth(null);
+    setPedidoId(po.po_number);
+    setSupplierName(po.supplier_name);
+    if (po.destination_warehouse) setWarehouse(po.destination_warehouse);
+    if (po.payment_terms && po.payment_terms.toLowerCase().includes('créd')) {
+      setPaymentMethod('Credito');
+      const m = /(\d+)/.exec(po.payment_terms);
+      if (m) setCreditDays(Number(m[1]));
+    }
+    const mappedItems: PurchaseItem[] = po.items
+      .map((it, idx) => {
+        const remaining = Math.max(0, Number((it.ordered_qty - it.received_qty).toFixed(2)));
+        return {
+          id: `po-item-${it.id || idx}-${Date.now()}`,
+          sku: it.sku,
+          name: it.description,
+          quantity: remaining > 0 ? remaining : it.ordered_qty,
+          cost: it.agreed_unit_cost,
+        };
+      })
+      .filter((it) => it.quantity > 0);
+    if (mappedItems.length > 0 && purchaseItems.length === 0) {
+      setPurchaseItems(mappedItems);
+    }
+    setDiscrepancyFlags({});
+  };
+
+  useEffect(() => {
+    if (!initialFormalPo) return;
+    applyFormalPoToForm(initialFormalPo);
+    toast({
+      title: `OC ${initialFormalPo.po_number} vinculada para Cruce 3 Vías`,
+      description: 'Verifica el conteo físico y los costos del DTE contra los valores congelados de la OC.',
+    });
+    if (onConsumeFormalPo) onConsumeFormalPo();
+  }, [initialFormalPo]);
+
+  const handleConfirmNoPoOverride = async () => {
+    const cleanReason = noPoReason.trim();
+    if (cleanReason.length < 8) {
+      toast({
+        variant: 'destructive',
+        title: 'Motivo obligatorio',
+        description: 'Justifica por qué se ingresa esta compra urgente sin Orden de Compra (mín. 8 caracteres).',
+      });
+      return;
+    }
+    setVerifyingNoPoPin(true);
+    try {
+      const check = await verifySecurityPin(noPoPin.trim());
+      if (!check.valid) {
+        toast({
+          variant: 'destructive',
+          title: 'PIN de Gerencia inválido',
+          description: 'Solo Gerencia / Encargado autorizado puede aprobar un ingreso urgente sin OC.',
+        });
+        return;
+      }
+      const authorizedBy = check.authorizedByName || check.authorizedByEmail || 'Gerencia (PIN)';
+      setNoPoOverrideAuth({ authorizedBy, reason: cleanReason });
+      setIsNoPoModalOpen(false);
+      setNoPoPin('');
+      await logAuditEvent({
+        module: 'COMPRAS',
+        action: 'COMPRA_URGENTE_SIN_OC',
+        entity: docNumber || supplierName || 'Ingreso sin OC',
+        summary: `Excepción autorizada sin Orden de Compra para ${supplierName || 'Proveedor'} ($${totalPurchase.toFixed(2)})`,
+        userEmail: enteredBy || 'Compras',
+        severity: 'CRITICAL',
+        metadata: { authorizedBy, reason: cleanReason },
+      });
+      toast({
+        title: 'Excepción sin OC autorizada 🔐',
+        description: `Aprobado por ${authorizedBy} y registrado en Bitácora. Ya puedes finalizar el ingreso.`,
+      });
+    } finally {
+      setVerifyingNoPoPin(false);
+    }
+  };
 
   // Autorización para crear automáticamente proveedor faltante desde JSON DTE
   const [pendingJsonSupplier, setPendingJsonSupplier] = useState<{
@@ -1316,6 +1440,17 @@ export default function PurchasesTab({
       return;
     }
 
+    // REGLA DE RIGOR ("Cero Pedidos Verbales"): exigir OC Aprobada/Enviada al cerrar recepción (salvo excepción autorizada con PIN)
+    if (status === 'CERRADA' && !editingPurchaseId && !linkedFormalPo && !noPoOverrideAuth) {
+      toast({
+        variant: 'destructive',
+        title: 'Orden de Compra Obligatoria (De Rigor)',
+        description: 'Vincula una OC Aprobada/Enviada arriba o solicita autorización "Ingreso urgente sin OC" con PIN de Gerencia.',
+      });
+      setIsNoPoModalOpen(true);
+      return;
+    }
+
     setLoading(true);
     try {
       const selectedSup = suppliers.find(s => s.name === supplierName);
@@ -1546,6 +1681,58 @@ export default function PurchasesTab({
               .from('supplier_orders')
               .update({ status: 'RECIBIDA' })
               .eq('code', pedidoId.trim());
+          }
+
+          // Cruce 3 Vías en Orden de Compra Formal (OC-YYYY-NNNN): actualizar cantidades recibidas, discrepancias y retención CXP
+          if (linkedFormalPo && purchaseIdToUse) {
+            const matchLines = linkedFormalPo.items.map((poIt) => {
+              const matchedEntered = purchaseItems.find(
+                (pi) => String(pi.sku || '').trim().toUpperCase() === poIt.sku.toUpperCase()
+              );
+              const recQty = matchedEntered ? Number(matchedEntered.quantity || 0) : 0;
+              const dteCost = matchedEntered ? Number(matchedEntered.cost || 0) : poIt.agreed_unit_cost;
+              const manualFlag = discrepancyFlags[poIt.sku.toUpperCase()];
+              const autoPriceDiff =
+                matchedEntered && Math.abs(dteCost - poIt.agreed_unit_cost) > 0.01;
+              const autoQtyDiff = recQty > 0 && recQty !== Number((poIt.ordered_qty - poIt.received_qty).toFixed(2));
+              const isFlagged = Boolean(manualFlag?.flag || autoPriceDiff);
+              const noteParts: string[] = [];
+              if (manualFlag?.note?.trim()) noteParts.push(manualFlag.note.trim());
+              if (autoPriceDiff) {
+                noteParts.push(`Costo DTE $${dteCost.toFixed(2)} vs OC $${poIt.agreed_unit_cost.toFixed(2)}`);
+              }
+              if (autoQtyDiff && !manualFlag?.note) {
+                noteParts.push(`Recibido ${recQty} vs Ped. ${poIt.ordered_qty}`);
+              }
+              return {
+                poItemId: poIt.id,
+                sku: poIt.sku,
+                receivedQty: recQty,
+                dteUnitCost: dteCost,
+                discrepancyFlag: isFlagged,
+                discrepancyNote: noteParts.join(' · '),
+              };
+            });
+
+            const recRes = await recordPurchaseOrderReception(
+              linkedFormalPo,
+              matchLines,
+              purchaseIdToUse,
+              enteredBy || 'Compras'
+            );
+            if (recRes.hasDiscrepancy) {
+              toast({
+                variant: 'destructive',
+                title: `Discrepancia registrada en ${linkedFormalPo.po_number}`,
+                description: 'Se ingresó el stock físico real y se marcó la CXP en revisión/retención para exigir Nota de Crédito.',
+              });
+            }
+            setLinkedFormalPo(null);
+            setDiscrepancyFlags({});
+            setNoPoOverrideAuth(null);
+            void refreshOpenFormalPos();
+          } else if (noPoOverrideAuth) {
+            setNoPoOverrideAuth(null);
           }
 
           const { data: openOrders } = await supabase
@@ -1973,6 +2160,211 @@ export default function PurchasesTab({
         </div>
 
         <TabsContent value="registro" className="m-0 outline-none w-full space-y-3">
+          {/* REGLA DE RIGOR: VINCULAR ORDEN DE COMPRA APROBADA/ENVIADA + CRUCE 3 VÍAS (FÍSICO vs OC + DTE) */}
+          <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/[0.04] p-3.5 space-y-3 shadow-sm">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              <div className="space-y-0.5">
+                <div className="text-[11px] font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                  🛡️ Paso 4 · Recepción con Orden de Compra de Rigor (Cruce 3 Vías: Físico vs OC + DTE)
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {linkedFormalPo
+                    ? `Vinculada a ${linkedFormalPo.po_number} (${linkedFormalPo.supplier_name}) · Aprobada por ${linkedFormalPo.approved_by || 'PIN'}.`
+                    : noPoOverrideAuth
+                    ? `⚠️ Excepción Urgente sin OC autorizada por ${noPoOverrideAuth.authorizedBy} (${noPoOverrideAuth.reason}).`
+                    : 'Vincula una OC Aprobada/Enviada para validar cantidades y costos pactados antes de afectar Kárdex y CXP.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Select
+                  value={linkedFormalPo?.id || '__none'}
+                  onValueChange={(val) => {
+                    if (val === '__none') {
+                      setLinkedFormalPo(null);
+                      return;
+                    }
+                    const found = openFormalPos.find((p) => p.id === val);
+                    if (found) applyFormalPoToForm(found);
+                  }}
+                >
+                  <SelectTrigger className="h-8 w-64 text-xs font-bold rounded-xl bg-background">
+                    <SelectValue placeholder="Vincular OC Aprobada/Enviada..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none" className="text-xs">-- Sin OC vinculada --</SelectItem>
+                    {openFormalPos.map((po) => (
+                      <SelectItem key={po.id} value={po.id} className="text-xs font-semibold">
+                        {po.po_number} · {po.supplier_name} (${po.total.toFixed(2)} · {po.status})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                {linkedFormalPo && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      const b = await loadPrintBranding('purchases');
+                      await downloadFormalPoPdf(linkedFormalPo, b);
+                    }}
+                    className="h-8 rounded-xl text-xs font-bold"
+                    title="Descargar PDF de respaldo enviado al proveedor"
+                  >
+                    📄 Ver PDF Respaldo OC
+                  </Button>
+                )}
+
+                {!linkedFormalPo && !noPoOverrideAuth && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setIsNoPoModalOpen(true)}
+                    className="h-8 rounded-xl text-[11px] font-bold border-amber-500/40 text-amber-700 dark:text-amber-300 bg-amber-500/10"
+                  >
+                    🔐 Ingreso urgente sin OC (PIN)
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {/* Tabla Comparativa 3 Vías cuando hay OC vinculada */}
+            {linkedFormalPo && (
+              <div className="rounded-xl border border-border bg-card overflow-x-auto">
+                <table className="w-full text-[11px]">
+                  <thead className="bg-muted/40 border-b border-border text-[9.5px] font-black uppercase text-muted-foreground">
+                    <tr>
+                      <th className="text-left px-3 py-2">SKU / Producto</th>
+                      <th className="text-right px-2 py-2">Pedido OC</th>
+                      <th className="text-right px-2 py-2">Recibido Hoy</th>
+                      <th className="text-right px-2 py-2">Costo OC</th>
+                      <th className="text-right px-2 py-2">Costo DTE</th>
+                      <th className="text-left px-3 py-2">Control Discrepancia (Error Proveedor)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50">
+                    {linkedFormalPo.items.map((poIt) => {
+                      const skuUp = poIt.sku.toUpperCase();
+                      const entered = purchaseItems.find(
+                        (pi) => String(pi.sku || '').trim().toUpperCase() === skuUp
+                      );
+                      const recToday = entered ? Number(entered.quantity || 0) : 0;
+                      const dteCost = entered ? Number(entered.cost || 0) : 0;
+                      const priceDiff = entered ? Math.abs(dteCost - poIt.agreed_unit_cost) > 0.01 : false;
+                      const qtyDiff = recToday !== Number((poIt.ordered_qty - poIt.received_qty).toFixed(2));
+                      const manual = discrepancyFlags[skuUp] || { flag: false, note: '' };
+                      const flagged = manual.flag || priceDiff;
+                      return (
+                        <tr key={poIt.id} className={flagged ? 'bg-rose-500/10' : ''}>
+                          <td className="px-3 py-1.5">
+                            <span className="font-mono font-bold text-indigo-600 mr-1.5">{poIt.sku}</span>
+                            <span className="font-semibold">{poIt.description}</span>
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-mono font-bold">
+                            {poIt.ordered_qty}
+                            {poIt.received_qty > 0 && (
+                              <span className="block text-[9px] text-muted-foreground">Prev: {poIt.received_qty}</span>
+                            )}
+                          </td>
+                          <td className={`px-2 py-1.5 text-right font-mono font-black ${qtyDiff ? 'text-amber-600' : 'text-emerald-600'}`}>
+                            {recToday}
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-mono">${poIt.agreed_unit_cost.toFixed(2)}</td>
+                          <td className={`px-2 py-1.5 text-right font-mono font-bold ${priceDiff ? 'text-rose-600' : ''}`}>
+                            {entered ? `$${dteCost.toFixed(2)}` : '—'}
+                          </td>
+                          <td className="px-3 py-1.5">
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDiscrepancyFlags((prev) => ({
+                                    ...prev,
+                                    [skuUp]: { flag: !flagged, note: manual.note },
+                                  }))
+                                }
+                                className={`px-2 py-0.5 rounded-full text-[9.5px] font-black border shrink-0 ${
+                                  flagged
+                                    ? 'bg-rose-600 text-white border-rose-600'
+                                    : 'bg-muted text-muted-foreground border-border hover:text-foreground'
+                                }`}
+                              >
+                                {flagged ? '⚠️ DISCREPANCIA' : 'Marcar Error'}
+                              </button>
+                              {flagged && (
+                                <Input
+                                  value={manual.note}
+                                  onChange={(e) =>
+                                    setDiscrepancyFlags((prev) => ({
+                                      ...prev,
+                                      [skuUp]: { flag: true, note: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="Detalle reclamo / solicitar NC..."
+                                  className="h-6 text-[10.5px] rounded-lg"
+                                />
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Modal Excepción Controlada: Ingreso Urgente sin OC (PIN de Gerencia + Motivo en Auditoría) */}
+          <Dialog open={isNoPoModalOpen} onOpenChange={setIsNoPoModalOpen}>
+            <DialogContent className="max-w-md rounded-2xl">
+              <DialogHeader>
+                <DialogTitle className="text-base font-black text-amber-600">
+                  Excepción: Ingreso Urgente sin Orden de Compra
+                </DialogTitle>
+                <DialogDescription className="text-xs">
+                  Por regla de rigor, toda compra debe vincularse a una OC aprobada. Para autorizar una compra urgente sin OC se requiere PIN de Gerencia y justificación en Bitácora.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3 py-2">
+                <div className="space-y-1">
+                  <Label className="text-xs font-bold uppercase text-muted-foreground">Motivo de Urgencia *</Label>
+                  <Input
+                    value={noPoReason}
+                    onChange={(e) => setNoPoReason(e.target.value)}
+                    placeholder="Ej: Compra de emergencia en ruta para proyecto hoy..."
+                    className="h-9 text-xs rounded-xl"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-bold uppercase text-amber-700 dark:text-amber-300">
+                    PIN de Gerencia / Encargado *
+                  </Label>
+                  <Input
+                    type="password"
+                    value={noPoPin}
+                    onChange={(e) => setNoPoPin(e.target.value)}
+                    placeholder="Ingrese PIN de autorización..."
+                    className="h-10 font-mono rounded-xl"
+                  />
+                </div>
+              </div>
+              <DialogFooter className="gap-2">
+                <Button variant="outline" size="sm" onClick={() => setIsNoPoModalOpen(false)}>Cancelar</Button>
+                <Button
+                  size="sm"
+                  disabled={verifyingNoPoPin}
+                  onClick={handleConfirmNoPoOverride}
+                  className="bg-amber-600 hover:bg-amber-700 text-white font-bold"
+                >
+                  {verifyingNoPoPin ? 'Validando...' : 'Autorizar Excepción'}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
           {/* AVISO DE AUTORIZACIÓN PARA CREAR PROVEEDOR NUEVO DESDE JSON DTE */}
           {pendingJsonSupplier && (
             <div className="rounded-2xl border-2 border-amber-500/50 bg-amber-50/70 dark:bg-amber-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">

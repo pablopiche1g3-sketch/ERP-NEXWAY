@@ -1,0 +1,971 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Building2,
+  CheckCircle2,
+  ClipboardList,
+  Download,
+  FileCheck2,
+  Loader2,
+  Lock,
+  Mail,
+  MessageCircle,
+  PackageCheck,
+  RefreshCw,
+  ShieldCheck,
+  Store,
+  Warehouse,
+} from 'lucide-react';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Badge } from '@/components/ui/badge';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { supabase } from '@/supabase/client';
+import { useUser } from '@/supabase/use-user';
+import { useToast } from '@/hooks/use-toast';
+import { loadPrintBranding } from '@/lib/print-engine';
+import { sendDocumentEmailClient } from '@/lib/mail/client-mail';
+import ProcurementRequisitionSheet from '@/components/ProcurementRequisitionSheet';
+import {
+  FormalPurchaseOrder,
+  PROCUREMENT_UPDATED_EVENT,
+  RequisitionItemRecord,
+  approvePurchaseOrderWithPin,
+  createFormalPurchaseOrder,
+  downloadFormalPoPdf,
+  loadFormalPurchaseOrders,
+  loadRequisitionItems,
+  markPurchaseOrderSent,
+  updateDraftPurchaseOrderItems,
+} from '@/lib/procurement-flow';
+
+interface ProcurementHubTabProps {
+  onReceiveFormalPo: (po: FormalPurchaseOrder) => void;
+}
+
+export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubTabProps) {
+  const { user, branchId } = useUser();
+  const { toast } = useToast();
+
+  const [loading, setLoading] = useState(true);
+  const [reqItems, setReqItems] = useState<RequisitionItemRecord[]>([]);
+  const [pos, setPos] = useState<FormalPurchaseOrder[]>([]);
+  const [suppliers, setSuppliers] = useState<any[]>([]);
+  const [warehouses, setWarehouses] = useState<any[]>([]);
+  const [activeStepView, setActiveStepView] = useState<'hojas' | 'borradores' | 'envio' | 'recepcion'>('hojas');
+  const [showSalaSheetModal, setShowSalaSheetModal] = useState(false);
+
+  // Edición de costos/cantidades en OC BORRADOR y Modal de Aprobación con PIN
+  const [editingPo, setEditingPo] = useState<FormalPurchaseOrder | null>(null);
+  const [draftEdits, setDraftEdits] = useState<
+    Record<string, { ordered_qty: number; agreed_unit_cost: number; presentation: string }>
+  >({});
+  const [savingDraft, setSavingDraft] = useState(false);
+
+  const [approvingPo, setApprovingPo] = useState<FormalPurchaseOrder | null>(null);
+  const [approvalPin, setApprovalPin] = useState('');
+  const [approvingLoading, setApprovingLoading] = useState(false);
+
+  const [busyPoActionId, setBusyPoActionId] = useState<string | null>(null);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [reqs, poList, supRes, whRes] = await Promise.all([
+        loadRequisitionItems(),
+        loadFormalPurchaseOrders(),
+        supabase.from('suppliers').select('id, name, nit, email, phone').order('name').limit(300),
+        supabase.from('warehouses').select('id, name').order('name'),
+      ]);
+      setReqItems(reqs);
+      setPos(poList);
+      setSuppliers(supRes.data || []);
+      setWarehouses(whRes.data || []);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+    const onUpd = () => {
+      void loadAll();
+    };
+    window.addEventListener(PROCUREMENT_UPDATED_EVENT, onUpd);
+    return () => window.removeEventListener(PROCUREMENT_UPDATED_EVENT, onUpd);
+  }, [loadAll]);
+
+  // Agrupación de líneas PENDIENTES por Proveedor (Bodega lado a lado con Sala de Ventas)
+  const pendingBySupplier = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        supplierName: string;
+        supplierObj: any | null;
+        bodega: RequisitionItemRecord[];
+        sala: RequisitionItemRecord[];
+      }
+    >();
+
+    reqItems
+      .filter((r) => r.status === 'PENDIENTE')
+      .forEach((r) => {
+        const key = (r.supplier_name || 'SIN PROVEEDOR ASIGNADO').trim();
+        if (!map.has(key)) {
+          const supObj =
+            suppliers.find((s) => s.id === r.supplier_id) ||
+            suppliers.find((s) => String(s.name || '').toLowerCase() === key.toLowerCase()) ||
+            null;
+          map.set(key, { supplierName: key, supplierObj: supObj, bodega: [], sala: [] });
+        }
+        const entry = map.get(key)!;
+        if (r.origin_area === 'BODEGA') entry.bodega.push(r);
+        else entry.sala.push(r);
+      });
+
+    return Array.from(map.values()).sort((a, b) => a.supplierName.localeCompare(b.supplierName));
+  }, [reqItems, suppliers]);
+
+  const counts = useMemo(() => {
+    const pendingReqs = reqItems.filter((r) => r.status === 'PENDIENTE').length;
+    const draftPos = pos.filter((p) => p.status === 'BORRADOR').length;
+    const readyToSend = pos.filter((p) => p.status === 'APROBADA').length;
+    const sentOrPartial = pos.filter((p) => p.status === 'ENVIADA' || p.status === 'RECIBIDA_PARCIAL').length;
+    return { pendingReqs, draftPos, readyToSend, sentOrPartial };
+  }, [reqItems, pos]);
+
+  const handleGeneratePoForSupplier = async (
+    group: {
+      supplierName: string;
+      supplierObj: any | null;
+      bodega: RequisitionItemRecord[];
+      sala: RequisitionItemRecord[];
+    },
+    scope: 'CONSOLIDADA' | 'BODEGA' | 'SALA_VENTAS'
+  ) => {
+    const selectedLines =
+      scope === 'BODEGA'
+        ? group.bodega
+        : scope === 'SALA_VENTAS'
+        ? group.sala
+        : [...group.bodega, ...group.sala];
+
+    if (selectedLines.length === 0) return;
+
+    // Consolidar por SKU dejando explícito cuánto va para Bodega y cuánto para Sala de Ventas
+    const skuMap = new Map<
+      string,
+      {
+        sku: string;
+        description: string;
+        presentation: string;
+        qty_bodega: number;
+        qty_sala: number;
+        ordered_qty: number;
+        agreed_unit_cost: number;
+        requisition_item_ids: string[];
+      }
+    >();
+
+    selectedLines.forEach((line) => {
+      const k = line.product_sku.toUpperCase();
+      const prev = skuMap.get(k);
+      const addBod = line.origin_area === 'BODEGA' ? line.requested_qty : 0;
+      const addSal = line.origin_area === 'SALA_VENTAS' ? line.requested_qty : 0;
+      if (!prev) {
+        skuMap.set(k, {
+          sku: k,
+          description: line.product_name,
+          presentation: line.presentation || 'Unidad',
+          qty_bodega: addBod,
+          qty_sala: addSal,
+          ordered_qty: addBod + addSal,
+          agreed_unit_cost: Number(line.estimated_unit_cost || 0),
+          requisition_item_ids: [line.id],
+        });
+      } else {
+        prev.qty_bodega += addBod;
+        prev.qty_sala += addSal;
+        prev.ordered_qty = prev.qty_bodega + prev.qty_sala;
+        prev.requisition_item_ids.push(line.id);
+        if (prev.agreed_unit_cost <= 0 && line.estimated_unit_cost > 0) {
+          prev.agreed_unit_cost = line.estimated_unit_cost;
+        }
+      }
+    });
+
+    const expDate = new Date();
+    expDate.setDate(expDate.getDate() + 5);
+
+    const res = await createFormalPurchaseOrder({
+      supplierId: group.supplierObj?.id || null,
+      supplierName: group.supplierObj?.name || group.supplierName,
+      supplierNit: group.supplierObj?.nit || null,
+      supplierEmail: group.supplierObj?.email || null,
+      supplierPhone: group.supplierObj?.phone || null,
+      destinationWarehouse: warehouses[0]?.name || 'Bodega Principal',
+      originScope: scope,
+      paymentTerms: 'Crédito 30 días',
+      expectedDate: expDate.toISOString().slice(0, 10),
+      includeIva: true,
+      createdBy: user?.email || 'Compras',
+      sucursalId:
+        branchId || (typeof window !== 'undefined' ? localStorage.getItem('active_branch_id') : null),
+      items: Array.from(skuMap.values()),
+    });
+
+    if (!res.ok || !res.po) {
+      toast({ variant: 'destructive', title: 'Error generando OC', description: res.error || 'Intenta nuevamente.' });
+      return;
+    }
+
+    toast({
+      title: `OC ${res.po.po_number} creada en BORRADOR`,
+      description: 'Revisa los costos pactados y valida con PIN para congelarla y enviarla.',
+    });
+    setActiveStepView('borradores');
+    await loadAll();
+  };
+
+  const openDraftEditor = (po: FormalPurchaseOrder) => {
+    setEditingPo(po);
+    const map: Record<string, { ordered_qty: number; agreed_unit_cost: number; presentation: string }> = {};
+    po.items.forEach((it) => {
+      map[it.id] = {
+        ordered_qty: it.ordered_qty,
+        agreed_unit_cost: it.agreed_unit_cost,
+        presentation: it.presentation || 'Unidad',
+      };
+    });
+    setDraftEdits(map);
+  };
+
+  const handleSaveDraftEdits = async () => {
+    if (!editingPo) return;
+    setSavingDraft(true);
+    try {
+      const payload = editingPo.items.map((it) => ({
+        id: it.id,
+        ordered_qty: Math.max(0.01, Number(draftEdits[it.id]?.ordered_qty ?? it.ordered_qty)),
+        agreed_unit_cost: Math.max(0, Number(draftEdits[it.id]?.agreed_unit_cost ?? it.agreed_unit_cost)),
+        presentation: draftEdits[it.id]?.presentation || it.presentation || 'Unidad',
+      }));
+      const res = await updateDraftPurchaseOrderItems(editingPo.id, payload, true);
+      if (!res.ok) {
+        toast({ variant: 'destructive', title: 'Error', description: res.error });
+        return;
+      }
+      toast({ title: 'Borrador actualizado ✓', description: `${editingPo.po_number} lista para aprobación PIN.` });
+      setEditingPo(null);
+      await loadAll();
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
+  const handleConfirmPinApproval = async () => {
+    if (!approvingPo) return;
+    setApprovingLoading(true);
+    try {
+      const res = await approvePurchaseOrderWithPin(approvingPo, approvalPin, user?.email || undefined);
+      if (!res.ok) {
+        toast({ variant: 'destructive', title: 'PIN inválido', description: res.error });
+        return;
+      }
+      toast({
+        title: `OC ${approvingPo.po_number} APROBADA Y CONGELADA 🔐`,
+        description: `Autorizada por ${res.approvedBy}. Ahora puedes enviarla en PDF por Correo o WhatsApp.`,
+      });
+      setApprovingPo(null);
+      setApprovalPin('');
+      setActiveStepView('envio');
+      await loadAll();
+    } finally {
+      setApprovingLoading(false);
+    }
+  };
+
+  const handleDownloadPdfBackup = async (po: FormalPurchaseOrder) => {
+    setBusyPoActionId(po.id);
+    try {
+      const branding = await loadPrintBranding('purchases');
+      const ok = await downloadFormalPoPdf(po, branding);
+      if (!ok) {
+        toast({
+          variant: 'destructive',
+          title: 'No se pudo descargar PDF',
+          description: 'Verifica la conexión con el servidor e intenta nuevamente.',
+        });
+      } else {
+        toast({ title: `PDF descargado: ${po.po_number}.pdf`, description: 'Respaldo formal listo.' });
+      }
+    } finally {
+      setBusyPoActionId(null);
+    }
+  };
+
+  const handleSendPoByEmail = async (po: FormalPurchaseOrder) => {
+    const targetEmail =
+      (po.supplier_email || '').trim() ||
+      (typeof window !== 'undefined' ? window.prompt(`Correo oficial de ${po.supplier_name}:`, '') || '' : '');
+    if (!targetEmail.trim()) return;
+
+    setBusyPoActionId(po.id);
+    try {
+      const res = await sendDocumentEmailClient({
+        docCategory: 'COMPRA_DTE',
+        correlative: po.po_number,
+        docTypeLabel: 'Orden de Compra Oficial',
+        to: targetEmail.trim(),
+        subject: `Orden de Compra Oficial ${po.po_number} — ${po.supplier_name}`,
+        customerName: po.supplier_name,
+        total: po.total,
+        subtotal: po.subtotal,
+        iva: po.iva,
+        paymentMethod: po.payment_terms,
+        items: po.items.map((it) => ({
+          sku: it.sku,
+          name: `${it.description} (${it.presentation}) [Bod:${it.qty_bodega} / Sala:${it.qty_sala}]`,
+          quantity: it.ordered_qty,
+          price: it.agreed_unit_cost,
+          total: Number((it.ordered_qty * it.agreed_unit_cost).toFixed(2)),
+        })),
+        customNote: `Orden de Compra aprobada por ${po.approved_by || 'Gerencia'}. Entrega en: ${po.destination_warehouse}. Referenciar ${po.po_number} en su DTE.`,
+      });
+
+      if (!res.ok) {
+        toast({ variant: 'destructive', title: 'Error enviando correo', description: res.error });
+        return;
+      }
+
+      await markPurchaseOrderSent(po, 'EMAIL', user?.email || 'Compras');
+      toast({
+        title: `OC ${po.po_number} ENVIADA por Correo ✉️`,
+        description: `PDF despachado a ${targetEmail.trim()} y registrado en bitácora de respaldo.`,
+      });
+      await loadAll();
+    } finally {
+      setBusyPoActionId(null);
+    }
+  };
+
+  const handleSendPoByWhatsapp = async (po: FormalPurchaseOrder) => {
+    setBusyPoActionId(po.id);
+    try {
+      const branding = await loadPrintBranding('purchases');
+      // 1. Descargar automáticamente el PDF oficial para adjuntarlo en WhatsApp al instante
+      await downloadFormalPoPdf(po, branding);
+
+      // 2. Construir mensaje formal prellenado con resumen de la OC
+      const rawPhone = String(po.supplier_phone || '').replace(/\D/g, '');
+      const phone = rawPhone.length === 8 ? `503${rawPhone}` : rawPhone;
+      const linesTxt = po.items
+        .slice(0, 15)
+        .map(
+          (it, idx) =>
+            `${idx + 1}. [${it.sku}] ${it.description} (${it.presentation}) — Cant: ${it.ordered_qty} x $${it.agreed_unit_cost.toFixed(2)}`
+        )
+        .join('\n');
+
+      const msg = [
+        `Estimado proveedor *${po.supplier_name}*,`,
+        `Adjuntamos nuestra *Orden de Compra Oficial ${po.po_number}* de *${branding.companyName}*:`,
+        `• Entregar en: ${po.destination_warehouse}`,
+        `• Condición: ${po.payment_terms}`,
+        '',
+        linesTxt,
+        po.items.length > 15 ? `... (+${po.items.length - 15} ítems en el PDF adjunto)` : '',
+        '',
+        `*TOTAL PACTADO: $${po.total.toFixed(2)}*`,
+        `_(Se adjunta el PDF oficial ${po.po_number}.pdf como respaldo formal de pedido. Por favor referenciar ${po.po_number} en su factura DTE)._`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const waUrl = phone
+        ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
+        : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
+
+      await markPurchaseOrderSent(po, 'WHATSAPP', user?.email || 'Compras');
+      toast({
+        title: `PDF ${po.po_number}.pdf descargado + WhatsApp abierto 💬`,
+        description: 'Solo arrastra/adjunta el PDF descargado en el chat. Estado actualizado a ENVIADA.',
+      });
+      await loadAll();
+    } finally {
+      setBusyPoActionId(null);
+    }
+  };
+
+  const filteredPos = useMemo(() => {
+    if (activeStepView === 'borradores') return pos.filter((p) => p.status === 'BORRADOR');
+    if (activeStepView === 'envio') return pos.filter((p) => p.status === 'APROBADA' || p.status === 'ENVIADA');
+    if (activeStepView === 'recepcion')
+      return pos.filter(
+        (p) => p.status === 'APROBADA' || p.status === 'ENVIADA' || p.status === 'RECIBIDA_PARCIAL' || p.status === 'RECIBIDA'
+      );
+    return pos;
+  }, [pos, activeStepView]);
+
+  return (
+    <div className="space-y-4">
+      {/* BARRA VISUAL INTERACTIVA DE 4 PASOS — FLUJO OFICIAL DE COMPRAS CON RESPALDO */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {[
+          {
+            id: 'hojas' as const,
+            step: '1. HOJAS DE PEDIDO',
+            sub: 'Bodega + Sala (Por Proveedor)',
+            count: counts.pendingReqs,
+            badge: 'Pendientes',
+            icon: ClipboardList,
+            accent: 'border-teal-500/40 bg-teal-500/10 text-teal-700 dark:text-teal-300',
+          },
+          {
+            id: 'borradores' as const,
+            step: '2. ORDEN DE COMPRA',
+            sub: 'De Rigor · Validada con PIN',
+            count: counts.draftPos,
+            badge: 'Por aprobar PIN',
+            icon: ShieldCheck,
+            accent: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+          },
+          {
+            id: 'envio' as const,
+            step: '3. ENVÍO FORMAL PDF',
+            sub: 'Correo PDF / WhatsApp PDF',
+            count: counts.readyToSend,
+            badge: 'Listas envío',
+            icon: Mail,
+            accent: 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300',
+          },
+          {
+            id: 'recepcion' as const,
+            step: '4. RECEPCIÓN Y CRUCE',
+            sub: 'Físico vs OC + DTE → Kárdex',
+            count: counts.sentOrPartial,
+            badge: 'En camino',
+            icon: PackageCheck,
+            accent: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+          },
+        ].map((s) => {
+          const Icon = s.icon;
+          const isActive = activeStepView === s.id;
+          return (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setActiveStepView(s.id)}
+              className={`p-3.5 rounded-2xl border text-left transition-all flex items-start justify-between gap-2 ${
+                isActive
+                  ? 'border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/40 shadow-sm'
+                  : 'border-border bg-card hover:bg-muted/40'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-[11px] font-black uppercase tracking-wide text-foreground flex items-center gap-1.5">
+                  <Icon size={14} className={isActive ? 'text-indigo-500' : 'text-muted-foreground'} />
+                  {s.step}
+                </div>
+                <p className="text-[10.5px] text-muted-foreground mt-0.5">{s.sub}</p>
+                <div className="mt-2">
+                  <span className={`inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full border ${s.accent}`}>
+                    {s.count} {s.badge}
+                  </span>
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* BARRA DE ACCIONES RÁPIDAS */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-black">
+            🛡️ CERO PEDIDOS VERBALES · OC OBLIGATORIA CON RESPALDO PDF
+          </Badge>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setShowSalaSheetModal(true)}
+            className="h-8 rounded-xl text-xs font-bold gap-1.5 border-indigo-500/40 text-indigo-700 dark:text-indigo-300"
+          >
+            <Store size={13} /> Abrir Hoja Sala de Ventas
+          </Button>
+          <Button type="button" size="sm" variant="outline" onClick={loadAll} disabled={loading} className="h-8 rounded-xl text-xs font-bold gap-1.5">
+            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Actualizar
+          </Button>
+        </div>
+      </div>
+
+      {/* PASO 1: PANEL DE HOJAS PENDIENTES POR PROVEEDOR (BODEGA LADO A LADO CON SALA DE VENTAS) */}
+      {activeStepView === 'hojas' && (
+        <>
+          {loading ? (
+            <div className="py-16 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+              <Loader2 size={16} className="animate-spin text-indigo-500" /> Cargando hojas por proveedor...
+            </div>
+          ) : pendingBySupplier.length === 0 ? (
+            <Card className="rounded-2xl border-dashed bg-card/50 p-10 text-center space-y-2">
+              <ClipboardList size={32} className="mx-auto text-muted-foreground/40" />
+              <p className="text-sm font-black text-foreground">No hay solicitudes pendientes en Bodega ni Sala de Ventas</p>
+              <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                Cuando Bodega (`/logistica` → Hoja de Pedido) o Sala de Ventas (`/billing` → Hoja Pedido Sala) registren faltantes, aparecerán aquí agrupados por proveedor para generar la OC en 1 clic.
+              </p>
+            </Card>
+          ) : (
+            <div className="space-y-4">
+              {pendingBySupplier.map((group) => {
+                const hasBoth = group.bodega.length > 0 && group.sala.length > 0;
+                return (
+                  <Card key={group.supplierName} className="rounded-2xl border-border bg-card shadow-sm overflow-hidden">
+                    <CardHeader className="p-4 bg-muted/40 border-b border-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="p-2 rounded-xl bg-indigo-500/10 border border-indigo-500/25 text-indigo-600 dark:text-indigo-400">
+                          <Building2 size={18} />
+                        </div>
+                        <div className="min-w-0">
+                          <CardTitle className="text-sm font-black uppercase truncate">{group.supplierName}</CardTitle>
+                          <CardDescription className="text-[11px]">
+                            Bodega: <strong>{group.bodega.length}</strong> ítem(s) · Sala de Ventas:{' '}
+                            <strong>{group.sala.length}</strong> ítem(s)
+                            {group.supplierObj?.email ? ` · ✉️ ${group.supplierObj.email}` : ''}
+                            {group.supplierObj?.phone ? ` · 📱 ${group.supplierObj.phone}` : ''}
+                          </CardDescription>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => handleGeneratePoForSupplier(group, hasBoth ? 'CONSOLIDADA' : group.bodega.length > 0 ? 'BODEGA' : 'SALA_VENTAS')}
+                          className="h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black gap-1.5"
+                        >
+                          <FileCheck2 size={14} />
+                          {hasBoth ? 'Consolidar en 1 OC (Bodega + Sala)' : 'Generar Orden de Compra (1 clic)'}
+                        </Button>
+                        {hasBoth && (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleGeneratePoForSupplier(group, 'BODEGA')}
+                              className="h-9 rounded-xl text-[11px] font-bold"
+                            >
+                              OC Solo Bodega
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleGeneratePoForSupplier(group, 'SALA_VENTAS')}
+                              className="h-9 rounded-xl text-[11px] font-bold"
+                            >
+                              OC Solo Sala
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </CardHeader>
+
+                    {/* LADO A LADO: BODEGA vs SALA DE VENTAS */}
+                    <CardContent className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {/* Columna Bodega */}
+                      <div className="rounded-xl border border-teal-500/25 bg-teal-500/[0.03] overflow-hidden">
+                        <div className="px-3 py-2 bg-teal-500/10 border-b border-teal-500/20 flex items-center justify-between text-[11px] font-black uppercase text-teal-700 dark:text-teal-300">
+                          <span className="flex items-center gap-1.5"><Warehouse size={13} /> Hoja de Bodega ({group.bodega.length})</span>
+                        </div>
+                        {group.bodega.length === 0 ? (
+                          <div className="p-4 text-[11px] text-muted-foreground italic">Sin pedidos pendientes desde Bodega.</div>
+                        ) : (
+                          <div className="divide-y divide-border/50">
+                            {group.bodega.map((it) => (
+                              <div key={it.id} className="p-2.5 flex items-center justify-between gap-2 text-xs">
+                                <div className="min-w-0">
+                                  <div className="font-mono font-bold text-indigo-600 dark:text-indigo-400 text-[11px]">
+                                    {it.product_sku} {it.priority === 'URGENTE' ? '🔴' : ''}
+                                  </div>
+                                  <div className="font-semibold truncate">{it.product_name}</div>
+                                  <div className="text-[10px] text-muted-foreground">
+                                    {it.presentation} · Stock: {it.current_stock} {it.note ? `· ${it.note}` : ''}
+                                  </div>
+                                </div>
+                                <Badge variant="secondary" className="font-mono font-black shrink-0">
+                                  +{it.requested_qty}
+                                </Badge>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Columna Sala de Ventas */}
+                      <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/[0.03] overflow-hidden">
+                        <div className="px-3 py-2 bg-indigo-500/10 border-b border-indigo-500/20 flex items-center justify-between text-[11px] font-black uppercase text-indigo-700 dark:text-indigo-300">
+                          <span className="flex items-center gap-1.5"><Store size={13} /> Hoja de Sala de Ventas ({group.sala.length})</span>
+                        </div>
+                        {group.sala.length === 0 ? (
+                          <div className="p-4 text-[11px] text-muted-foreground italic">Sin pedidos pendientes desde Sala de Ventas.</div>
+                        ) : (
+                          <div className="divide-y divide-border/50">
+                            {group.sala.map((it) => (
+                              <div key={it.id} className="p-2.5 flex items-center justify-between gap-2 text-xs">
+                                <div className="min-w-0">
+                                  <div className="font-mono font-bold text-indigo-600 dark:text-indigo-400 text-[11px]">
+                                    {it.product_sku} {it.priority === 'URGENTE' ? '🔴' : ''}
+                                  </div>
+                                  <div className="font-semibold truncate">{it.product_name}</div>
+                                  <div className="text-[10px] text-muted-foreground">
+                                    {it.presentation} · Stock: {it.current_stock} {it.note ? `· ${it.note}` : ''}
+                                  </div>
+                                </div>
+                                <Badge variant="secondary" className="font-mono font-black shrink-0">
+                                  +{it.requested_qty}
+                                </Badge>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* PASOS 2, 3 Y 4: LISTADO DE ÓRDENES DE COMPRA FORMALES CON PIN, ENVÍO PDF Y CRUCE 3 VÍAS */}
+      {activeStepView !== 'hojas' && (
+        <div className="space-y-3">
+          {filteredPos.length === 0 ? (
+            <Card className="rounded-2xl border-dashed bg-card/50 p-10 text-center text-xs text-muted-foreground">
+              No hay Órdenes de Compra en esta etapa del circuito.
+            </Card>
+          ) : (
+            filteredPos.map((po) => {
+              const isBusy = busyPoActionId === po.id;
+              return (
+                <Card key={po.id} className="rounded-2xl border-border bg-card shadow-sm overflow-hidden">
+                  <CardHeader className="p-4 bg-muted/30 border-b border-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-black text-sm text-indigo-600 dark:text-indigo-400">
+                          {po.po_number}
+                        </span>
+                        <Badge
+                          variant="outline"
+                          className={`text-[10px] font-black ${
+                            po.status === 'BORRADOR'
+                              ? 'border-amber-500/40 bg-amber-500/10 text-amber-700'
+                              : po.status === 'APROBADA'
+                              ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-700'
+                              : po.status === 'ENVIADA'
+                              ? 'border-sky-500/40 bg-sky-500/10 text-sky-700'
+                              : po.status === 'RECIBIDA'
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700'
+                              : 'border-purple-500/40 bg-purple-500/10 text-purple-700'
+                          }`}
+                        >
+                          {po.status}
+                        </Badge>
+                        <Badge variant="secondary" className="text-[10px] font-bold">
+                          {po.origin_scope}
+                        </Badge>
+                        {po.has_discrepancy && (
+                          <Badge className="bg-rose-600 text-white text-[10px] font-black gap-1">
+                            <AlertTriangle size={11} /> DISCREPANCIA REPORTADA
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="text-xs font-bold text-foreground">{po.supplier_name}</div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-muted-foreground">
+                        <span>Entrega: <strong>{po.destination_warehouse}</strong></span>
+                        <span>{po.items.length} SKU(s)</span>
+                        <span>Total pactado: <strong className="font-mono text-foreground">${po.total.toFixed(2)}</strong></span>
+                        {po.approved_by && (
+                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                            🔐 Aprobada PIN: {po.approved_by}
+                          </span>
+                        )}
+                        {po.sent_channel && (
+                          <span className="text-sky-600 dark:text-sky-400 font-semibold">
+                            📤 Enviada vía {po.sent_channel} ({po.sent_at ? new Date(po.sent_at).toLocaleString('es-SV') : ''})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Acciones según fase */}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {po.status === 'BORRADOR' && (
+                        <>
+                          <Button type="button" size="sm" variant="outline" onClick={() => openDraftEditor(po)} className="h-8 rounded-xl text-xs font-bold">
+                            Ajustar Costos / Cant.
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => {
+                              setApprovingPo(po);
+                              setApprovalPin('');
+                            }}
+                            className="h-8 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black gap-1.5"
+                          >
+                            <Lock size={13} /> Aprobar con PIN
+                          </Button>
+                        </>
+                      )}
+
+                      {po.status !== 'BORRADOR' && po.status !== 'CANCELADA' && (
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => handleDownloadPdfBackup(po)}
+                            className="h-8 rounded-xl text-xs font-bold gap-1.5"
+                            title="Descargar PDF oficial de respaldo"
+                          >
+                            {isBusy ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                            PDF Respaldo
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() => handleSendPoByEmail(po)}
+                            className="h-8 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold gap-1.5"
+                          >
+                            <Mail size={13} /> Correo PDF
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() => handleSendPoByWhatsapp(po)}
+                            className="h-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold gap-1.5"
+                          >
+                            <MessageCircle size={13} /> WhatsApp PDF
+                          </Button>
+                        </>
+                      )}
+
+                      {(po.status === 'APROBADA' || po.status === 'ENVIADA' || po.status === 'RECIBIDA_PARCIAL') && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => onReceiveFormalPo(po)}
+                          className="h-8 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black gap-1.5"
+                        >
+                          Recibir y Cruzar (Físico + DTE) <ArrowRight size={13} />
+                        </Button>
+                      )}
+                    </div>
+                  </CardHeader>
+
+                  {/* Tabla compacta de ítems congelados */}
+                  <CardContent className="p-0 overflow-x-auto">
+                    <Table>
+                      <TableHeader className="bg-muted/20 text-[10px]">
+                        <TableRow>
+                          <TableHead className="px-4">SKU / Descripción</TableHead>
+                          <TableHead>Pres.</TableHead>
+                          <TableHead className="text-right">Bod.</TableHead>
+                          <TableHead className="text-right">Sala</TableHead>
+                          <TableHead className="text-right">Pedido OC</TableHead>
+                          <TableHead className="text-right">Recibido</TableHead>
+                          <TableHead className="text-right">Costo Pactado</TableHead>
+                          <TableHead className="text-right px-4">Subtotal</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody className="text-xs">
+                        {po.items.map((it) => (
+                          <TableRow key={it.id} className={it.discrepancy_flag ? 'bg-rose-500/5' : ''}>
+                            <TableCell className="px-4 py-2">
+                              <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 mr-1.5">{it.sku}</span>
+                              <span className="font-semibold">{it.description}</span>
+                              {it.discrepancy_flag && (
+                                <div className="text-[10px] font-bold text-rose-600 mt-0.5">
+                                  ⚠️ Discrepancia: {it.discrepancy_note || 'Diferencia reportada'}
+                                </div>
+                              )}
+                            </TableCell>
+                            <TableCell>{it.presentation}</TableCell>
+                            <TableCell className="text-right font-mono">{it.qty_bodega || '-'}</TableCell>
+                            <TableCell className="text-right font-mono">{it.qty_sala || '-'}</TableCell>
+                            <TableCell className="text-right font-mono font-bold">{it.ordered_qty}</TableCell>
+                            <TableCell className="text-right font-mono font-bold text-emerald-600">{it.received_qty}</TableCell>
+                            <TableCell className="text-right font-mono">${it.agreed_unit_cost.toFixed(2)}</TableCell>
+                            <TableCell className="text-right font-mono font-bold px-4">
+                              ${(it.ordered_qty * it.agreed_unit_cost).toFixed(2)}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </CardContent>
+                </Card>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* MODAL EDITAR COSTOS/CANTIDADES DE BORRADOR */}
+      <Dialog open={Boolean(editingPo)} onOpenChange={(o) => !o && setEditingPo(null)}>
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-black">
+              Fijar Cantidades y Costos Pactados — {editingPo?.po_number} (BORRADOR)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Una vez aprobada con PIN, estos valores quedarán congelados como respaldo oficial ante el proveedor.
+            </DialogDescription>
+          </DialogHeader>
+          {editingPo && (
+            <div className="space-y-2 py-2">
+              {editingPo.items.map((it) => (
+                <div key={it.id} className="grid grid-cols-12 gap-2 items-center p-2 rounded-xl border border-border text-xs">
+                  <div className="col-span-5 min-w-0">
+                    <div className="font-mono font-bold text-indigo-600">{it.sku}</div>
+                    <div className="truncate font-semibold">{it.description}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <Input
+                      value={draftEdits[it.id]?.presentation ?? it.presentation}
+                      onChange={(e) =>
+                        setDraftEdits((prev) => ({
+                          ...prev,
+                          [it.id]: { ...(prev[it.id] || it), presentation: e.target.value },
+                        }))
+                      }
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <Input
+                      type="number"
+                      step="0.5"
+                      value={draftEdits[it.id]?.ordered_qty ?? it.ordered_qty}
+                      onChange={(e) =>
+                        setDraftEdits((prev) => ({
+                          ...prev,
+                          [it.id]: { ...(prev[it.id] || it), ordered_qty: parseFloat(e.target.value) || 0 },
+                        }))
+                      }
+                      className="h-8 text-xs font-mono font-bold"
+                    />
+                  </div>
+                  <div className="col-span-3">
+                    <Input
+                      type="number"
+                      step="0.01"
+                      value={draftEdits[it.id]?.agreed_unit_cost ?? it.agreed_unit_cost}
+                      onChange={(e) =>
+                        setDraftEdits((prev) => ({
+                          ...prev,
+                          [it.id]: { ...(prev[it.id] || it), agreed_unit_cost: parseFloat(e.target.value) || 0 },
+                        }))
+                      }
+                      className="h-8 text-xs font-mono font-bold"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <DialogFooter className="gap-2">
+            <Button variant="outline" size="sm" onClick={() => setEditingPo(null)}>Cancelar</Button>
+            <Button size="sm" disabled={savingDraft} onClick={handleSaveDraftEdits} className="bg-indigo-600 text-white font-bold">
+              {savingDraft ? 'Guardando...' : 'Guardar Borrador'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL VALIDACIÓN CON PIN DE SEGURIDAD INTERNO */}
+      <Dialog open={Boolean(approvingPo)} onOpenChange={(o) => !o && setApprovingPo(null)}>
+        <DialogContent className="max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black flex items-center gap-2 text-amber-600">
+              <ShieldCheck size={18} /> Aprobar y Congelar {approvingPo?.po_number}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Proveedor: <strong>{approvingPo?.supplier_name}</strong> · Total Pactado:{' '}
+              <strong>${Number(approvingPo?.total || 0).toFixed(2)}</strong>. Al aprobar con PIN se congelan precios/cantidades y se habilita el envío formal en PDF.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-2 space-y-2">
+            <Label className="text-xs font-black uppercase text-muted-foreground">
+              PIN de Seguridad Interno Unificado *
+            </Label>
+            <Input
+              type="password"
+              value={approvalPin}
+              onChange={(e) => setApprovalPin(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleConfirmPinApproval();
+              }}
+              placeholder="Ingrese PIN de aprobación..."
+              className="h-11 rounded-xl font-mono text-base tracking-widest"
+            />
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => setApprovingPo(null)} className="rounded-xl">Cancelar</Button>
+            <Button
+              disabled={approvingLoading || approvalPin.trim().length < 4}
+              onClick={handleConfirmPinApproval}
+              className="rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black gap-1.5"
+            >
+              {approvingLoading ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+              Aprobar OC (De Rigor)
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL HOJA DE SALA DE VENTAS ACCESIBLE DESDE /COMPRAS */}
+      <Dialog open={showSalaSheetModal} onOpenChange={setShowSalaSheetModal}>
+        <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black">Hoja de Pedido — Sala de Ventas</DialogTitle>
+            <DialogDescription className="text-xs">
+              Registra faltantes de Sala de Ventas sin alterar la hoja de Bodega.
+            </DialogDescription>
+          </DialogHeader>
+          <ProcurementRequisitionSheet originArea="SALA_VENTAS" compact />
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

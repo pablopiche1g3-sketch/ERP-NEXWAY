@@ -12,12 +12,13 @@ import TransfersTab from './components/TransfersTab';
 import KardexValuedTab from './components/KardexValuedTab';
 import ProductionTab from './components/ProductionTab';
 import FractionAndDischargesTab from './components/FractionAndDischargesTab';
+import ProcurementRequisitionSheet from '@/components/ProcurementRequisitionSheet';
 import { useUser, hasTabPermission } from '@/supabase/use-user';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
-import { Package, Factory, Scissors, ArrowLeftRight, BarChart3, Warehouse, Gift, Shield } from 'lucide-react';
+import { Package, Factory, Scissors, ArrowLeftRight, BarChart3, Warehouse, Gift, Shield, ClipboardList } from 'lucide-react';
 import { ModeToggle } from '@/components/mode-toggle';
 
-type LogisticsTabId = 'inventario' | 'bodegas' | 'fraccionamiento' | 'produccion' | 'traslados' | 'kardex-valued';
+type LogisticsTabId = 'inventario' | 'bodegas' | 'fraccionamiento' | 'produccion' | 'traslados' | 'kardex-valued' | 'hoja-pedido';
 
 const LOGISTICS_TABS: Array<{ id: LogisticsTabId; label: string }> = [
   { id: 'inventario', label: '1. Inventario & Catálogo' },
@@ -26,6 +27,7 @@ const LOGISTICS_TABS: Array<{ id: LogisticsTabId; label: string }> = [
   { id: 'produccion', label: '4. Producción & Fórmulas' },
   { id: 'traslados', label: '5. Traslados entre Bodegas' },
   { id: 'kardex-valued', label: '6. Kardex' },
+  { id: 'hoja-pedido', label: '7. Hoja de Pedido (Bodega)' },
 ];
 
 function LogisticaContent() {
@@ -34,7 +36,9 @@ function LogisticaContent() {
   const { isTabVisible } = useTenantPlan();
 
   const canTab = (tabId: string) =>
-    isTabVisible(tabId) && (isAdmin || hasTabPermission(role, 'logistica', tabId, permissions));
+    tabId === 'hoja-pedido'
+      ? isAdmin || hasTabPermission(role, 'logistica', 'inventario', permissions)
+      : isTabVisible(tabId) && (isAdmin || hasTabPermission(role, 'logistica', tabId, permissions));
 
   const canSeeCostsAndPrices = isAdmin || hasTabPermission(role, 'logistica', 'ver_costos_precios', permissions);
   const canApproveAdjustments = isAdmin || hasTabPermission(role, 'logistica', 'aprobar_ajustes', permissions);
@@ -145,6 +149,14 @@ function LogisticaContent() {
                 <BarChart3 size={14} /> {canSeeCostsAndPrices ? '6. Kardex Valorizado FIFO' : '6. Kardex de Existencias'}
               </TabsTrigger>
             )}
+            {canTab('hoja-pedido') && (
+              <TabsTrigger
+                value="hoja-pedido"
+                className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-teal-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
+              >
+                <ClipboardList size={14} /> 7. Hoja de Pedido (Bodega)
+              </TabsTrigger>
+            )}
           </TabsList>
 
           {canTab('inventario') && (
@@ -204,6 +216,11 @@ function LogisticaContent() {
           {canTab('kardex-valued') && (
             <TabsContent value="kardex-valued" className="outline-none">
               <KardexValuedTab canViewCostsAndPrices={canSeeCostsAndPrices} />
+            </TabsContent>
+          )}
+          {canTab('hoja-pedido') && (
+            <TabsContent value="hoja-pedido" className="outline-none">
+              <ProcurementRequisitionSheet originArea="BODEGA" />
             </TabsContent>
           )}
         </Tabs>

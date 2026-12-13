@@ -155,6 +155,7 @@ import { useBms, logNexbotEvent } from '@/contexts/BmsContext';
 import { useInbox } from '@/contexts/InboxContext';
 import type { CartItem, PaymentMethod } from './components/types';
 import QuotationsTab from './components/QuotationsTab';
+import ProcurementRequisitionSheet from '@/components/ProcurementRequisitionSheet';
 
 export default function BillingPage() {
   const { user, role, permissions, branchId: userAssignedBranchId } = useUser();
@@ -175,6 +176,7 @@ export default function BillingPage() {
       return 1;
     }
   });
+  const [isSalesRequisitionOpen, setIsSalesRequisitionOpen] = useState(false);
   const { config } = useModuleConfig();
   const { processChange, triggerArqueoAlert } = useBms();
   const { openEntityThread, submitNewThread } = useInbox();
@@ -5382,6 +5384,16 @@ export default function BillingPage() {
                       type="button"
                       size="sm"
                       variant="outline"
+                      onClick={() => setIsSalesRequisitionOpen(true)}
+                      className="h-6 px-2.5 rounded-full text-[10px] font-bold border-teal-500/60 text-teal-700 dark:text-teal-300 bg-teal-500/15 hover:bg-teal-500/25"
+                      title="Abrir Hoja de Pedido independiente de Sala de Ventas (agrupada por proveedor para Compras)"
+                    >
+                      📋 Hoja Pedido (Sala)
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
                       onClick={() => {
                         loadProductCombos().then(list => setProductCombos(list.filter(c => c.active))).catch(() => {});
                         setIsComboModalOpen(true);
@@ -5796,6 +5808,21 @@ export default function BillingPage() {
                       </div>
                     );
                   })()}
+
+                  {/* MODAL HOJA DE PEDIDO INDEPENDIENTE — SALA DE VENTAS (AGRUPADA POR PROVEEDOR) */}
+                  <Dialog open={isSalesRequisitionOpen} onOpenChange={setIsSalesRequisitionOpen}>
+                    <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto rounded-2xl">
+                      <DialogHeader>
+                        <DialogTitle className="text-base font-black flex items-center gap-2">
+                          📋 Hoja de Pedido Oficial — Sala de Ventas
+                        </DialogTitle>
+                        <DialogDescription className="text-xs">
+                          Tus solicitudes se mantienen separadas de Bodega y agrupadas por Proveedor Habitual para que Compras emita la OC formal.
+                        </DialogDescription>
+                      </DialogHeader>
+                      <ProcurementRequisitionSheet originArea="SALA_VENTAS" compact />
+                    </DialogContent>
+                  </Dialog>
 
                   {/* MODAL SOLICITUD UNIFICADA A BODEGA (CREA TRASLADO + AVISA EN MI BUZÓN) */}
                   <Dialog open={isQuickTransferOpen} onOpenChange={setIsQuickTransferOpen}>
