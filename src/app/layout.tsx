@@ -3,6 +3,7 @@ import './globals.css';
 import { SupabaseAuthProvider } from '@/supabase/use-user';
 import { Toaster } from '@/components/ui/toaster';
 import { ThemeProvider } from '@/components/theme-provider';
+import { DisplayPreferencesProvider } from '@/contexts/DisplayPreferencesContext';
 import { ClientAuthGate } from '@/components/ClientAuthGate';
 import { FeedbackCaptureWidget } from '@/components/FeedbackCaptureWidget';
 import { AdminReviewNotepad } from '@/components/AdminReviewNotepad';
@@ -39,13 +40,15 @@ export default function RootLayout({
             enableSystem
             disableTransitionOnChange
           >
-            <ClientAuthGate>
-              {children}
-            </ClientAuthGate>
-            <GlobalCommandPalette />
-            <FeedbackCaptureWidget />
-            <AdminReviewNotepad />
-            <Toaster />
+            <DisplayPreferencesProvider>
+              <ClientAuthGate>
+                {children}
+              </ClientAuthGate>
+              <GlobalCommandPalette />
+              <FeedbackCaptureWidget />
+              <AdminReviewNotepad />
+              <Toaster />
+            </DisplayPreferencesProvider>
           </ThemeProvider>
         </SupabaseAuthProvider>
       </body>

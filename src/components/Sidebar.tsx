@@ -24,9 +24,10 @@ import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { useInbox } from '@/contexts/InboxContext';
 import { Button } from '@/components/ui/button';
 import { useUiStyle } from '@/components/theme-provider';
-import { supabase } from '@/supabase/client';
+import { supabase, performSecureLogout } from '@/supabase/client';
 import { releaseCurrentDeviceSeat } from '@/lib/device-sessions';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 
 interface SidebarItem {
   id: string;
@@ -148,7 +149,7 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
 
   const handleSignOut = async () => {
     await releaseCurrentDeviceSeat();
-    await supabase.auth.signOut();
+    await performSecureLogout();
   };
 
   const ROLE_LABELS: Record<string, string> = {
@@ -275,6 +276,7 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
       )}
 
       {/* Main Navigation Links */}
+      <TooltipProvider delayDuration={120}>
       <nav className={`flex-1 overflow-y-auto px-4 py-6 space-y-1.5 no-scrollbar ${isCollapsed ? 'px-3' : 'px-4'}`}>
         {!isCollapsed && (
           <div className="text-[9px] font-black uppercase text-slate-400 tracking-widest px-3 mb-3">
@@ -283,94 +285,112 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
         )}
         
         {role !== 'cajero' && (
-          <Link 
-            href="/" 
-            title={isCollapsed ? "Inicio" : undefined}
-            className={`flex items-center rounded-xl text-xs font-semibold tracking-wide transition-all duration-200 group ${
-              isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-2.5'
-            } ${
-              pathname === '/' 
-                ? isEnterprise
-                  ? 'bg-primary/10 border border-primary/20 text-primary dark:text-foreground font-bold shadow-none'
-                  : 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-white font-bold shadow-sm' 
-                : 'hover:bg-accent text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <span className={`transition-all duration-200 ${
-                pathname === '/' 
-                  ? isEnterprise
-                    ? 'text-primary'
-                    : 'text-indigo-600 dark:text-indigo-400 scale-105' 
-                  : 'text-muted-foreground group-hover:text-foreground'
-              }`}>
-                <Building size={18} />
-              </span>
-              {!isCollapsed && (
-                <span className={`transition-all duration-200 ${
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Link 
+                href="/" 
+                title={isCollapsed ? "Inicio" : undefined}
+                className={`flex items-center rounded-xl text-xs font-semibold tracking-wide transition-all duration-200 group ${
+                  isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-2.5'
+                } ${
                   pathname === '/' 
                     ? isEnterprise
-                      ? 'text-foreground font-bold'
-                      : 'text-indigo-900 dark:text-white font-black' 
-                    : 'text-muted-foreground group-hover:text-foreground'
-                }`}>
-                  Inicio
-                </span>
-              )}
-            </div>
-            {!isCollapsed && pathname !== '/' && (
-              <ChevronRight size={12} className="opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground translate-x-[-4px] group-hover:translate-x-0" />
+                      ? 'bg-primary/10 border border-primary/20 text-primary dark:text-foreground font-bold shadow-none'
+                      : 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-white font-bold shadow-sm' 
+                    : 'hover:bg-accent text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <span className={`transition-all duration-200 ${
+                    pathname === '/' 
+                      ? isEnterprise
+                        ? 'text-primary'
+                        : 'text-indigo-600 dark:text-indigo-400 scale-105' 
+                      : 'text-muted-foreground group-hover:text-foreground'
+                  }`}>
+                    <Building size={18} />
+                  </span>
+                  {!isCollapsed && (
+                    <span className={`transition-all duration-200 ${
+                      pathname === '/' 
+                        ? isEnterprise
+                          ? 'text-foreground font-bold'
+                          : 'text-indigo-900 dark:text-white font-black' 
+                        : 'text-muted-foreground group-hover:text-foreground'
+                    }`}>
+                      Inicio
+                    </span>
+                  )}
+                </div>
+                {!isCollapsed && pathname !== '/' && (
+                  <ChevronRight size={12} className="opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground translate-x-[-4px] group-hover:translate-x-0" />
+                )}
+              </Link>
+            </TooltipTrigger>
+            {isCollapsed && (
+              <TooltipContent side="right" className="text-xs font-bold">
+                Inicio
+              </TooltipContent>
             )}
-          </Link>
+          </Tooltip>
         )}
 
         {filteredMenuItems.map((item) => {
           const isActive = pathname === item.path || pathname.startsWith(item.path + '/');
           return (
-            <Link 
-              key={item.id}
-              href={item.path}
-              title={isCollapsed ? item.title : undefined}
-              className={`flex items-center rounded-xl text-xs font-semibold tracking-wide transition-all duration-200 group ${
-                isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-2.5'
-              } ${
-                isActive 
-                  ? isEnterprise
-                    ? 'bg-primary/10 border border-primary/20 text-primary dark:text-foreground font-bold shadow-none'
-                    : 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-white font-bold shadow-sm' 
-                  : 'hover:bg-accent text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <span className={`transition-all duration-200 ${
-                  isActive 
-                    ? isEnterprise
-                      ? 'text-primary'
-                      : 'text-indigo-600 dark:text-indigo-400 scale-105' 
-                    : 'text-muted-foreground group-hover:text-foreground'
-                }`}>
-                  {item.icon}
-                </span>
-                {!isCollapsed && (
-                  <span className={`truncate transition-all duration-200 ${
+            <Tooltip key={item.id}>
+              <TooltipTrigger asChild>
+                <Link 
+                  href={item.path}
+                  title={isCollapsed ? item.title : undefined}
+                  className={`flex items-center rounded-xl text-xs font-semibold tracking-wide transition-all duration-200 group ${
+                    isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-2.5'
+                  } ${
                     isActive 
                       ? isEnterprise
-                        ? 'text-foreground font-bold'
-                        : 'text-indigo-900 dark:text-white font-black' 
-                      : 'text-muted-foreground group-hover:text-foreground'
-                  }`}>
-                    {item.title}
-                  </span>
-                )}
-              </div>
-              
-              {!isCollapsed && !isActive && (
-                <ChevronRight size={12} className="opacity-0 group-hover:opacity-100 transition-all text-muted-foreground translate-x-[-4px] group-hover:translate-x-0" />
+                        ? 'bg-primary/10 border border-primary/20 text-primary dark:text-foreground font-bold shadow-none'
+                        : 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-white font-bold shadow-sm' 
+                      : 'hover:bg-accent text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className={`transition-all duration-200 ${
+                      isActive 
+                        ? isEnterprise
+                          ? 'text-primary'
+                          : 'text-indigo-600 dark:text-indigo-400 scale-105' 
+                        : 'text-muted-foreground group-hover:text-foreground'
+                    }`}>
+                      {item.icon}
+                    </span>
+                    {!isCollapsed && (
+                      <span className={`truncate transition-all duration-200 ${
+                        isActive 
+                          ? isEnterprise
+                            ? 'text-foreground font-bold'
+                            : 'text-indigo-900 dark:text-white font-black' 
+                          : 'text-muted-foreground group-hover:text-foreground'
+                      }`}>
+                        {item.title}
+                      </span>
+                    )}
+                  </div>
+                  
+                  {!isCollapsed && !isActive && (
+                    <ChevronRight size={12} className="opacity-0 group-hover:opacity-100 transition-all text-muted-foreground translate-x-[-4px] group-hover:translate-x-0" />
+                  )}
+                </Link>
+              </TooltipTrigger>
+              {isCollapsed && (
+                <TooltipContent side="right" className="text-xs font-bold">
+                  {item.title}
+                </TooltipContent>
               )}
-            </Link>
+            </Tooltip>
           );
         })}
       </nav>
+      </TooltipProvider>
 
       {/* Acceso directo al Centro Global Mi Buzón */}
       <div className={isCollapsed ? 'px-2 pb-2' : 'px-3 pb-2'}>

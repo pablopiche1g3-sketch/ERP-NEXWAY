@@ -43,27 +43,14 @@ export function ThemeProvider({
 
   React.useEffect(() => {
     let effectiveStyle: UiStyle = 'empresarial';
-    let effectiveScale: UiScale = 'normal';
     try {
       const saved = window.localStorage.getItem(UI_STYLE_STORAGE_KEY);
       if (saved === 'moderno' || saved === 'empresarial') {
         effectiveStyle = saved;
       }
-      const savedScale = window.localStorage.getItem(UI_SCALE_STORAGE_KEY);
-      if (
-        savedScale === 'compact' ||
-        savedScale === 'normal' ||
-        savedScale === 'comfortable' ||
-        savedScale === 'large'
-      ) {
-        effectiveScale = savedScale;
-      }
     } catch {}
     setUiStyleState(effectiveStyle);
-    setUiScaleState(effectiveScale);
     document.documentElement.setAttribute('data-ui-style', effectiveStyle);
-    document.documentElement.setAttribute('data-ui-scale', effectiveScale);
-    document.documentElement.style.fontSize = UI_SCALE_FONT_PX[effectiveScale];
   }, []);
 
   const setUiStyle = React.useCallback((next: UiStyle) => {

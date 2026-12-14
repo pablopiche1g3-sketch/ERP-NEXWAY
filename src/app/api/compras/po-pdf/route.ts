@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { generateFormalPurchaseOrderPdfBuffer } from '@/lib/mail/po-pdf-generator';
 import type { FormalPurchaseOrder } from '@/lib/procurement-flow';
+import { requireServerAuth } from '@/lib/security/server-rbac';
 
 export const runtime = 'nodejs';
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerAuth(req);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await req.json();
     const po = body?.po as FormalPurchaseOrder | undefined;

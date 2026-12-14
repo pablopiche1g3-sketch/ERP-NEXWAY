@@ -1,6 +1,9 @@
 import { createClient } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
 import { assertResourceLimitServer } from '@/lib/tenant-plan-server';
+import { requireServerAuth, requireServerRole } from '@/lib/security/server-rbac';
+import { validatePasswordPolicy } from '@/lib/security/password-policy';
+import { hashSecurityPin, isHashedPin } from '@/lib/security/pin-hash';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -34,7 +37,10 @@ function formatDisplayName(email: string, explicitName?: string | null): string 
     .replace(/\b\w/g, (l) => l.toUpperCase());
 }
 
-function lookupPreassigned(preassignedRaw: any, email: string): { role?: string; branch_id?: string | null; station_id?: string | null } | null {
+function lookupPreassigned(
+  preassignedRaw: any,
+  email: string
+): { role?: string; branch_id?: string | null; station_id?: string | null } | null {
   if (!preassignedRaw) return null;
   const cleanEmail = (email || '').toLowerCase();
   if (Array.isArray(preassignedRaw)) {
@@ -48,12 +54,23 @@ function lookupPreassigned(preassignedRaw: any, email: string): { role?: string;
   return null;
 }
 
+function sanitizePublicPermissions(perms: any): Record<string, any> {
+  if (!perms || typeof perms !== 'object') return {};
+  const copy = { ...perms };
+  delete copy.pin_code;
+  delete copy.pin_hash;
+  return copy;
+}
+
 /**
  * GET /api/users/create
- * Reconciles auth.users with public.profiles and system_config (app_users_registry + preassigned_roles),
- * auto-healing any orphaned auth users and returning the complete list of system users.
+ * Requiere sesión autenticada en servidor.
+ * Nunca expone `pin_code` ni `pin_hash` en texto plano en la respuesta JSON (solo `has_pin: boolean`).
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireServerAuth(request);
+  if (!auth.ok) return auth.response;
+
   try {
     const supabaseAdmin = getSupabaseAdmin();
     if (!supabaseAdmin) {
@@ -84,26 +101,29 @@ export async function GET() {
     const registryList: any[] = Array.isArray(registryRow?.value) ? registryRow.value : [];
     const preassignedRaw = preassignedRow?.value || {};
 
-    // Reconcile any auth.users missing from public.profiles
+    // Reconciliar auth.users que aún no tengan fila en public.profiles
     const missingProfilesToInsert: any[] = [];
     for (const au of authUsers) {
       const email = (au.email || '').toLowerCase();
       if (!email) continue;
       const existingById = existingProfiles.find((p: any) => p.id === au.id);
       if (!existingById) {
-        const regMatch = registryList.find(
-          (r: any) => (r.email || '').toLowerCase() === email
-        );
+        const regMatch = registryList.find((r: any) => (r.email || '').toLowerCase() === email);
         const preMatch = lookupPreassigned(preassignedRaw, email);
         const inferredRole =
-          regMatch?.role ||
-          preMatch?.role ||
-          au.user_metadata?.role ||
-          (email.startsWith('pablo') ? 'admin' : 'vendedor');
+          regMatch?.role || preMatch?.role || au.user_metadata?.role || 'vendedor';
         const inferredName = formatDisplayName(
           email,
           regMatch?.full_name || au.user_metadata?.full_name
         );
+
+        const rawLegacyPin = String(regMatch?.pin_hash || regMatch?.pin_code || '').trim();
+        const pinHash =
+          rawLegacyPin.length >= 4
+            ? isHashedPin(rawLegacyPin)
+              ? rawLegacyPin
+              : hashSecurityPin(rawLegacyPin)
+            : '';
 
         const newProfile = {
           id: au.id,
@@ -113,7 +133,7 @@ export async function GET() {
           branch_id: sanitizeUuid(regMatch?.branch_id || preMatch?.branch_id, defaultBranchUuid),
           permissions: {
             full_name: inferredName,
-            pin_code: regMatch?.pin_code || '',
+            ...(pinHash ? { pin_hash: pinHash } : {}),
             status: regMatch?.status || 'ACTIVO',
             modules: regMatch?.allowed_modules || [],
             tabs: regMatch?.allowed_tabs || [],
@@ -127,7 +147,6 @@ export async function GET() {
       await supabaseAdmin.from('profiles').upsert(missingProfilesToInsert, { onConflict: 'id' });
     }
 
-    // Re-fetch or merge all profiles
     const allProfiles = [...existingProfiles, ...missingProfilesToInsert];
     const seenEmails = new Set<string>();
     const unifiedUsers: any[] = [];
@@ -147,6 +166,10 @@ export async function GET() {
         perms.full_name || regMatch?.full_name || regMatch?.name
       );
 
+      const hasPin = Boolean(
+        perms.pin_hash || perms.pin_code || regMatch?.pin_hash || regMatch?.pin_code
+      );
+
       unifiedUsers.push({
         id: p.id,
         email: p.email,
@@ -155,9 +178,11 @@ export async function GET() {
         role: p.role || regMatch?.role || preMatch?.role || 'vendedor',
         station_id: p.station_id ?? perms.station_id ?? regMatch?.station_id ?? null,
         branch_id: p.branch_id ?? perms.branch_id ?? regMatch?.branch_id ?? null,
-        pin_code: perms.pin_code ?? regMatch?.pin_code ?? '',
+        warehouse_id: perms.warehouse_id ?? regMatch?.warehouse_id ?? null,
+        has_pin: hasPin,
+        pin_code: '', // Nunca exponer PIN ni hash al cliente
         status: perms.status || regMatch?.status || 'ACTIVO',
-        permissions: perms,
+        permissions: sanitizePublicPermissions(perms),
         allowed_modules: Array.isArray(perms.modules)
           ? perms.modules
           : Array.isArray(regMatch?.allowed_modules)
@@ -172,12 +197,12 @@ export async function GET() {
       });
     }
 
-    // Also include any registry users that weren't in profiles yet
     for (const reg of registryList) {
       const email = (reg.email || '').toLowerCase();
       if (!email || seenEmails.has(email)) continue;
       seenEmails.add(email);
       const fullName = formatDisplayName(email, reg.full_name || reg.name);
+      const hasPin = Boolean(reg.pin_hash || reg.pin_code);
       unifiedUsers.push({
         id: reg.id || `usr-${email.split('@')[0]}`,
         email,
@@ -186,11 +211,12 @@ export async function GET() {
         role: reg.role || 'vendedor',
         station_id: sanitizeUuid(reg.station_id, null),
         branch_id: sanitizeUuid(reg.branch_id, defaultBranchUuid),
-        pin_code: reg.pin_code || '',
+        warehouse_id: reg.warehouse_id || null,
+        has_pin: hasPin,
+        pin_code: '',
         status: reg.status || 'ACTIVO',
         permissions: {
           full_name: fullName,
-          pin_code: reg.pin_code || '',
           status: reg.status || 'ACTIVO',
           modules: reg.allowed_modules || [],
           tabs: reg.allowed_tabs || [],
@@ -201,7 +227,6 @@ export async function GET() {
       });
     }
 
-    // Include any preassigned dictionary entries not yet in unifiedUsers
     if (preassignedRaw && typeof preassignedRaw === 'object' && !Array.isArray(preassignedRaw)) {
       for (const [rawEm, rawVal] of Object.entries(preassignedRaw)) {
         const email = rawEm.toLowerCase();
@@ -217,6 +242,7 @@ export async function GET() {
           role: parsed?.role || 'vendedor',
           station_id: sanitizeUuid(parsed?.station_id, null),
           branch_id: sanitizeUuid(parsed?.branch_id, defaultBranchUuid),
+          has_pin: false,
           pin_code: '',
           status: 'ACTIVO',
           permissions: { full_name: fullName, status: 'ACTIVO', modules: [], tabs: [] },
@@ -241,7 +267,16 @@ export async function GET() {
   }
 }
 
+/**
+ * POST /api/users/create
+ * Protegido por RBAC en servidor (solo ADMIN o ENCARGADO).
+ * Valida Política de Contraseñas (12 chars ADMIN/ENCARGADO, 8 operativos + HIBP)
+ * y guarda cualquier PIN interno exclusivamente con hash scrypt + salt.
+ */
 export async function POST(request: NextRequest) {
+  const auth = await requireServerRole(request, ['ADMIN', 'ENCARGADO']);
+  if (!auth.ok) return auth.response;
+
   try {
     const supabaseAdmin = getSupabaseAdmin();
     if (!supabaseAdmin) {
@@ -278,21 +313,25 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Formatear el identificador como un correo interno de dominio local si no lleva @
+    const targetRoleLower = String(role || '').toLowerCase().trim();
+    // Impedir que un ENCARGADO no-Admin escale a sí mismo o a otro a ADMIN
+    if (!auth.ctx.isAdmin && ['admin', 'administrador', 'gerencia', 'gerente', 'superadmin'].includes(targetRoleLower)) {
+      return NextResponse.json(
+        { error: 'Solo un Administrador puede asignar roles de nivel Administrador o Gerencia.' },
+        { status: 403 }
+      );
+    }
+
     const formattedEmail = identifier.includes('@')
       ? identifier.toLowerCase().trim()
       : `${identifier.toLowerCase().trim().replace(/\s+/g, '.')}@nexway.local`;
-    const previousEmailClean = rawPreviousEmail
-      ? String(rawPreviousEmail).toLowerCase().trim()
-      : '';
+    const previousEmailClean = rawPreviousEmail ? String(rawPreviousEmail).toLowerCase().trim() : '';
     const requestedUuid = sanitizeUuid(requestedTargetUserId, null);
-
     const displayFullName = formatDisplayName(formattedEmail, full_name);
 
     const { data: branchesData } = await supabaseAdmin.from('branches').select('id').limit(1);
     const defaultBranchUuid = branchesData?.[0]?.id || null;
 
-    // 1. Verificar si el usuario ya existe en Supabase Auth (por ID editado, correo anterior o correo nuevo)
     const { data: listData } = await supabaseAdmin.auth.admin.listUsers({ perPage: 500 });
     const allAuthUsers = listData?.users || [];
     const existingAuthUser =
@@ -301,6 +340,31 @@ export async function POST(request: NextRequest) {
         ? allAuthUsers.find((u) => (u.email || '').toLowerCase() === previousEmailClean)
         : undefined) ||
       allAuthUsers.find((u) => (u.email || '').toLowerCase() === formattedEmail);
+
+    const rawPasswordStr = password ? String(password).trim() : '';
+
+    // Regla 5: Validar política de contraseñas siempre que se cree usuario o se envíe cambio de clave
+    if (!existingAuthUser && !rawPasswordStr) {
+      return NextResponse.json(
+        { error: 'Debes definir una contraseña segura para crear un nuevo usuario.' },
+        { status: 400 }
+      );
+    }
+
+    if (rawPasswordStr) {
+      const pwdCheck = await validatePasswordPolicy(rawPasswordStr, targetRoleLower);
+      if (!pwdCheck.valid) {
+        return NextResponse.json({ error: pwdCheck.error }, { status: 400 });
+      }
+    }
+
+    const cleanPinInput = pin_code !== undefined && pin_code !== null ? String(pin_code).trim() : '';
+    if (cleanPinInput && cleanPinInput.length < 4) {
+      return NextResponse.json(
+        { error: 'El PIN interno de autorización debe tener al menos 4 dígitos.' },
+        { status: 400 }
+      );
+    }
 
     let targetUserId: string;
 
@@ -317,13 +381,16 @@ export async function POST(request: NextRequest) {
       if ((existingAuthUser.email || '').toLowerCase() !== formattedEmail) {
         updatePayload.email = formattedEmail;
       }
-      if (password && password.toString().trim().length >= 6) {
-        updatePayload.password = password.toString().trim();
+      if (rawPasswordStr) {
+        updatePayload.password = rawPasswordStr;
       }
-      const { error: updateAuthErr } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, updatePayload);
+      const { error: updateAuthErr } = await supabaseAdmin.auth.admin.updateUserById(
+        targetUserId,
+        updatePayload
+      );
       if (updateAuthErr) {
         return NextResponse.json(
-          { error: `No se pudo actualizar el correo/contraseña en Auth: ${updateAuthErr.message}` },
+          { error: `No se pudo actualizar el usuario en Auth: ${updateAuthErr.message}` },
           { status: 400 }
         );
       }
@@ -336,14 +403,9 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const effectivePassword =
-        password && password.toString().trim().length >= 6
-          ? password.toString().trim()
-          : 'Nexway2026!';
-
       const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
         email: formattedEmail,
-        password: effectivePassword,
+        password: rawPasswordStr,
         email_confirm: true,
         user_metadata: {
           full_name: displayFullName,
@@ -360,7 +422,6 @@ export async function POST(request: NextRequest) {
       targetUserId = authData.user.id;
     }
 
-    // 2. Consultar perfil previo para preservar permisos si ya existía
     const { data: existingProfile } = await supabaseAdmin
       .from('profiles')
       .select('*')
@@ -372,11 +433,28 @@ export async function POST(request: NextRequest) {
         ? existingProfile.permissions
         : {};
 
-    const mergedPermissions = {
-      ...prevPerms,
-      ...(permissions && typeof permissions === 'object' ? permissions : {}),
+    // Resolver hash seguro del PIN (nuevo hash si envió uno nuevo, o conservar/migrar el existente)
+    let resolvedPinHash = '';
+    if (cleanPinInput.length >= 4) {
+      resolvedPinHash = isHashedPin(cleanPinInput) ? cleanPinInput : hashSecurityPin(cleanPinInput);
+    } else if (prevPerms.pin_hash && isHashedPin(prevPerms.pin_hash)) {
+      resolvedPinHash = prevPerms.pin_hash;
+    } else if (prevPerms.pin_code && String(prevPerms.pin_code).trim().length >= 4) {
+      resolvedPinHash = hashSecurityPin(String(prevPerms.pin_code).trim());
+    }
+
+    const cleanPrevPerms = { ...prevPerms };
+    delete cleanPrevPerms.pin_code;
+
+    const cleanIncomingPerms =
+      permissions && typeof permissions === 'object' ? { ...permissions } : {};
+    delete cleanIncomingPerms.pin_code;
+
+    const mergedPermissions: Record<string, any> = {
+      ...cleanPrevPerms,
+      ...cleanIncomingPerms,
       full_name: displayFullName,
-      pin_code: pin_code !== undefined ? pin_code : prevPerms.pin_code || '',
+      ...(resolvedPinHash ? { pin_hash: resolvedPinHash } : {}),
       status: status || prevPerms.status || 'ACTIVO',
       modules: Array.isArray(allowed_modules)
         ? allowed_modules
@@ -396,18 +474,24 @@ export async function POST(request: NextRequest) {
 
     const resolvedStationId =
       station_id !== undefined
-        ? (station_id === null || station_id === '' || station_id === '__none' ? null : String(station_id).trim())
-        : (existingProfile?.station_id ?? prevPerms.station_id ?? null);
+        ? station_id === null || station_id === '' || station_id === '__none'
+          ? null
+          : String(station_id).trim()
+        : existingProfile?.station_id ?? prevPerms.station_id ?? null;
 
     const resolvedBranchId =
       branch_id !== undefined
-        ? (branch_id === null || branch_id === '' || branch_id === '__none' ? null : sanitizeUuid(branch_id, defaultBranchUuid))
+        ? branch_id === null || branch_id === '' || branch_id === '__none'
+          ? null
+          : sanitizeUuid(branch_id, defaultBranchUuid)
         : sanitizeUuid(existingProfile?.branch_id ?? prevPerms.branch_id, defaultBranchUuid);
 
     const resolvedWarehouseId =
       warehouse_id !== undefined
-        ? (warehouse_id === null || warehouse_id === '' || warehouse_id === '__none' ? null : String(warehouse_id).trim())
-        : (prevPerms.warehouse_id ?? null);
+        ? warehouse_id === null || warehouse_id === '' || warehouse_id === '__none'
+          ? null
+          : String(warehouse_id).trim()
+        : prevPerms.warehouse_id ?? null;
 
     const mergedPermissionsWithStation = {
       ...mergedPermissions,
@@ -425,7 +509,6 @@ export async function POST(request: NextRequest) {
       permissions: mergedPermissionsWithStation,
     };
 
-    // 3. Upsert en public.profiles (con fallback automático si station_id tiene FK/columna incompatible)
     let { error: profileError } = await supabaseAdmin
       .from('profiles')
       .upsert(profilePayload, { onConflict: 'id' });
@@ -445,7 +528,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 4. Sincronizar también en system_config (app_users_registry) para disponibilidad global inmediata
+    // Sincronizar en system_config (app_users_registry) guardando solo pin_hash (cero texto plano)
     try {
       const { data: regConfig } = await supabaseAdmin
         .from('system_config')
@@ -454,7 +537,7 @@ export async function POST(request: NextRequest) {
         .maybeSingle();
 
       const currentRegistry: any[] = Array.isArray(regConfig?.value) ? regConfig.value : [];
-      const userRecord = {
+      const userRecord: Record<string, any> = {
         id: targetUserId,
         email: formattedEmail,
         full_name: displayFullName,
@@ -463,7 +546,7 @@ export async function POST(request: NextRequest) {
         station_id: profilePayload.station_id,
         branch_id: profilePayload.branch_id,
         warehouse_id: resolvedWarehouseId,
-        pin_code: mergedPermissions.pin_code,
+        ...(resolvedPinHash ? { pin_hash: resolvedPinHash } : {}),
         status: mergedPermissions.status,
         allowed_modules: mergedPermissions.modules,
         allowed_tabs: mergedPermissions.tabs,
@@ -477,15 +560,28 @@ export async function POST(request: NextRequest) {
         if (previousEmailClean && em === previousEmailClean) return false;
         return true;
       });
-      const updatedRegistry = [userRecord, ...filteredRegistry];
 
       await supabaseAdmin.from('system_config').upsert(
         {
           key: 'app_users_registry',
-          value: updatedRegistry
+          value: [userRecord, ...filteredRegistry],
         },
         { onConflict: 'key' }
       );
+
+      // Si es Administrador y definió nuevo PIN, actualizar también el hash del PIN maestro
+      if (
+        cleanPinInput.length >= 4 &&
+        ['admin', 'administrador', 'gerencia'].includes(targetRoleLower)
+      ) {
+        await supabaseAdmin.from('system_config').upsert(
+          {
+            key: 'credit_override_settings',
+            value: { managerPinHash: resolvedPinHash },
+          },
+          { onConflict: 'key' }
+        );
+      }
     } catch (syncErr) {
       console.warn('Advertencia sincronizando app_users_registry:', syncErr);
     }
@@ -501,9 +597,10 @@ export async function POST(request: NextRequest) {
         station_id: profilePayload.station_id,
         branch_id: profilePayload.branch_id,
         warehouse_id: resolvedWarehouseId,
-        pin_code: mergedPermissions.pin_code,
+        has_pin: Boolean(resolvedPinHash),
+        pin_code: '',
         status: mergedPermissions.status,
-        permissions: mergedPermissions,
+        permissions: sanitizePublicPermissions(mergedPermissionsWithStation),
         allowed_modules: mergedPermissions.modules,
         allowed_tabs: mergedPermissions.tabs,
       },
@@ -517,12 +614,10 @@ export async function POST(request: NextRequest) {
   }
 }
 
-/**
- * DELETE /api/users/create
- * Elimina definitivamente un usuario de Supabase Auth, public.profiles,
- * system_config.app_users_registry y system_config.preassigned_roles.
- */
 export async function DELETE(request: NextRequest) {
+  const auth = await requireServerRole(request, ['ADMIN']);
+  if (!auth.ok) return auth.response;
+
   try {
     const supabaseAdmin = getSupabaseAdmin();
     if (!supabaseAdmin) {
@@ -550,7 +645,6 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    // 1. Buscar y eliminar en Supabase Auth
     const { data: listData } = await supabaseAdmin.auth.admin.listUsers({ perPage: 500 });
     const matchedAuthUsers = (listData?.users || []).filter(
       (u) =>
@@ -565,7 +659,6 @@ export async function DELETE(request: NextRequest) {
       }
     }
 
-    // 2. Eliminar de public.profiles por id y por email
     const idsToDelete = new Set<string>();
     if (rawId) idsToDelete.add(rawId);
     matchedAuthUsers.forEach((au) => idsToDelete.add(au.id));
@@ -577,7 +670,6 @@ export async function DELETE(request: NextRequest) {
       await supabaseAdmin.from('profiles').delete().ilike('email', cleanEmail);
     }
 
-    // 3. Limpiar system_config (app_users_registry y preassigned_roles)
     const { data: cfgRows } = await supabaseAdmin
       .from('system_config')
       .select('key, value')

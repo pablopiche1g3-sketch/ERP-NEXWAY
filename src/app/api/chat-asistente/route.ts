@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { assertAndConsumeAiQuotaServer } from '@/lib/tenant-plan-server';
+import { requireServerAuth } from '@/lib/security/server-rbac';
 
 const apiKey = process.env.GEMINI_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY || '';
 const genAI = apiKey ? new GoogleGenerativeAI(apiKey) : null;
@@ -412,6 +413,9 @@ function buildLocalErpGuideResponse(userText: string, currentModule?: string): s
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerAuth(req);
+  if (!auth.ok) return auth.response;
+
   let fallbackGuide: string | null = null;
   try {
     const quotaCheck = await assertAndConsumeAiQuotaServer(req);

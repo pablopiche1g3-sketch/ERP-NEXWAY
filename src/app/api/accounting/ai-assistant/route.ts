@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { assertAndConsumeAiQuotaServer } from '@/lib/tenant-plan-server';
+import { requireServerAuth } from '@/lib/security/server-rbac';
 
 export interface AccountingProposalLine {
   account_code: string;
@@ -340,6 +341,9 @@ function buildDeterministicFallback(
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerAuth(req);
+  if (!auth.ok) return auth.response;
+
   let message = '';
   let context: AccountingContextPayload = {};
   try {

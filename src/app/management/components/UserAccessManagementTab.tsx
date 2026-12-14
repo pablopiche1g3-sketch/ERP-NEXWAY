@@ -14,6 +14,7 @@ import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { saveManagerCreditPin } from '@/lib/credit-authorization';
 import { isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
+import { getAuthHeadersClient } from '@/lib/mail/client-mail';
 import {
   ActiveDeviceSession,
   getOrCreateLocalDeviceId,
@@ -295,7 +296,7 @@ export default function UserAccessManagementTab() {
       branch_id: raw.branch_id ?? perms.branch_id ?? null,
       station_id: raw.station_id ?? perms.station_id ?? null,
       warehouse_id: raw.warehouse_id ?? perms.warehouse_id ?? null,
-      pin_code: raw.pin_code || perms.pin_code || '1234',
+      pin_code: raw.has_pin || raw.pin_hash || perms.pin_hash || perms.pin_code ? 'CONFIGURED' : '',
       status: isSuspended ? 'suspended' : 'active',
       allowed_modules: mods,
       allowed_tabs: tabs,
@@ -319,7 +320,8 @@ export default function UserAccessManagementTab() {
     try {
       // 1. Reconciliar y obtener lista unificada desde /api/users/create (GET)
       try {
-        const res = await fetch('/api/users/create', { method: 'GET', cache: 'no-store' });
+        const headers = await getAuthHeadersClient();
+        const res = await fetch('/api/users/create', { method: 'GET', cache: 'no-store', headers, credentials: 'same-origin' });
         if (res.ok) {
           const json = await res.json();
           if (Array.isArray(json?.users)) {
@@ -549,7 +551,7 @@ export default function UserAccessManagementTab() {
     setFullName(user.full_name);
     setEmail(user.email);
     setEmailEditedManually(true);
-    setPinCode(user.pin_code || '1234');
+    setPinCode(''); // Por seguridad no se muestra el PIN actual; dejar vacío para conservar el hash
     setRole(user.role || 'cajero');
     setBranchId(user.branch_id || '__none');
     setStationId(user.station_id || '__none');
@@ -563,9 +565,11 @@ export default function UserAccessManagementTab() {
     const normalizedWh = nextWhVal && nextWhVal !== '__none' ? nextWhVal : null;
     setUsers((prev) => prev.map((u) => (u.id === userObj.id ? { ...u, warehouse_id: normalizedWh } : u)));
     try {
+      const headers = await getAuthHeadersClient();
       const res = await fetch('/api/users/create', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        credentials: 'same-origin',
         body: JSON.stringify({
           email: userObj.email,
           full_name: userObj.full_name,
@@ -592,9 +596,11 @@ export default function UserAccessManagementTab() {
     const normalizedBranch = nextBranchVal && nextBranchVal !== '__none' ? nextBranchVal : null;
     setUsers((prev) => prev.map((u) => (u.id === userObj.id ? { ...u, branch_id: normalizedBranch } : u)));
     try {
+      const headers = await getAuthHeadersClient();
       const res = await fetch('/api/users/create', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        credentials: 'same-origin',
         body: JSON.stringify({
           email: userObj.email,
           full_name: userObj.full_name,
@@ -617,9 +623,11 @@ export default function UserAccessManagementTab() {
     const normalizedStation = nextStationVal && nextStationVal !== '__none' ? nextStationVal : null;
     setUsers((prev) => prev.map((u) => (u.id === userObj.id ? { ...u, station_id: normalizedStation } : u)));
     try {
+      const headers = await getAuthHeadersClient();
       const res = await fetch('/api/users/create', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        credentials: 'same-origin',
         body: JSON.stringify({
           email: userObj.email,
           full_name: userObj.full_name,
@@ -662,14 +670,32 @@ export default function UserAccessManagementTab() {
     }
 
     const cleanPin = pinCode.replace(/\D/g, '').slice(0, 6);
-    if (cleanPin.length < 4) {
-      toast({ variant: 'destructive', title: 'PIN Inválido', description: 'El PIN de seguridad debe tener al menos 4 dígitos numéricos.' });
+    if (!editingUserId && cleanPin.length < 4) {
+      toast({ variant: 'destructive', title: 'PIN Interno Inválido', description: 'Define un PIN interno de 4 a 6 dígitos para créditos y autorizaciones.' });
+      return;
+    }
+    if (editingUserId && cleanPin.length > 0 && cleanPin.length < 4) {
+      toast({ variant: 'destructive', title: 'PIN Interno Inválido', description: 'El nuevo PIN debe tener al menos 4 dígitos (o dejarlo vacío para conservar el actual).' });
       return;
     }
 
     const cleanPassword = password.trim();
-    if (cleanPassword.length > 0 && cleanPassword.length < 6) {
-      toast({ variant: 'destructive', title: 'Contraseña muy corta', description: 'La contraseña debe tener al menos 6 caracteres.' });
+    const isElevatedRole = ['admin', 'administrador', 'gerencia', 'gerente', 'encargado'].includes(role.toLowerCase());
+    const minPwdLen = isElevatedRole ? 12 : 8;
+    if (!editingUserId && cleanPassword.length < minPwdLen) {
+      toast({
+        variant: 'destructive',
+        title: 'Política de Contraseña',
+        description: `Se requieren al menos ${minPwdLen} caracteres (con letra y número) para el rol ${role}.`,
+      });
+      return;
+    }
+    if (cleanPassword.length > 0 && cleanPassword.length < minPwdLen) {
+      toast({
+        variant: 'destructive',
+        title: 'Política de Contraseña',
+        description: `La nueva contraseña debe tener al menos ${minPwdLen} caracteres para el rol ${role}.`,
+      });
       return;
     }
 
@@ -677,197 +703,81 @@ export default function UserAccessManagementTab() {
     const resolvedStationId = stationId && stationId !== '__none' ? stationId : null;
     const resolvedWarehouseId = warehouseId && warehouseId !== '__none' ? warehouseId : null;
 
-    let savedId = editingUserId || 'usr_' + Date.now();
-    let apiSucceeded = false;
-    let passwordUpdatedDirectly = false;
-
     try {
+      const headers = await getAuthHeadersClient();
       const res = await fetch('/api/users/create', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        credentials: 'same-origin',
         body: JSON.stringify({
           target_user_id: editingUserId || undefined,
           previous_email: editingOriginalEmail || undefined,
           email: formattedEmail,
           username: formattedEmail.split('@')[0],
           full_name: fullName.trim(),
-          password: cleanPassword.length >= 6 ? cleanPassword : undefined,
+          password: cleanPassword.length > 0 ? cleanPassword : undefined,
           role,
           branch_id: resolvedBranchId,
           station_id: resolvedStationId,
           warehouse_id: resolvedWarehouseId,
-          pin_code: cleanPin,
+          pin_code: cleanPin.length >= 4 ? cleanPin : undefined,
           status: 'ACTIVO',
           allowed_modules: selectedModules,
           allowed_tabs: selectedTabs,
         }),
       });
-      const json = await res.json();
-      if (res.ok && json?.user?.id) {
-        savedId = json.user.id;
-        apiSucceeded = true;
-      } else if (!res.ok && json?.error) {
-        console.warn('Fallback directo tras aviso de /api/users/create:', json.error);
-      }
-    } catch (e) {
-      console.error('Error invocando /api/users/create:', e);
-    }
-
-    // Respaldo garantizado: si el usuario edita su PROPIA contraseña, actualizar directamente vía Supabase Auth
-    try {
-      const { data: currentAuth } = await supabase.auth.getUser();
-      const myEmail = (currentAuth?.user?.email || '').toLowerCase().trim();
-      if (cleanPassword.length >= 6 && myEmail && myEmail === formattedEmail) {
-        const { error: selfPassErr } = await supabase.auth.updateUser({ password: cleanPassword });
-        if (!selfPassErr) passwordUpdatedDirectly = true;
-      }
-    } catch {}
-
-    // Respaldo garantizado en Supabase (profiles + system_config.app_users_registry) para que el PIN nunca se pierda al recargar
-    const newUser: AppUser = {
-      id: savedId,
-      username: formattedEmail.split('@')[0],
-      email: formattedEmail,
-      full_name: fullName.trim(),
-      role: role,
-      branch_id: resolvedBranchId,
-      station_id: resolvedStationId,
-      warehouse_id: resolvedWarehouseId,
-      pin_code: cleanPin,
-      status: 'active',
-      allowed_modules: selectedModules,
-      allowed_tabs: selectedTabs,
-      last_device: 'Computadora Registrada',
-      last_login: new Date().toISOString()
-    };
-
-    try {
-      const prevEmailLower = (editingOriginalEmail || '').toLowerCase().trim();
-      let existingProf: any = null;
-      if (editingUserId) {
-        const { data } = await supabase
-          .from('profiles')
-          .select('id, permissions')
-          .eq('id', editingUserId)
-          .maybeSingle();
-        existingProf = data;
-      }
-      if (!existingProf && prevEmailLower) {
-        const { data } = await supabase
-          .from('profiles')
-          .select('id, permissions')
-          .eq('email', prevEmailLower)
-          .maybeSingle();
-        existingProf = data;
-      }
-      if (!existingProf) {
-        const { data } = await supabase
-          .from('profiles')
-          .select('id, permissions')
-          .eq('email', formattedEmail)
-          .maybeSingle();
-        existingProf = data;
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.user?.id) {
+        toast({
+          variant: 'destructive',
+          title: 'No se pudo guardar el usuario',
+          description: json?.error || 'Verifica los permisos de Administrador y la política de contraseña.',
+        });
+        return;
       }
 
-      if (existingProf?.id) {
-        savedId = existingProf.id;
-        newUser.id = existingProf.id;
-        const prevPerms = existingProf.permissions && typeof existingProf.permissions === 'object' ? existingProf.permissions : {};
-        await supabase
-          .from('profiles')
-          .update({
-            email: formattedEmail,
-            role,
-            branch_id: resolvedBranchId,
-            permissions: {
-              ...prevPerms,
-              full_name: fullName.trim(),
-              pin_code: cleanPin,
-              status: 'ACTIVO',
-              modules: selectedModules,
-              tabs: selectedTabs,
-              branch_id: resolvedBranchId,
-              station_id: resolvedStationId,
-              warehouse_id: resolvedWarehouseId,
-            },
-          })
-          .eq('id', existingProf.id);
-      }
-
-      const { data: regCfg } = await supabase
-        .from('system_config')
-        .select('value')
-        .eq('key', 'app_users_registry')
-        .maybeSingle();
-      const rawRegList: any[] = Array.isArray(regCfg?.value) ? [...regCfg.value] : [];
-      const regEntry = {
-        id: savedId,
+      const savedUser: AppUser = {
+        id: json.user.id,
+        username: formattedEmail.split('@')[0],
         email: formattedEmail,
-        username: newUser.username,
-        full_name: newUser.full_name,
-        name: newUser.full_name,
+        full_name: fullName.trim(),
         role,
         branch_id: resolvedBranchId,
         station_id: resolvedStationId,
-        pin_code: cleanPin,
-        status: 'ACTIVO',
+        warehouse_id: resolvedWarehouseId,
+        pin_code: json.user.has_pin ? 'CONFIGURED' : '',
+        status: 'active',
         allowed_modules: selectedModules,
         allowed_tabs: selectedTabs,
-        updated_at: new Date().toISOString(),
+        last_device: 'Computadora Registrada',
+        last_login: new Date().toISOString(),
       };
-      // Eliminar cualquier registro anterior del mismo id, correo anterior o correo nuevo para evitar duplicados
-      const regList = [
-        regEntry,
-        ...rawRegList.filter((r: any) => {
-          const em = (r?.email || '').toLowerCase().trim();
-          if (r?.id && (r.id === editingUserId || r.id === savedId)) return false;
-          if (em === formattedEmail) return false;
-          if (prevEmailLower && em === prevEmailLower) return false;
-          return true;
-        }),
-      ];
 
-      await supabase
-        .from('system_config')
-        .upsert({ key: 'app_users_registry', value: regList }, { onConflict: 'key' });
+      const prevEmailLower = (editingOriginalEmail || '').toLowerCase().trim();
+      const cleanedPrevUsers = users.filter((u) => {
+        const em = u.email.toLowerCase().trim();
+        if (editingUserId && u.id === editingUserId) return false;
+        if (u.id === savedUser.id) return false;
+        if (em === formattedEmail) return false;
+        if (prevEmailLower && em === prevEmailLower) return false;
+        return true;
+      });
+      setUsers([savedUser, ...cleanedPrevUsers]);
 
-      // Si es Administrador / Gerencia, sincronizar también con el PIN maestro de autorizaciones (Finanzas / Créditos)
-      const normRole = role.toLowerCase();
-      if (['admin', 'administrador', 'gerencia'].includes(normRole)) {
-        await saveManagerCreditPin(cleanPin).catch(() => {});
-      }
-    } catch (syncErr) {
-      console.warn('Advertencia sincronizando perfil/PIN en Supabase:', syncErr);
+      toast({
+        title: editingUserId ? 'Usuario Actualizado de Forma Segura ✓' : 'Nuevo Usuario Creado ✓',
+        description: `${savedUser.full_name} guardado en servidor con PIN encriptado (scrypt) y permisos RBAC activos.`,
+      });
+
+      setIsModalOpen(false);
+      resetForm();
+    } catch (e: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Error de conexión',
+        description: e?.message || 'No se pudo conectar con el servidor de usuarios.',
+      });
     }
-
-    const prevEmailLower = (editingOriginalEmail || '').toLowerCase().trim();
-    const cleanedPrevUsers = users.filter((u) => {
-      const em = u.email.toLowerCase().trim();
-      if (editingUserId && u.id === editingUserId) return false;
-      if (u.id === savedId) return false;
-      if (em === formattedEmail) return false;
-      if (prevEmailLower && em === prevEmailLower) return false;
-      return true;
-    });
-    const updated = [newUser, ...cleanedPrevUsers];
-
-    setUsers(updated);
-    localStorage.setItem('nexway_app_users', JSON.stringify(updated));
-
-    const passNote =
-      cleanPassword.length >= 6
-        ? apiSucceeded || passwordUpdatedDirectly
-          ? ' Contraseña actualizada en Auth ✓.'
-          : ' (Para cambiar contraseña de terceros verifica SUPABASE_SERVICE_ROLE_KEY en Firebase App Hosting).'
-        : '';
-
-    toast({
-      title: editingUserId ? 'Usuario y PIN Guardados ✓' : 'Nuevo Usuario Creado ✓',
-      description: `Se guardó ${newUser.full_name} con PIN ${cleanPin} activo para POS, Créditos y Finanzas.${passNote}`
-    });
-
-    setIsModalOpen(false);
-    resetForm();
   };
 
   const resetForm = () => {
@@ -877,7 +787,7 @@ export default function UserAccessManagementTab() {
     setEmail('');
     setEmailEditedManually(false);
     setPassword('');
-    setPinCode('1234');
+    setPinCode('');
     setRole('cajero');
     setBranchId('__none');
     setStationId('__none');
@@ -919,17 +829,17 @@ export default function UserAccessManagementTab() {
     const newStatus = userObj.status === 'active' ? 'suspended' : 'active';
     const updated = users.map(u => u.id === userObj.id ? { ...u, status: newStatus as any } : u);
     setUsers(updated);
-    localStorage.setItem('nexway_app_users', JSON.stringify(updated));
 
     try {
+      const headers = await getAuthHeadersClient();
       await fetch('/api/users/create', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        credentials: 'same-origin',
         body: JSON.stringify({
           email: userObj.email,
           full_name: userObj.full_name,
           role: userObj.role,
-          pin_code: userObj.pin_code,
           status: newStatus === 'active' ? 'ACTIVO' : 'INACTIVO',
           allowed_modules: userObj.allowed_modules,
           allowed_tabs: userObj.allowed_tabs,
@@ -952,9 +862,11 @@ export default function UserAccessManagementTab() {
     );
 
     try {
+      const headers = await getAuthHeadersClient();
       const res = await fetch('/api/users/create', {
         method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        credentials: 'same-origin',
         body: JSON.stringify({ id: userObj.id, email: userObj.email }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1234,7 +1146,13 @@ export default function UserAccessManagementTab() {
                   </Select>
                 </TableCell>
                 <TableCell className="text-center font-mono font-bold text-xs text-amber-600 dark:text-amber-400">
-                  {u.pin_code || '1234'}
+                  {u.pin_code ? (
+                    <Badge variant="outline" className="text-[10px] border-emerald-500/30 text-emerald-600 dark:text-emerald-400">
+                      🔒 Encriptado
+                    </Badge>
+                  ) : (
+                    <span className="text-[10px] text-muted-foreground">Sin PIN</span>
+                  )}
                 </TableCell>
                 <TableCell>
                   <Badge variant="secondary" className="font-mono text-[10px] font-bold bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-slate-200">
@@ -1348,14 +1266,14 @@ export default function UserAccessManagementTab() {
               </div>
 
               <div className="space-y-1">
-                <Label className="text-xs font-bold">PIN de Seguridad (POS · Finanzas · Créditos)</Label>
+                <Label className="text-xs font-bold">PIN Interno (Solo Créditos y Autorizaciones)</Label>
                 <Input
-                  type="text"
+                  type="password"
                   inputMode="numeric"
                   value={pinCode}
                   onChange={e => setPinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   maxLength={6}
-                  placeholder="Ej. 2026"
+                  placeholder={editingUserId ? 'Vacío = mantener PIN actual' : '4 a 6 dígitos (se guarda cifrado)'}
                   className="text-xs h-9 rounded-xl font-mono font-bold text-center tracking-widest"
                 />
               </div>
@@ -1432,7 +1350,13 @@ export default function UserAccessManagementTab() {
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={e => setPassword(e.target.value)}
-                    placeholder={editingUserId ? 'Vacío = mantener actual' : 'Mín. 6 caracteres'}
+                    placeholder={
+                      editingUserId
+                        ? 'Vacío = mantener actual'
+                        : ['admin', 'administrador', 'gerencia', 'gerente', 'encargado'].includes(role.toLowerCase())
+                        ? 'Mín. 12 caracteres (letra + número)'
+                        : 'Mín. 8 caracteres (letra + número)'
+                    }
                     className="text-xs h-9 rounded-xl pr-9"
                   />
                   <button
@@ -1444,11 +1368,9 @@ export default function UserAccessManagementTab() {
                     {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
                   </button>
                 </div>
-                {editingUserId && (
-                  <p className="text-[9.5px] text-muted-foreground leading-tight">
-                    Por seguridad no se muestra la clave actual; escribe una nueva (mín. 6) solo para cambiarla.
-                  </p>
-                )}
+                <p className="text-[9.5px] text-muted-foreground leading-tight">
+                  Política segura: mín. 12 caracteres para Admin/Encargado y 8 para operativos (con verificación anti-claves filtradas).
+                </p>
               </div>
             </div>
 

@@ -14,16 +14,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { useUiStyle, type UiScale } from "@/components/theme-provider"
+import { useUiStyle } from "@/components/theme-provider"
+import { ViewPreferencesPopover } from "@/components/ViewPreferencesPopover"
 import { useInboxOptional } from "@/contexts/InboxContext"
 import { isThreadClosed, type InboxEntityType, type InboxTargetArea } from "@/lib/contextual-inbox"
-
-const SCALE_OPTIONS: Array<{ value: UiScale; pct: string; label: string }> = [
-  { value: "compact", pct: "90%", label: "Compacto" },
-  { value: "normal", pct: "100%", label: "Normal" },
-  { value: "comfortable", pct: "110%", label: "Cómodo" },
-  { value: "large", pct: "120%", label: "Grande" },
-]
 
 function resolveModuleContext(pathname: string): {
   entityType: InboxEntityType
@@ -137,7 +131,7 @@ function resolveModuleContext(pathname: string): {
 export function ModeToggle() {
   const pathname = usePathname()
   const { theme, setTheme } = useTheme()
-  const { uiStyle, setUiStyle, uiScale, setUiScale } = useUiStyle()
+  const { uiStyle, setUiStyle } = useUiStyle()
   const inbox = useInboxOptional()
   const moduleCtx = React.useMemo(() => resolveModuleContext(pathname || "/"), [pathname])
   const moduleThreadCount = inbox
@@ -221,6 +215,8 @@ export function ModeToggle() {
         </Button>
       )}
 
+      <ViewPreferencesPopover />
+
       <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
@@ -296,35 +292,6 @@ export function ModeToggle() {
           </span>
           {theme === "system" && <Check size={13} className="text-primary" />}
         </DropdownMenuItem>
-
-        <DropdownMenuSeparator className="my-1.5" />
-
-        <DropdownMenuLabel className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider px-2 py-1.5 flex items-center gap-1.5">
-          <Type size={12} /> Tamaño de Letra e Interfaz
-        </DropdownMenuLabel>
-        <div className="grid grid-cols-4 gap-1 px-1.5 pb-1.5">
-          {SCALE_OPTIONS.map((opt) => {
-            const active = uiScale === opt.value
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => setUiScale(opt.value)}
-                title={`${opt.label} (${opt.pct})`}
-                className={`flex flex-col items-center justify-center rounded-lg py-1.5 px-1 border text-center transition-all ${
-                  active
-                    ? "bg-primary text-primary-foreground border-primary shadow-sm"
-                    : "bg-muted/40 hover:bg-muted text-foreground border-border/60"
-                }`}
-              >
-                <span className="text-[11px] font-black leading-none">{opt.pct}</span>
-                <span className={`text-[9px] mt-0.5 leading-none ${active ? "text-primary-foreground/90" : "text-muted-foreground"}`}>
-                  {opt.label.slice(0, 5)}
-                </span>
-              </button>
-            )
-          })}
-        </div>
       </DropdownMenuContent>
     </DropdownMenu>
     </div>

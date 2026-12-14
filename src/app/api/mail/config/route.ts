@@ -11,10 +11,14 @@ import {
   type MailAreaChannel,
   type MailMode,
 } from '@/lib/mail/mail-service';
+import { requireServerAuth, requireServerRole } from '@/lib/security/server-rbac';
 
 export const runtime = 'nodejs';
 
 export async function GET(req: NextRequest) {
+  const authCheck = await requireServerAuth(req);
+  if (!authCheck.ok) return authCheck.response;
+
   try {
     const authUser = await getRequestAuthUser(req);
     const { searchParams } = new URL(req.url);
@@ -53,6 +57,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
+  const roleCheck = await requireServerRole(req, ['ADMIN', 'ENCARGADO']);
+  if (!roleCheck.ok) return roleCheck.response;
+
   try {
     const authUser = await getRequestAuthUser(req);
     const body = await req.json().catch(() => ({}));

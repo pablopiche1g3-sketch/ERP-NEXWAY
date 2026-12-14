@@ -1145,9 +1145,15 @@ export async function downloadFormalPoPdf(
   branding: PrintBranding
 ): Promise<boolean> {
   try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData?.session?.access_token;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
     const res = await fetch('/api/compras/po-pdf', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
+      credentials: 'same-origin',
       body: JSON.stringify({ po, branding }),
     });
     if (!res.ok) return false;

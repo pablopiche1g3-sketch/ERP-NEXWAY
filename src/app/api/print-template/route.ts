@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/supabase/client';
+import { requireServerAuth } from '@/lib/security/server-rbac';
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerAuth(req);
+  if (!auth.ok) return auth.response;
+
   try {
     const { templateId, htmlContent, data } = await req.json();
 

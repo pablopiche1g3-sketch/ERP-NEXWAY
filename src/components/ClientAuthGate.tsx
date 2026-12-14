@@ -21,11 +21,12 @@ import { BmsProvider } from '@/contexts/BmsContext';
 import { InboxProvider } from '@/contexts/InboxContext';
 import { GlobalInboxDrawer } from '@/components/GlobalInboxDrawer';
 import { TenantPlanProvider, useTenantPlan } from '@/contexts/TenantPlanContext';
+import { useDisplayPreferences } from '@/contexts/DisplayPreferencesContext';
 import { AgendaWidget } from '@/components/AgendaWidget';
 import { TourOverlay } from '@/components/TourOverlay';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { supabase } from '@/supabase/client';
+import { supabase, performSecureLogout } from '@/supabase/client';
 import {
   ActiveDeviceSession,
   DEVICE_HEARTBEAT_INTERVAL_MS,
@@ -68,7 +69,7 @@ function AuthenticatedAppShell({ children }: { children: React.ReactNode }) {
   } = useTenantPlan();
   const router = useRouter();
   const pathname = usePathname();
-  const [isCollapsed, setIsCollapsed] = useState(false);
+  const { sidebarCollapsed, toggleSidebarCollapsed } = useDisplayPreferences();
 
   // Control de límite de dispositivos simultáneos (max_devices)
   const [deviceBlocked, setDeviceBlocked] = useState(false);
@@ -158,7 +159,7 @@ function AuthenticatedAppShell({ children }: { children: React.ReactNode }) {
 
   const handleSignOutBlocked = async () => {
     await releaseCurrentDeviceSeat();
-    await supabase.auth.signOut();
+    await performSecureLogout();
     router.push('/login');
   };
 
@@ -361,7 +362,7 @@ function AuthenticatedAppShell({ children }: { children: React.ReactNode }) {
     <BmsProvider>
       <InboxProvider>
         <div className="flex h-screen w-screen overflow-hidden bg-transparent">
-          <Sidebar isCollapsed={isCollapsed} onToggle={() => setIsCollapsed((prev) => !prev)} />
+          <Sidebar isCollapsed={sidebarCollapsed} onToggle={toggleSidebarCollapsed} />
           <main className="flex-1 h-full overflow-y-auto no-scrollbar relative">
             {moduleBlockedByPlan ? (
               <div className="min-h-[80vh] flex items-center justify-center p-6">

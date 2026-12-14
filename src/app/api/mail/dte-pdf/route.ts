@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminSupabase, getRequestAuthUser, resolveTenantIdForUser } from '@/lib/tenant-plan-server';
 import { generateDtePdfFromPayloadJson } from '@/lib/mail/dte-pdf-generator';
+import { requireServerAuth } from '@/lib/security/server-rbac';
 
 export const runtime = 'nodejs';
 
@@ -13,6 +14,9 @@ const STORAGE_BUCKET = 'dte-attachments';
  *   genera la representación visual PDF al vuelo desde `payload_json` ocupando 0 MB en Storage.
  */
 export async function GET(req: NextRequest) {
+  const auth = await requireServerAuth(req);
+  if (!auth.ok) return auth.response;
+
   try {
     const { searchParams } = new URL(req.url);
     const id = String(searchParams.get('id') || '').trim();

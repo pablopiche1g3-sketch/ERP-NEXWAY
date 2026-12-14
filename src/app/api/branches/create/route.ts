@@ -3,10 +3,14 @@ import {
   assertResourceLimitServer,
   getAdminSupabase,
 } from '@/lib/tenant-plan-server';
+import { requireServerRole } from '@/lib/security/server-rbac';
 
 export const runtime = 'nodejs';
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerRole(req, ['ADMIN']);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await req.json().catch(() => ({}));
     const name = String(body?.name || '').trim();

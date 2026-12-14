@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx';
 import zlib from 'zlib';
 import type { CrmPromotion } from '@/lib/crm-promotions';
 import { assertAndConsumeAiQuotaServer } from '@/lib/tenant-plan-server';
+import { requireServerAuth } from '@/lib/security/server-rbac';
 
 /**
  * Extrae texto limpio de un archivo Word (.docx) leyendo word/document.xml
@@ -166,6 +167,9 @@ function buildDeterministicPromotions(rawText: string, fileName?: string): CrmPr
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerAuth(req);
+  if (!auth.ok) return auth.response;
+
   try {
     const formData = await req.formData();
     const file = formData.get('file') as File | null;

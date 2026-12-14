@@ -141,32 +141,14 @@ export async function fetchSystemAppUsers(): Promise<SystemUserOption[]> {
     console.error('Error al cargar usuarios del sistema:', err);
   }
 
-  // 4. Combinar y actualizar respaldo en localStorage
+  // Limpiar cualquier copia antigua de usuarios en localStorage (Regla 3: cero credenciales/perfiles en storage local)
   if (typeof window !== 'undefined') {
-    const localUsers = localStorage.getItem('nexway_app_users');
-    if (localUsers) {
-      try {
-        const parsed = JSON.parse(localUsers);
-        if (Array.isArray(parsed)) {
-          parsed.forEach((u: any) => registerUser(u));
-        }
-      } catch (e) {
-        console.error(e);
-      }
+    try {
+      localStorage.removeItem('nexway_app_users');
+    } catch {
+      // ignore
     }
   }
 
-  const result = Array.from(userMap.values());
-  if (result.length > 0) {
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem('nexway_app_users', JSON.stringify(result));
-      } catch {
-        // Ignore storage quota error
-      }
-    }
-    return result;
-  }
-
-  return [];
+  return Array.from(userMap.values());
 }

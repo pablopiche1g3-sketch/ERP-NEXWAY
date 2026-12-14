@@ -13,6 +13,7 @@ import {
 import { amountToSpanishWordsPdf, generateDtePdfBuffer } from '@/lib/mail/dte-pdf-generator';
 import { buildDynamicEmailHtml } from '@/lib/mail/html-templates';
 import { getDteTypeLabel } from '@/lib/mail/dte-parser';
+import { requireServerAuth } from '@/lib/security/server-rbac';
 
 export const runtime = 'nodejs';
 
@@ -24,6 +25,9 @@ function sanitizeFileSlug(raw: string): string {
 }
 
 export async function POST(req: NextRequest) {
+  const authCheck = await requireServerAuth(req);
+  if (!authCheck.ok) return authCheck.response;
+
   try {
     const authUser = await getRequestAuthUser(req);
     const body = await req.json().catch(() => ({}));

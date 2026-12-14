@@ -179,6 +179,35 @@
   box-shadow: 0 4px 14px -2px rgb(15 23 42 / 0.08), 0 2px 6px -2px rgb(15 23 42 / 0.04);
 }
 
+/* ============================================================================
+ * CONTROL GLOBAL DE VISTA: DENSIDAD DE TABLAS Y AMPLITUD DE PANTALLA
+ * - Acotado estrictamente a <main> y excluyendo modales ([role='dialog']) e impresión
+ * ============================================================================ */
+@media screen {
+  html[data-density='dense'] main table th {
+    height: 2rem !important;
+    padding-top: 0.3rem !important;
+    padding-bottom: 0.3rem !important;
+    padding-left: 0.6rem !important;
+    padding-right: 0.6rem !important;
+  }
+
+  html[data-density='dense'] main table td {
+    padding-top: 0.28rem !important;
+    padding-bottom: 0.28rem !important;
+    padding-left: 0.6rem !important;
+    padding-right: 0.6rem !important;
+  }
+
+  html[data-full-width='true'] main .max-w-7xl,
+  html[data-full-width='true'] main .max-w-6xl,
+  html[data-full-width='true'] main .max-w-5xl,
+  html[data-full-width='true'] main .max-w-\[1600px\],
+  html[data-full-width='true'] main .max-w-\[1920px\] {
+    max-width: 100% !important;
+  }
+}
+
 .dark[data-ui-style='empresarial'] .shadow-lg,
 .dark[data-ui-style='empresarial'] .shadow-xl {
   box-shadow: 0 6px 18px -4px rgb(0 0 0 / 0.45);
