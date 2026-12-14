@@ -67,6 +67,78 @@ export interface GuideTask {
   actionPath?: string;
   secondaryActionLabel?: string;
   secondaryActionPath?: string;
+  /** Roles a los que aplica esta tarea táctica (ej. ['admin','encargado','cajero']) */
+  targetRoles?: string[];
+  /** Etiqueta corta del módulo destino (ej. 'Facturación', 'Traslados', 'Compras') */
+  moduleLabel?: string;
+  /** ISO timestamp de cuándo se detectó por primera vez este pendiente */
+  detectedAt?: string;
+}
+
+const ADMIN_SUPERVISOR_ROLES = new Set([
+  'admin',
+  'administrador',
+  'gerencia',
+  'gerente',
+  'superadmin',
+  'super_admin',
+  'encargado',
+  'supervisor',
+]);
+
+/**
+ * Determina si una tarea del BMS corresponde al rol activo sin duplicar lógica.
+ * Los roles ADMIN / GERENCIA / ENCARGADO ven todas las alertas operativas.
+ */
+export function isBmsTaskVisibleForRole(
+  task: GuideTask,
+  role?: string | null,
+  isAdmin?: boolean
+): boolean {
+  const normalizedRole = String(role || '').toLowerCase().trim();
+  if (isAdmin || ADMIN_SUPERVISOR_ROLES.has(normalizedRole)) {
+    return true;
+  }
+  if (!task.targetRoles || task.targetRoles.length === 0) {
+    return true;
+  }
+  return task.targetRoles.some((r) => r.toLowerCase().trim() === normalizedRole);
+}
+
+const BMS_FIRST_SEEN_STORAGE_KEY = 'nexway_bms_task_first_seen_v1';
+
+function resolveDetectedTimestamps(tasksList: GuideTask[]): GuideTask[] {
+  const nowIso = new Date().toISOString();
+  if (typeof window === 'undefined') {
+    return tasksList.map((t) => ({ ...t, detectedAt: t.detectedAt || nowIso }));
+  }
+
+  let stored: Record<string, string> = {};
+  try {
+    const raw = window.localStorage.getItem(BMS_FIRST_SEEN_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') stored = parsed;
+    }
+  } catch {
+    stored = {};
+  }
+
+  const nextStored: Record<string, string> = {};
+  const enriched = tasksList.map((t) => {
+    const sigKey = `${t.id}::${t.status}::${t.badgeText || ''}`;
+    const existingTs = stored[sigKey] || t.detectedAt || nowIso;
+    nextStored[sigKey] = existingTs;
+    return { ...t, detectedAt: existingTs };
+  });
+
+  try {
+    window.localStorage.setItem(BMS_FIRST_SEEN_STORAGE_KEY, JSON.stringify(nextStored));
+  } catch {
+    // ignore storage quota errors
+  }
+
+  return enriched;
 }
 
 export interface ActiveTransferSummary {
@@ -277,7 +349,13 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         title: 'Descuadre Detectado',
         description: `La auditoría a ciegas falló por una diferencia de $${Math.abs(difference).toFixed(2)}. ${difference < 0 ? '(Faltante)' : '(Sobrante)'}. Contacta a tu supervisor.`,
         category: 'operations',
-        status: 'pending'
+        status: 'pending',
+        priority: 'URGENTE',
+        moduleLabel: 'Facturación',
+        actionLabel: 'Revisar Arqueo',
+        actionPath: '/billing',
+        targetRoles: ['admin', 'encargado', 'cajero'],
+        detectedAt: new Date().toISOString(),
       }];
     });
   };
@@ -723,6 +801,8 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         category: 'setup',
         status: 'pending',
         priority: 'URGENTE',
+        moduleLabel: 'Compras',
+        targetRoles: ['admin', 'encargado', 'bodeguero', 'sub_encargado', 'pedidos'],
         badgeText: `${bmsRestockQueue.length} PEDIDOS BMS`,
         itemsPreview: bmsRestockQueue.slice(0, 6).map(
           (r: any) => `[${r.sku}] ${r.producto_nombre} (${r.sucursal_nombre}) ➔ Pedir: +${r.cantidad_sugerida} uds`
@@ -744,6 +824,8 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         category: 'setup',
         status: 'pending',
         priority: urgentCount > 0 ? 'URGENTE' : 'ALTA',
+        moduleLabel: 'Compras',
+        targetRoles: ['admin', 'encargado', 'bodeguero', 'sub_encargado', 'pedidos', 'vendedor'],
         badgeText: urgentCount > 0 ? `${urgentCount} EN CERO` : 'REORDEN',
         itemsPreview: critList.slice(0, 5).map(
           c => `[${c.sku}] ${c.name} • Stock: ${c.currentStock} ➔ Pedir: +${c.suggestedOrderQty} uds ($${c.estimatedTotal.toFixed(2)})`
@@ -763,6 +845,8 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         category: 'setup',
         status: 'pending',
         priority: 'URGENTE',
+        moduleLabel: 'Gerencia',
+        targetRoles: ['admin', 'encargado'],
         actionLabel: 'Ir a Gerencia',
         actionPath: '/management?tab=sucursales'
       });
@@ -773,6 +857,9 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         description: `Operando con ${stats.branchesCount} sucursal(es) y ${stats.productsCount} producto(s) registrados en catálogo maestro.`,
         category: 'setup',
         status: 'completed',
+        priority: 'NORMAL',
+        moduleLabel: 'Inventario',
+        targetRoles: ['admin', 'encargado', 'bodeguero', 'sub_encargado'],
         actionLabel: 'Ver Catálogo',
         actionPath: '/logistica?tab=inventario'
       });
@@ -789,6 +876,8 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         category: 'operations',
         status: 'pending',
         priority: 'ALTA',
+        moduleLabel: 'Compras',
+        targetRoles: ['admin', 'encargado', 'sub_encargado', 'pedidos'],
         badgeText: `$${totalOrdersValue.toFixed(2)}`,
         itemsPreview: ordersDetails.slice(0, 3).flatMap(o => [
           `📄 ${o.code} — ${o.supplierName} (${o.itemsCount} ítems • $${o.total.toFixed(2)})`,
@@ -809,11 +898,13 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       );
       list.push({
         id: 'ops_pending_transfers',
-        title: `📦 Solicitudes de Traslado entre Tiendas (${stats.pendingTransfersCount})`,
+        title: `Solicitudes de Traslado entre Tiendas (${stats.pendingTransfersCount})`,
         description: 'Solicitudes enviadas entre sucursales en espera de preparación (picking) y despacho.',
         category: 'operations',
         status: 'pending',
         priority: 'ALTA',
+        moduleLabel: 'Traslados',
+        targetRoles: ['admin', 'encargado', 'bodeguero', 'motociclista', 'sub_encargado'],
         badgeText: `${stats.pendingTransfersCount} SOLICITUD(ES)`,
         itemsPreview: pendingTrList.slice(0, 5).map(
           t => `[${t.correlativo}] ${t.origen} ➔ ${t.destino} • ${t.itemsSummary} (${t.estado})`
@@ -827,11 +918,13 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       const transitTrList = (stats.activeTransfersList || []).filter(t => t.estado === 'DESPACHADO');
       list.push({
         id: 'ops_intransit_transfers',
-        title: `🚚 Mercadería en Tránsito entre Tiendas (${stats.inTransitTransfersCount})`,
+        title: `Mercadería en Tránsito entre Tiendas (${stats.inTransitTransfersCount})`,
         description: 'Traslados ya despachados esperando confirmación de recepción en la tienda destino.',
         category: 'operations',
         status: 'pending',
         priority: 'URGENTE',
+        moduleLabel: 'Traslados',
+        targetRoles: ['admin', 'encargado', 'bodeguero', 'motociclista', 'cajero', 'sub_encargado'],
         badgeText: `${stats.inTransitTransfersCount} EN RUTA`,
         itemsPreview: transitTrList.slice(0, 5).map(
           t => `[${t.correlativo}] ${t.origen} ➔ ${t.destino} • ${t.itemsSummary}`
@@ -849,6 +942,8 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         category: 'operations',
         status: 'info',
         priority: 'NORMAL',
+        moduleLabel: 'Facturación',
+        targetRoles: ['admin', 'encargado', 'cajero', 'vendedor', 'atencion_cliente'],
         badgeText: '$0.00 HOY',
         actionLabel: 'Abrir Punto de Venta (POS)',
         actionPath: '/billing',
@@ -862,6 +957,9 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         description: `Facturación acumulada hoy: $${(stats.todaySalesTotal || 0).toFixed(2)}.`,
         category: 'operations',
         status: 'completed',
+        priority: 'NORMAL',
+        moduleLabel: 'Facturación',
+        targetRoles: ['admin', 'encargado', 'cajero', 'vendedor', 'atencion_cliente'],
         badgeText: `$${(stats.todaySalesTotal || 0).toFixed(2)}`,
         actionLabel: 'Ir a Facturación',
         actionPath: '/billing'
@@ -876,6 +974,8 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         category: 'operations',
         status: 'pending',
         priority: 'ALTA',
+        moduleLabel: 'Facturación',
+        targetRoles: ['admin', 'encargado', 'cajero'],
         actionLabel: 'Ejecutar Arqueo de Caja',
         actionPath: '/billing',
         secondaryActionLabel: 'Auditoría Contable',
@@ -891,6 +991,8 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         category: 'operations',
         status: 'pending',
         priority: 'ALTA',
+        moduleLabel: 'CRM',
+        targetRoles: ['admin', 'encargado', 'vendedor', 'atencion_cliente', 'sub_encargado'],
         actionLabel: 'Abrir Embudo CRM',
         actionPath: '/crm'
       });
@@ -905,7 +1007,9 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         description: `Capital inmovilizado sin ventas en 30 días: $${(stats.stagnantCapitalTotal || 0).toFixed(2)}. Impulsa su salida en sala de ventas o crea combos.`,
         category: 'opportunities',
         status: 'pending',
-        priority: 'ALTA',
+        priority: 'NORMAL',
+        moduleLabel: 'Inventario',
+        targetRoles: ['admin', 'encargado', 'bodeguero', 'vendedor', 'sub_encargado'],
         badgeText: `$${(stats.stagnantCapitalTotal || 0).toFixed(2)} RETENIDO`,
         itemsPreview: stagList.slice(0, 5).map(
           s => `[${s.sku}] ${s.name} • ${s.stock} uds estancadas (Valor: $${s.tiedCapital.toFixed(2)})`
@@ -927,16 +1031,20 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       
       list.push({
         id: 'alert_smart_change',
-        title: '⚠️ Alerta de Sencillo',
+        title: 'Alerta de Sencillo en Caja',
         description: `Quedan $${amount.toFixed(2)} en ${issue}. Solicita cambio de $10.00 al supervisor.`,
         category: 'operations',
         status: changeRequested ? 'completed' : 'pending',
-        actionLabel: changeRequested ? 'Confirmar Ingreso' : 'Solicitar Cambio'
+        priority: 'URGENTE',
+        moduleLabel: 'Facturación',
+        targetRoles: ['admin', 'encargado', 'cajero'],
+        actionLabel: changeRequested ? 'Confirmar Ingreso' : 'Solicitar Cambio',
+        actionPath: '/billing'
       });
     }
 
-    // Append any custom tasks (like Arqueo Ciego alert)
-    return [...list, ...customTasks];
+    // Append any custom tasks (like Arqueo Ciego alert) y resolver tiempos de detección
+    return resolveDetectedTimestamps([...list, ...customTasks]);
   }, [stats, customTasks, bmsRestockQueue, inventoryQuarters, inventoryOnes, changeRequested]);
 
   const operatingDateLabel = useMemo(() => {

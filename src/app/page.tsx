@@ -62,7 +62,7 @@ import { BMS_SNOOZE_EVENT, isBmsTaskSnoozed, readBmsSnoozedMap } from '@/compone
 import { RoleOperationalAssistant, type RoleLiveMetrics } from '@/components/RoleOperationalAssistant';
 import { WarehouseRestockModal } from '@/components/WarehouseRestockModal';
 import { PwaInstallButton } from '@/components/PwaInstallButton';
-import { useBms } from '@/contexts/BmsContext';
+import { useBms, isBmsTaskVisibleForRole } from '@/contexts/BmsContext';
 import { loadProductFractionRules, type ProductFractionRule } from '@/lib/product-fraction-rules';
 import { useInbox } from '@/contexts/InboxContext';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
@@ -99,8 +99,14 @@ export default function Home() {
     return () => window.removeEventListener(BMS_SNOOZE_EVENT, sync);
   }, []);
   const bmsPendingCount = useMemo(
-    () => (bmsTasks || []).filter(t => t.status === 'pending' && !isBmsTaskSnoozed(t, bmsSnoozedMap)).length,
-    [bmsTasks, bmsSnoozedMap]
+    () =>
+      (bmsTasks || []).filter(
+        (t) =>
+          t.status === 'pending' &&
+          isBmsTaskVisibleForRole(t, role, isAdmin) &&
+          !isBmsTaskSnoozed(t, bmsSnoozedMap)
+      ).length,
+    [bmsTasks, bmsSnoozedMap, role, isAdmin]
   );
 
   // Estados para Buscador Rápido de Existencias
