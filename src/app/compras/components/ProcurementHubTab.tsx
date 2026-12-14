@@ -17,6 +17,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Store,
+  Trash2,
   Warehouse,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -46,12 +47,14 @@ import { useToast } from '@/hooks/use-toast';
 import { loadPrintBranding } from '@/lib/print-engine';
 import { sendDocumentEmailClient } from '@/lib/mail/client-mail';
 import ProcurementRequisitionSheet from '@/components/ProcurementRequisitionSheet';
+import { EntityThreadButton } from '@/components/EntityThreadButton';
 import {
   FormalPurchaseOrder,
   PROCUREMENT_UPDATED_EVENT,
   RequisitionItemRecord,
   approvePurchaseOrderWithPin,
   createFormalPurchaseOrder,
+  deleteFormalPurchaseOrder,
   downloadFormalPoPdf,
   loadFormalPurchaseOrders,
   loadRequisitionItems,
@@ -74,6 +77,8 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [activeStepView, setActiveStepView] = useState<'hojas' | 'borradores' | 'envio' | 'recepcion'>('hojas');
   const [showSalaSheetModal, setShowSalaSheetModal] = useState(false);
+  // Modo ágil por defecto: OC solo con productos y cantidades (precio opcional / según factura DTE del proveedor)
+  const [includePricesInPo, setIncludePricesInPo] = useState(false);
 
   // Edición de costos/cantidades en OC BORRADOR y Modal de Aprobación con PIN
   const [editingPo, setEditingPo] = useState<FormalPurchaseOrder | null>(null);
@@ -190,8 +195,10 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
     selectedLines.forEach((line) => {
       const k = line.product_sku.toUpperCase();
       const prev = skuMap.get(k);
-      const addBod = line.origin_area === 'BODEGA' ? line.requested_qty : 0;
-      const addSal = line.origin_area === 'SALA_VENTAS' ? line.requested_qty : 0;
+      const intReqQty = Math.max(1, Math.ceil(Number(line.requested_qty || 1)));
+      const addBod = line.origin_area === 'BODEGA' ? intReqQty : 0;
+      const addSal = line.origin_area === 'SALA_VENTAS' ? intReqQty : 0;
+      const unitCost = includePricesInPo ? Number(line.estimated_unit_cost || 0) : 0;
       if (!prev) {
         skuMap.set(k, {
           sku: k,
@@ -200,7 +207,7 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
           qty_bodega: addBod,
           qty_sala: addSal,
           ordered_qty: addBod + addSal,
-          agreed_unit_cost: Number(line.estimated_unit_cost || 0),
+          agreed_unit_cost: unitCost,
           requisition_item_ids: [line.id],
         });
       } else {
@@ -208,7 +215,7 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
         prev.qty_sala += addSal;
         prev.ordered_qty = prev.qty_bodega + prev.qty_sala;
         prev.requisition_item_ids.push(line.id);
-        if (prev.agreed_unit_cost <= 0 && line.estimated_unit_cost > 0) {
+        if (includePricesInPo && prev.agreed_unit_cost <= 0 && line.estimated_unit_cost > 0) {
           prev.agreed_unit_cost = line.estimated_unit_cost;
         }
       }
@@ -227,7 +234,7 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
       originScope: scope,
       paymentTerms: 'Crédito 30 días',
       expectedDate: expDate.toISOString().slice(0, 10),
-      includeIva: true,
+      includeIva: includePricesInPo,
       createdBy: user?.email || 'Compras',
       sucursalId:
         branchId || (typeof window !== 'undefined' ? localStorage.getItem('active_branch_id') : null),
@@ -241,10 +248,38 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
 
     toast({
       title: `OC ${res.po.po_number} creada en BORRADOR`,
-      description: 'Revisa los costos pactados y valida con PIN para congelarla y enviarla.',
+      description: includePricesInPo
+        ? 'Revisa cantidades y costos referenciales, luego aprueba con PIN para enviarla.'
+        : 'OC generada por productos y cantidades (precio según factura del proveedor). Aprueba con PIN para enviarla.',
     });
     setActiveStepView('borradores');
     await loadAll();
+  };
+
+  const handleDeletePo = async (po: FormalPurchaseOrder) => {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        `¿Deseas borrar la Orden de Compra ${po.po_number} (${po.supplier_name})? Los productos regresarán a la Hoja de Pedido como Pendientes.`
+      )
+    ) {
+      return;
+    }
+    setBusyPoActionId(po.id);
+    try {
+      const res = await deleteFormalPurchaseOrder(po);
+      if (!res.ok) {
+        toast({ variant: 'destructive', title: 'No se pudo borrar', description: res.error });
+        return;
+      }
+      toast({
+        title: `OC ${po.po_number} borrada`,
+        description: 'Las solicitudes vinculadas volvieron a Pendientes.',
+      });
+      await loadAll();
+    } finally {
+      setBusyPoActionId(null);
+    }
   };
 
   const openDraftEditor = (po: FormalPurchaseOrder) => {
@@ -266,11 +301,12 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
     try {
       const payload = editingPo.items.map((it) => ({
         id: it.id,
-        ordered_qty: Math.max(0.01, Number(draftEdits[it.id]?.ordered_qty ?? it.ordered_qty)),
-        agreed_unit_cost: Math.max(0, Number(draftEdits[it.id]?.agreed_unit_cost ?? it.agreed_unit_cost)),
+        ordered_qty: Math.max(1, Math.ceil(Number(draftEdits[it.id]?.ordered_qty ?? it.ordered_qty) || 1)),
+        agreed_unit_cost: Math.max(0, Number(draftEdits[it.id]?.agreed_unit_cost ?? it.agreed_unit_cost) || 0),
         presentation: draftEdits[it.id]?.presentation || it.presentation || 'Unidad',
       }));
-      const res = await updateDraftPurchaseOrderItems(editingPo.id, payload, true);
+      const hasAnyPrice = payload.some((p) => p.agreed_unit_cost > 0);
+      const res = await updateDraftPurchaseOrderItems(editingPo.id, payload, hasAnyPrice);
       if (!res.ok) {
         toast({ variant: 'destructive', title: 'Error', description: res.error });
         return;
@@ -379,14 +415,18 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
       // 2. Construir mensaje formal prellenado con resumen de la OC
       const rawPhone = String(po.supplier_phone || '').replace(/\D/g, '');
       const phone = rawPhone.length === 8 ? `503${rawPhone}` : rawPhone;
+      const hasPrices = po.items.some((it) => Number(it.agreed_unit_cost || 0) > 0);
       const linesTxt = po.items
         .slice(0, 15)
-        .map(
-          (it, idx) =>
-            `${idx + 1}. [${it.sku}] ${it.description} (${it.presentation}) — Cant: ${it.ordered_qty} x $${it.agreed_unit_cost.toFixed(2)}`
-        )
+        .map((it, idx) => {
+          const intQty = Math.max(1, Math.ceil(Number(it.ordered_qty || 1)));
+          return hasPrices
+            ? `${idx + 1}. [${it.sku}] ${it.description} (${it.presentation}) — Cant: ${intQty} x $${it.agreed_unit_cost.toFixed(2)}`
+            : `${idx + 1}. [${it.sku}] ${it.description} (${it.presentation}) — Cant: ${intQty}`;
+        })
         .join('\n');
 
+      const totalUnits = po.items.reduce((acc, it) => acc + Math.max(1, Math.ceil(Number(it.ordered_qty || 1))), 0);
       const msg = [
         `Estimado proveedor *${po.supplier_name}*,`,
         `Adjuntamos nuestra *Orden de Compra Oficial ${po.po_number}* de *${branding.companyName}*:`,
@@ -396,8 +436,10 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
         linesTxt,
         po.items.length > 15 ? `... (+${po.items.length - 15} ítems en el PDF adjunto)` : '',
         '',
-        `*TOTAL PACTADO: $${po.total.toFixed(2)}*`,
-        `_(Se adjunta el PDF oficial ${po.po_number}.pdf como respaldo formal de pedido. Por favor referenciar ${po.po_number} en su factura DTE)._`,
+        hasPrices
+          ? `*TOTAL REFERENCIAL: $${po.total.toFixed(2)}*`
+          : `*TOTAL UNIDADES SOLICITADAS: ${totalUnits} uds* _(Precios según factura DTE vigente)_`,
+        `_(Se adjunta el PDF oficial ${po.po_number}.pdf como respaldo formal de pedido y recepción. Por favor referenciar ${po.po_number} en su factura DTE)._`,
       ]
         .filter(Boolean)
         .join('\n');
@@ -504,8 +546,22 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-black">
-            🛡️ CERO PEDIDOS VERBALES · OC OBLIGATORIA CON RESPALDO PDF
+            🛡️ OC CON RESPALDO PDF DE PEDIDO Y RECEPCIÓN
           </Badge>
+          <button
+            type="button"
+            onClick={() => setIncludePricesInPo((v) => !v)}
+            className={`px-2.5 py-1 rounded-xl border text-[10.5px] font-bold transition-all ${
+              !includePricesInPo
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : 'border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+            }`}
+            title="Cambia entre OC ágil (solo productos y cantidades; el precio se toma de la factura del proveedor) o incluir costos referenciales"
+          >
+            {!includePricesInPo
+              ? '✓ Modo Ágil: Solo Productos y Cantidades (Precio según DTE)'
+              : '💲 Incluyendo Costos Referenciales en OC'}
+          </button>
         </div>
         <div className="flex items-center gap-2">
           <Button
@@ -710,7 +766,13 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-muted-foreground">
                         <span>Entrega: <strong>{po.destination_warehouse}</strong></span>
                         <span>{po.items.length} SKU(s)</span>
-                        <span>Total pactado: <strong className="font-mono text-foreground">${po.total.toFixed(2)}</strong></span>
+                        {po.total > 0 ? (
+                          <span>Total referencial: <strong className="font-mono text-foreground">${po.total.toFixed(2)}</strong></span>
+                        ) : (
+                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                            Solo Cantidades · Precio según DTE
+                          </span>
+                        )}
                         {po.approved_by && (
                           <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
                             🔐 Aprobada PIN: {po.approved_by}
@@ -729,7 +791,7 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                       {po.status === 'BORRADOR' && (
                         <>
                           <Button type="button" size="sm" variant="outline" onClick={() => openDraftEditor(po)} className="h-8 rounded-xl text-xs font-bold">
-                            Ajustar Costos / Cant.
+                            Ajustar Cantidades / Costo
                           </Button>
                           <Button
                             type="button"
@@ -742,7 +804,29 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                           >
                             <Lock size={13} /> Aprobar con PIN
                           </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => handleDeletePo(po)}
+                            className="h-8 rounded-xl text-xs font-bold border-rose-500/30 text-rose-600 hover:bg-rose-500/10 gap-1"
+                          >
+                            <Trash2 size={13} /> Borrar
+                          </Button>
                         </>
+                      )}
+                      {po.status === 'CANCELADA' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() => handleDeletePo(po)}
+                          className="h-8 rounded-xl text-xs font-bold border-rose-500/30 text-rose-600 hover:bg-rose-500/10 gap-1"
+                        >
+                          <Trash2 size={13} /> Borrar
+                        </Button>
                       )}
 
                       {po.status !== 'BORRADOR' && po.status !== 'CANCELADA' && (
@@ -790,6 +874,22 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                           Recibir y Cruzar (Físico + DTE) <ArrowRight size={13} />
                         </Button>
                       )}
+                      <EntityThreadButton
+                        compact
+                        input={{
+                          category: 'CONSULTA',
+                          entityType: 'ORDEN_COMPRA',
+                          entityId: po.id,
+                          entityLabel: `${po.po_number} · ${po.supplier_name}`,
+                          entityRoute: '/compras',
+                          targetArea: 'COMPRAS',
+                          summaryPayload: {
+                            supplier: po.supplier_name,
+                            amount: po.total > 0 ? po.total : undefined,
+                            notes: `Estado OC: ${po.status}`,
+                          },
+                        }}
+                      />
                     </div>
                   </CardHeader>
 
@@ -821,13 +921,17 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                               )}
                             </TableCell>
                             <TableCell>{it.presentation}</TableCell>
-                            <TableCell className="text-right font-mono">{it.qty_bodega || '-'}</TableCell>
-                            <TableCell className="text-right font-mono">{it.qty_sala || '-'}</TableCell>
-                            <TableCell className="text-right font-mono font-bold">{it.ordered_qty}</TableCell>
-                            <TableCell className="text-right font-mono font-bold text-emerald-600">{it.received_qty}</TableCell>
-                            <TableCell className="text-right font-mono">${it.agreed_unit_cost.toFixed(2)}</TableCell>
+                            <TableCell className="text-right font-mono">{it.qty_bodega > 0 ? Math.ceil(it.qty_bodega) : '-'}</TableCell>
+                            <TableCell className="text-right font-mono">{it.qty_sala > 0 ? Math.ceil(it.qty_sala) : '-'}</TableCell>
+                            <TableCell className="text-right font-mono font-bold">{Math.max(1, Math.ceil(it.ordered_qty))}</TableCell>
+                            <TableCell className="text-right font-mono font-bold text-emerald-600">{Math.ceil(it.received_qty)}</TableCell>
+                            <TableCell className="text-right font-mono text-muted-foreground">
+                              {it.agreed_unit_cost > 0 ? `$${it.agreed_unit_cost.toFixed(2)}` : 'Según DTE'}
+                            </TableCell>
                             <TableCell className="text-right font-mono font-bold px-4">
-                              ${(it.ordered_qty * it.agreed_unit_cost).toFixed(2)}
+                              {it.agreed_unit_cost > 0
+                                ? `$${(Math.max(1, Math.ceil(it.ordered_qty)) * it.agreed_unit_cost).toFixed(2)}`
+                                : '—'}
                             </TableCell>
                           </TableRow>
                         ))}
@@ -841,19 +945,25 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
         </div>
       )}
 
-      {/* MODAL EDITAR COSTOS/CANTIDADES DE BORRADOR */}
+      {/* MODAL EDITAR CANTIDADES Y COSTO OPCIONAL DE BORRADOR */}
       <Dialog open={Boolean(editingPo)} onOpenChange={(o) => !o && setEditingPo(null)}>
         <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto rounded-2xl">
           <DialogHeader>
             <DialogTitle className="text-sm font-black">
-              Fijar Cantidades y Costos Pactados — {editingPo?.po_number} (BORRADOR)
+              Ajustar Cantidades (Enteros) y Costo Opcional — {editingPo?.po_number} (BORRADOR)
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Una vez aprobada con PIN, estos valores quedarán congelados como respaldo oficial ante el proveedor.
+              Las cantidades siempre se solicitan en unidades enteras. Puedes dejar el costo en 0 si el precio final vendrá en la factura del proveedor.
             </DialogDescription>
           </DialogHeader>
           {editingPo && (
             <div className="space-y-2 py-2">
+              <div className="grid grid-cols-12 gap-2 px-2 text-[10px] font-bold uppercase text-muted-foreground">
+                <div className="col-span-5">Producto</div>
+                <div className="col-span-2">Presentación</div>
+                <div className="col-span-2">Cant. (Entero)</div>
+                <div className="col-span-3">Costo Unit. (Opcional $)</div>
+              </div>
               {editingPo.items.map((it) => (
                 <div key={it.id} className="grid grid-cols-12 gap-2 items-center p-2 rounded-xl border border-border text-xs">
                   <div className="col-span-5 min-w-0">
@@ -875,12 +985,16 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                   <div className="col-span-2">
                     <Input
                       type="number"
-                      step="0.5"
-                      value={draftEdits[it.id]?.ordered_qty ?? it.ordered_qty}
+                      min="1"
+                      step="1"
+                      value={Math.max(1, Math.ceil(Number(draftEdits[it.id]?.ordered_qty ?? it.ordered_qty) || 1))}
                       onChange={(e) =>
                         setDraftEdits((prev) => ({
                           ...prev,
-                          [it.id]: { ...(prev[it.id] || it), ordered_qty: parseFloat(e.target.value) || 0 },
+                          [it.id]: {
+                            ...(prev[it.id] || it),
+                            ordered_qty: Math.max(1, Math.ceil(Number(e.target.value) || 1)),
+                          },
                         }))
                       }
                       className="h-8 text-xs font-mono font-bold"
@@ -889,12 +1003,14 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                   <div className="col-span-3">
                     <Input
                       type="number"
+                      min="0"
                       step="0.01"
+                      placeholder="0.00 (Opcional)"
                       value={draftEdits[it.id]?.agreed_unit_cost ?? it.agreed_unit_cost}
                       onChange={(e) =>
                         setDraftEdits((prev) => ({
                           ...prev,
-                          [it.id]: { ...(prev[it.id] || it), agreed_unit_cost: parseFloat(e.target.value) || 0 },
+                          [it.id]: { ...(prev[it.id] || it), agreed_unit_cost: Math.max(0, parseFloat(e.target.value) || 0) },
                         }))
                       }
                       className="h-8 text-xs font-mono font-bold"

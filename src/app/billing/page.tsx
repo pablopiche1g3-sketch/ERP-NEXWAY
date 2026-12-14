@@ -5825,17 +5825,29 @@ export default function BillingPage() {
                   </Dialog>
 
                   {/* MODAL SOLICITUD UNIFICADA A BODEGA (CREA TRASLADO + AVISA EN MI BUZÓN) */}
-                  <Dialog open={isQuickTransferOpen} onOpenChange={setIsQuickTransferOpen}>
-                    <DialogContent className="sm:max-w-md rounded-2xl">
-                      <DialogHeader>
+                  <Dialog
+                    open={isQuickTransferOpen}
+                    onOpenChange={(open) => {
+                      setIsQuickTransferOpen(open);
+                      if (!open) {
+                        setQtSkuSearch('');
+                        setQtNotes('');
+                        setQtQty('1');
+                        setQtSku('');
+                        setQtPriority('URGENTE');
+                      }
+                    }}
+                  >
+                    <DialogContent className="sm:max-w-md rounded-2xl max-h-[88dvh] flex flex-col overflow-hidden p-0 gap-0">
+                      <DialogHeader className="px-5 pt-4 pb-2.5 border-b border-border/60 shrink-0">
                         <DialogTitle className="text-sm font-black flex items-center gap-2">
                           🚚 Pedir Producto a Bodega (Traslado + Aviso)
                         </DialogTitle>
                         <DialogDescription className="text-xs">
-                          Genera la solicitud de traslado hacia tu Sala de Venta y notifica al bodeguero en vivo por Mi Buzón para que la despache y quede la existencia.
+                          Genera la solicitud de traslado hacia tu Sala de Venta y notifica al bodeguero en vivo por Mi Buzón.
                         </DialogDescription>
                       </DialogHeader>
-                      <div className="space-y-3 py-1">
+                      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-3 space-y-3">
                         <div className="grid grid-cols-2 gap-2.5">
                           <div>
                             <Label className="text-[10px] font-bold uppercase text-muted-foreground">Sale de (Bodega Origen)</Label>
@@ -5876,7 +5888,7 @@ export default function BillingPage() {
                             <Label className="text-[10px] font-bold uppercase text-muted-foreground">Producto Seleccionado *</Label>
                             <Select value={qtSku} onValueChange={setQtSku}>
                               <SelectTrigger className="h-8 text-xs mt-1"><SelectValue placeholder="Elegir producto..." /></SelectTrigger>
-                              <SelectContent className="max-h-56">
+                              <SelectContent className="max-h-48">
                                 {inventory
                                   .filter((p) => {
                                     const q = qtSkuSearch.trim().toLowerCase();
@@ -5900,6 +5912,7 @@ export default function BillingPage() {
                             <Input
                               type="number"
                               min={1}
+                              step={1}
                               value={qtQty}
                               onChange={e => setQtQty(e.target.value)}
                               className="h-8 text-xs font-mono font-bold mt-1"
@@ -5961,7 +5974,7 @@ export default function BillingPage() {
                           />
                         </div>
                       </div>
-                      <DialogFooter>
+                      <DialogFooter className="px-5 py-3 border-t border-border/60 bg-muted/20 shrink-0 flex flex-row justify-end gap-2">
                         <Button type="button" variant="outline" onClick={() => setIsQuickTransferOpen(false)} className="h-8 rounded-xl text-xs">
                           Cancelar
                         </Button>

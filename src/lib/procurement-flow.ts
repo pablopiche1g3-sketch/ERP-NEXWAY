@@ -264,7 +264,7 @@ export async function addRequisitionItem(
   const cleanSku = String(input.productSku || '').trim().toUpperCase();
   const cleanName = String(input.productName || '').trim();
   const cleanSupplier = String(input.supplierName || '').trim() || 'SIN PROVEEDOR ASIGNADO';
-  const qty = Math.max(0.01, Number(input.requestedQty) || 1);
+  const qty = Math.max(1, Math.ceil(Number(input.requestedQty) || 1));
   const tenantId = input.tenantId || DEFAULT_TENANT_ID;
 
   if (!cleanSku || !cleanName) {
@@ -559,22 +559,27 @@ export async function createFormalPurchaseOrder(
   const poId = makeUuid();
   const nowIso = new Date().toISOString();
 
-  const poItems: FormalPurchaseOrderItem[] = input.items.map((it) => ({
-    id: makeUuid(),
-    po_id: poId,
-    sku: String(it.sku || '').trim().toUpperCase(),
-    description: String(it.description || '').trim(),
-    presentation: it.presentation?.trim() || 'Unidad',
-    qty_bodega: Number(it.qty_bodega || 0),
-    qty_sala: Number(it.qty_sala || 0),
-    ordered_qty: Number(it.ordered_qty || 0),
-    agreed_unit_cost: Number(it.agreed_unit_cost || 0),
-    received_qty: 0,
-    dte_unit_cost: null,
-    discrepancy_flag: false,
-    discrepancy_note: null,
-    requisition_item_ids: Array.isArray(it.requisition_item_ids) ? it.requisition_item_ids : [],
-  }));
+  const poItems: FormalPurchaseOrderItem[] = input.items.map((it) => {
+    const intBod = Math.max(0, Math.ceil(Number(it.qty_bodega || 0)));
+    const intSal = Math.max(0, Math.ceil(Number(it.qty_sala || 0)));
+    const intOrdered = Math.max(1, Math.ceil(Number(it.ordered_qty || intBod + intSal || 1)));
+    return {
+      id: makeUuid(),
+      po_id: poId,
+      sku: String(it.sku || '').trim().toUpperCase(),
+      description: String(it.description || '').trim(),
+      presentation: it.presentation?.trim() || 'Unidad',
+      qty_bodega: intBod,
+      qty_sala: intSal,
+      ordered_qty: intOrdered,
+      agreed_unit_cost: Number(it.agreed_unit_cost || 0),
+      received_qty: 0,
+      dte_unit_cost: null,
+      discrepancy_flag: false,
+      discrepancy_note: null,
+      requisition_item_ids: Array.isArray(it.requisition_item_ids) ? it.requisition_item_ids : [],
+    };
+  });
 
   const newPo: FormalPurchaseOrder = {
     id: poId,
@@ -714,12 +719,17 @@ export async function updateDraftPurchaseOrderItems(
   updatedItems: Array<{ id: string; ordered_qty: number; agreed_unit_cost: number; presentation: string }>,
   includeIva = true
 ): Promise<{ ok: boolean; error?: string }> {
+  const sanitized = updatedItems.map((it) => ({
+    ...it,
+    ordered_qty: Math.max(1, Math.ceil(Number(it.ordered_qty) || 1)),
+    agreed_unit_cost: Math.max(0, Number(it.agreed_unit_cost) || 0),
+  }));
   const subtotal = Number(
-    updatedItems
-      .reduce((acc, it) => acc + Number(it.ordered_qty || 0) * Number(it.agreed_unit_cost || 0), 0)
+    sanitized
+      .reduce((acc, it) => acc + it.ordered_qty * it.agreed_unit_cost, 0)
       .toFixed(2)
   );
-  const iva = includeIva ? Number((subtotal * 0.13).toFixed(2)) : 0;
+  const iva = includeIva && subtotal > 0 ? Number((subtotal * 0.13).toFixed(2)) : 0;
   const total = Number((subtotal + iva).toFixed(2));
 
   try {
@@ -733,7 +743,7 @@ export async function updateDraftPurchaseOrderItems(
       return { ok: false, error: 'Solo se pueden editar cantidades o costos mientras la OC está en BORRADOR.' };
     }
 
-    for (const it of updatedItems) {
+    for (const it of sanitized) {
       await supabase
         .from('purchase_order_items')
         .update({
@@ -757,7 +767,7 @@ export async function updateDraftPurchaseOrderItems(
       return { ok: false, error: err?.message || 'No se pudo actualizar el borrador.' };
     }
     const list = await loadFallbackPOs();
-    const byId = new Map(updatedItems.map((u) => [u.id, u]));
+    const byId = new Map(sanitized.map((u) => [u.id, u]));
     const next = list.map((po) => {
       if (po.id !== poId || po.status !== 'BORRADOR') return po;
       return {
@@ -775,6 +785,57 @@ export async function updateDraftPurchaseOrderItems(
     notifyProcurementUpdated();
     return { ok: true };
   }
+}
+
+export async function deleteFormalPurchaseOrder(
+  po: FormalPurchaseOrder
+): Promise<{ ok: boolean; error?: string }> {
+  if (po.status !== 'BORRADOR' && po.status !== 'CANCELADA') {
+    return { ok: false, error: 'Solo se pueden borrar Órdenes de Compra en BORRADOR o CANCELADA.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  try {
+    // Restaurar líneas de requisición vinculadas a PENDIENTE
+    await supabase
+      .from('purchase_requisition_items')
+      .update({
+        status: 'PENDIENTE',
+        linked_po_id: null,
+        linked_po_number: null,
+        updated_at: nowIso,
+      })
+      .eq('linked_po_id', po.id);
+
+    await supabase.from('purchase_order_items').delete().eq('po_id', po.id);
+    const { error } = await supabase.from('purchase_orders').delete().eq('id', po.id);
+    if (error && isMissingRelationError(error)) throw error;
+    if (error) return { ok: false, error: error.message };
+  } catch (err: any) {
+    if (!isMissingRelationError(err)) {
+      return { ok: false, error: err?.message || 'No se pudo borrar la Orden de Compra.' };
+    }
+    const prevPos = await loadFallbackPOs();
+    await saveFallbackPOs(prevPos.filter((p) => p.id !== po.id));
+
+    const reqList = await loadFallbackRequisitionItems();
+    await saveFallbackRequisitionItems(
+      reqList.map((r) =>
+        r.linked_po_id === po.id
+          ? { ...r, status: 'PENDIENTE', linked_po_id: null, linked_po_number: null }
+          : r
+      )
+    );
+  }
+
+  try {
+    await supabase.from('supplier_orders').delete().eq('code', po.po_number);
+  } catch {
+    // ignore mirror errors
+  }
+
+  notifyProcurementUpdated();
+  return { ok: true };
 }
 
 export async function approvePurchaseOrderWithPin(

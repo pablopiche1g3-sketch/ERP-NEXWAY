@@ -1693,9 +1693,11 @@ export default function PurchasesTab({
               const dteCost = matchedEntered ? Number(matchedEntered.cost || 0) : poIt.agreed_unit_cost;
               const manualFlag = discrepancyFlags[poIt.sku.toUpperCase()];
               const autoPriceDiff =
-                matchedEntered && Math.abs(dteCost - poIt.agreed_unit_cost) > 0.01;
-              const autoQtyDiff = recQty > 0 && recQty !== Number((poIt.ordered_qty - poIt.received_qty).toFixed(2));
-              const isFlagged = Boolean(manualFlag?.flag || autoPriceDiff);
+                matchedEntered &&
+                Number(poIt.agreed_unit_cost || 0) > 0 &&
+                Math.abs(dteCost - poIt.agreed_unit_cost) > 0.01;
+              const autoQtyDiff = recQty > 0 && Math.round(recQty) !== Math.round(poIt.ordered_qty - poIt.received_qty);
+              const isFlagged = Boolean(manualFlag?.flag || autoPriceDiff || autoQtyDiff);
               const noteParts: string[] = [];
               if (manualFlag?.note?.trim()) noteParts.push(manualFlag.note.trim());
               if (autoPriceDiff) {
@@ -2252,8 +2254,9 @@ export default function PurchasesTab({
                       );
                       const recToday = entered ? Number(entered.quantity || 0) : 0;
                       const dteCost = entered ? Number(entered.cost || 0) : 0;
-                      const priceDiff = entered ? Math.abs(dteCost - poIt.agreed_unit_cost) > 0.01 : false;
-                      const qtyDiff = recToday !== Number((poIt.ordered_qty - poIt.received_qty).toFixed(2));
+                      const hasAgreedPrice = Number(poIt.agreed_unit_cost || 0) > 0;
+                      const priceDiff = entered && hasAgreedPrice ? Math.abs(dteCost - poIt.agreed_unit_cost) > 0.01 : false;
+                      const qtyDiff = Math.round(recToday) !== Math.round(poIt.ordered_qty - poIt.received_qty);
                       const manual = discrepancyFlags[skuUp] || { flag: false, note: '' };
                       const flagged = manual.flag || priceDiff;
                       return (
@@ -2263,15 +2266,17 @@ export default function PurchasesTab({
                             <span className="font-semibold">{poIt.description}</span>
                           </td>
                           <td className="px-2 py-1.5 text-right font-mono font-bold">
-                            {poIt.ordered_qty}
+                            {Math.round(poIt.ordered_qty)}
                             {poIt.received_qty > 0 && (
-                              <span className="block text-[9px] text-muted-foreground">Prev: {poIt.received_qty}</span>
+                              <span className="block text-[9px] text-muted-foreground">Prev: {Math.round(poIt.received_qty)}</span>
                             )}
                           </td>
                           <td className={`px-2 py-1.5 text-right font-mono font-black ${qtyDiff ? 'text-amber-600' : 'text-emerald-600'}`}>
                             {recToday}
                           </td>
-                          <td className="px-2 py-1.5 text-right font-mono">${poIt.agreed_unit_cost.toFixed(2)}</td>
+                          <td className="px-2 py-1.5 text-right font-mono text-muted-foreground">
+                            {hasAgreedPrice ? `$${poIt.agreed_unit_cost.toFixed(2)}` : 'Según DTE'}
+                          </td>
                           <td className={`px-2 py-1.5 text-right font-mono font-bold ${priceDiff ? 'text-rose-600' : ''}`}>
                             {entered ? `$${dteCost.toFixed(2)}` : '—'}
                           </td>

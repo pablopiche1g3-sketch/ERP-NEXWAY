@@ -1038,10 +1038,11 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
                           <Input
                             type="number"
                             min="1"
-                            value={it.quantity}
+                            step="1"
+                            value={Math.max(1, Math.ceil(Number(it.quantity) || 1))}
                             onChange={(e) =>
                               setOrderItems((prev) =>
-                                prev.map((x) => (x.sku === it.sku ? { ...x, quantity: Math.max(1, parseInt(e.target.value) || 1) } : x))
+                                prev.map((x) => (x.sku === it.sku ? { ...x, quantity: Math.max(1, Math.ceil(Number(e.target.value) || 1)) } : x))
                               )
                             }
                             className="h-8 w-16 text-center text-xs font-bold p-1"

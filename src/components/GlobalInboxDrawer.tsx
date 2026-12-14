@@ -103,6 +103,8 @@ export function GlobalInboxDrawer() {
   } = useInbox();
 
   const [showResolved, setShowResolved] = useState(false);
+  const [historySearch, setHistorySearch] = useState('');
+  const [viewAllHistory, setViewAllHistory] = useState(false);
 
   // Estado del compositor contextual
   const [draftArea, setDraftArea] = useState<InboxTargetArea>('BODEGA');
@@ -142,12 +144,22 @@ export function GlobalInboxDrawer() {
   }, [selectedThread?.id]);
 
   const tabThreads = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
     return visibleThreads.filter((t) => {
-      if (t.category !== activeTab) return false;
-      if (!showResolved && isThreadClosed(t.status)) return false;
-      return true;
+      if (!viewAllHistory) {
+        if (t.category !== activeTab) return false;
+        if (!showResolved && isThreadClosed(t.status)) return false;
+      }
+      if (!q) return true;
+      return (
+        String(t.entity_label || '').toLowerCase().includes(q) ||
+        String(t.subject || '').toLowerCase().includes(q) ||
+        String(t.last_message_preview || '').toLowerCase().includes(q) ||
+        String(t.created_by_name || '').toLowerCase().includes(q) ||
+        String(t.target_area || '').toLowerCase().includes(q)
+      );
     });
-  }, [visibleThreads, activeTab, showResolved]);
+  }, [visibleThreads, activeTab, showResolved, viewAllHistory, historySearch]);
 
   const handleNavigateEntity = (route: string) => {
     if (!route) return;
@@ -344,35 +356,38 @@ export function GlobalInboxDrawer() {
               </div>
             )}
 
-            {/* 3 Pestañas Limpias */}
+            {/* Pestañas Limpias + Historial Completo */}
             {!selectedThread && !composeDraft && (
-              <div className="px-4 pt-3 pb-2 border-b border-border bg-muted/20 space-y-2.5 shrink-0">
-                <div className="grid grid-cols-3 gap-1.5 bg-muted/60 p-1 rounded-xl border border-border">
+              <div className="px-4 pt-3 pb-2.5 border-b border-border bg-muted/20 space-y-2 shrink-0">
+                <div className="grid grid-cols-4 gap-1 bg-muted/60 p-1 rounded-xl border border-border">
                   {(
                     [
-                      { id: 'APROBACION', label: 'Por Aprobar', count: approvalsPendingCount, icon: ShieldCheck },
-                      { id: 'BODEGA', label: 'Pedidos/Bodega', count: warehousePendingCount, icon: Truck },
+                      { id: 'APROBACION', label: 'Aprobar', count: approvalsPendingCount, icon: ShieldCheck },
+                      { id: 'BODEGA', label: 'Bodega', count: warehousePendingCount, icon: Truck },
                       { id: 'CONSULTA', label: 'Consultas', count: queriesPendingCount, icon: MessageSquare },
                     ] as Array<{ id: InboxDrawerTab; label: string; count: number; icon: any }>
                   ).map((t) => {
                     const Icon = t.icon;
-                    const active = activeTab === t.id;
+                    const active = !viewAllHistory && activeTab === t.id;
                     return (
                       <button
                         key={t.id}
                         type="button"
-                        onClick={() => setActiveTab(t.id)}
-                        className={`h-9 px-2 rounded-lg text-[11px] font-black flex items-center justify-center gap-1.5 transition-all ${
+                        onClick={() => {
+                          setViewAllHistory(false);
+                          setActiveTab(t.id);
+                        }}
+                        className={`h-8 px-1.5 rounded-lg text-[10.5px] font-black flex items-center justify-center gap-1 transition-all ${
                           active
                             ? 'bg-primary text-primary-foreground shadow-sm'
                             : 'text-muted-foreground hover:text-foreground'
                         }`}
                       >
-                        <Icon size={13} />
+                        <Icon size={12} />
                         <span className="truncate">{t.label}</span>
                         {t.count > 0 && (
                           <span
-                            className={`px-1.5 py-0.5 rounded-full text-[9px] font-black leading-none ${
+                            className={`px-1 py-0.5 rounded-full text-[9px] font-black leading-none ${
                               active ? 'bg-white/20 text-white' : 'bg-rose-600 text-white'
                             }`}
                           >
@@ -382,19 +397,42 @@ export function GlobalInboxDrawer() {
                       </button>
                     );
                   })}
-                </div>
-
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-muted-foreground font-semibold">
-                    {tabThreads.length} elemento(s) {showResolved ? '(incl. resueltos)' : 'activos'}
-                  </span>
                   <button
                     type="button"
-                    onClick={() => setShowResolved((v) => !v)}
-                    className="font-bold text-primary hover:underline"
+                    onClick={() => setViewAllHistory(true)}
+                    className={`h-8 px-1.5 rounded-lg text-[10.5px] font-black flex items-center justify-center gap-1 transition-all ${
+                      viewAllHistory
+                        ? 'bg-primary text-primary-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
                   >
-                    {showResolved ? 'Ocultar resueltos' : 'Ver historial resuelto'}
+                    <Clock size={12} />
+                    <span className="truncate">Historial</span>
                   </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Input
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    placeholder="Buscar por módulo, documento o mensaje..."
+                    className="h-8 text-xs rounded-lg bg-background flex-1"
+                  />
+                  {!viewAllHistory && (
+                    <button
+                      type="button"
+                      onClick={() => setShowResolved((v) => !v)}
+                      className="text-[10.5px] font-bold text-primary hover:underline shrink-0"
+                    >
+                      {showResolved ? 'Solo activos' : '+ Resueltos'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
+                  <span>
+                    {tabThreads.length} conversación(es) {viewAllHistory ? 'en historial global' : showResolved ? '(incl. resueltos)' : 'activas'}
+                  </span>
                 </div>
               </div>
             )}
@@ -467,6 +505,10 @@ export function GlobalInboxDrawer() {
                           <SelectItem value="TESORERIA" className="text-xs">@Tesorería (CXP / CXC)</SelectItem>
                           <SelectItem value="GERENCIA" className="text-xs">@Gerencia (Aprobaciones)</SelectItem>
                           <SelectItem value="CAJA" className="text-xs">@Caja / Mostrador</SelectItem>
+                          <SelectItem value="CRM" className="text-xs">@CRM / Comercial</SelectItem>
+                          <SelectItem value="VENTAS" className="text-xs">@Ventas / Cotizaciones</SelectItem>
+                          <SelectItem value="RRHH" className="text-xs">@RRHH / Nómina</SelectItem>
+                          <SelectItem value="ADMINISTRACION" className="text-xs">@Administración / Directorio</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>

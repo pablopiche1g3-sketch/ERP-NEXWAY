@@ -239,17 +239,35 @@ export async function generateFormalPurchaseOrderPdfBuffer(
   y -= cardH + 14;
 
   // 3. TABLA DE PRODUCTOS PACTADOS (CON DESGLOSE BODEGA / SALA)
-  const cols = [
-    { label: '#', w: 22, align: 'center' as const },
-    { label: 'SKU', w: 68, align: 'left' as const },
-    { label: 'DESCRIPCIÓN DEL PRODUCTO', w: 176, align: 'left' as const },
-    { label: 'PRES.', w: 48, align: 'center' as const },
-    { label: 'BOD.', w: 34, align: 'right' as const },
-    { label: 'SALA', w: 34, align: 'right' as const },
-    { label: 'CANT.', w: 42, align: 'right' as const },
-    { label: 'COSTO U.', w: 56, align: 'right' as const },
-    { label: 'SUBTOTAL', w: 60, align: 'right' as const },
-  ];
+  // Si la OC no incluye precios (modo flexible por cantidad), muestra columna de verificación física "RECIBIDO"
+  const hasPrices = po.items.some((it) => Number(it.agreed_unit_cost || 0) > 0);
+  const totalOrderedUnits = po.items.reduce(
+    (acc, it) => acc + Math.max(1, Math.ceil(Number(it.ordered_qty || 0))),
+    0
+  );
+
+  const cols = hasPrices
+    ? [
+        { label: '#', w: 22, align: 'center' as const },
+        { label: 'SKU', w: 68, align: 'left' as const },
+        { label: 'DESCRIPCIÓN DEL PRODUCTO', w: 176, align: 'left' as const },
+        { label: 'PRES.', w: 48, align: 'center' as const },
+        { label: 'BOD.', w: 34, align: 'right' as const },
+        { label: 'SALA', w: 34, align: 'right' as const },
+        { label: 'CANT.', w: 42, align: 'right' as const },
+        { label: 'COSTO U.', w: 56, align: 'right' as const },
+        { label: 'SUBTOTAL', w: 60, align: 'right' as const },
+      ]
+    : [
+        { label: '#', w: 22, align: 'center' as const },
+        { label: 'SKU', w: 72, align: 'left' as const },
+        { label: 'DESCRIPCIÓN DEL PRODUCTO', w: 212, align: 'left' as const },
+        { label: 'PRES.', w: 54, align: 'center' as const },
+        { label: 'BOD.', w: 36, align: 'right' as const },
+        { label: 'SALA', w: 36, align: 'right' as const },
+        { label: 'PEDIDO', w: 46, align: 'right' as const },
+        { label: 'RECIBIDO', w: 62, align: 'center' as const },
+      ];
 
   const drawTableHeader = (targetPage: PDFPage, topY: number) => {
     targetPage.drawRectangle({
@@ -302,22 +320,37 @@ export async function generateFormalPurchaseOrderPdfBuffer(
       color: borderGray,
     });
 
-    const lineSub = Number(it.ordered_qty || 0) * Number(it.agreed_unit_cost || 0);
-    const vals = [
-      String(idx + 1),
-      sanitizePdfText(it.sku).slice(0, 14),
-      descLines[0] || '',
-      sanitizePdfText(it.presentation || 'Und').slice(0, 9),
-      it.qty_bodega > 0 ? Number(it.qty_bodega).toFixed(0) : '-',
-      it.qty_sala > 0 ? Number(it.qty_sala).toFixed(0) : '-',
-      Number(it.ordered_qty || 0).toFixed(2),
-      `$${Number(it.agreed_unit_cost || 0).toFixed(2)}`,
-      `$${lineSub.toFixed(2)}`,
-    ];
+    const intOrdered = Math.max(1, Math.ceil(Number(it.ordered_qty || 0)));
+    const intBod = Math.ceil(Number(it.qty_bodega || 0));
+    const intSal = Math.ceil(Number(it.qty_sala || 0));
+    const intRec = Math.ceil(Number(it.received_qty || 0));
+    const lineSub = intOrdered * Number(it.agreed_unit_cost || 0);
+    const vals = hasPrices
+      ? [
+          String(idx + 1),
+          sanitizePdfText(it.sku).slice(0, 14),
+          descLines[0] || '',
+          sanitizePdfText(it.presentation || 'Und').slice(0, 9),
+          intBod > 0 ? String(intBod) : '-',
+          intSal > 0 ? String(intSal) : '-',
+          String(intOrdered),
+          `$${Number(it.agreed_unit_cost || 0).toFixed(2)}`,
+          `$${lineSub.toFixed(2)}`,
+        ]
+      : [
+          String(idx + 1),
+          sanitizePdfText(it.sku).slice(0, 15),
+          descLines[0] || '',
+          sanitizePdfText(it.presentation || 'Und').slice(0, 10),
+          intBod > 0 ? String(intBod) : '-',
+          intSal > 0 ? String(intSal) : '-',
+          String(intOrdered),
+          intRec > 0 ? String(intRec) : '[       ]',
+        ];
 
     let cx = margin;
     cols.forEach((col, cIdx) => {
-      const isBold = cIdx === 1 || cIdx === 6 || cIdx === 8;
+      const isBold = cIdx === 1 || cIdx === 6 || (hasPrices && cIdx === 8);
       const fontUse = isBold ? fontBold : fontRegular;
       const val = vals[cIdx];
       const tw = fontUse.widthOfTextAtSize(val, 8);
@@ -339,7 +372,7 @@ export async function generateFormalPurchaseOrderPdfBuffer(
 
   y -= 14;
 
-  // 4. CLÁUSULA DE RESPALDO (IZQ) + TOTALES (DER)
+  // 4. CLÁUSULA DE RESPALDO (IZQ) + TOTALES / CONTROL DE CANTIDADES (DER)
   const totalsW = 195;
   const notesW = contentW - totalsW - 14;
   const boxH = 74;
@@ -359,16 +392,20 @@ export async function generateFormalPurchaseOrderPdfBuffer(
     borderColor: borderGray,
     borderWidth: 1,
   });
-  page.drawText('RESPALDO OFICIAL DE COMPRA — CERO PEDIDOS VERBALES', {
+  page.drawText('RESPALDO OFICIAL DE PEDIDO Y RECEPCIÓN', {
     x: margin + 10,
     y: y - 14,
     size: 7.5,
     font: fontBold,
     color: navy,
   });
-  const noteText = po.notes
-    ? `Obs: ${po.notes}. Toda entrega y DTE del proveedor debe coincidir con SKU, presentación, cantidad y costo pactado en esta OC (${po.po_number}).`
-    : `Toda entrega y factura DTE del proveedor debe referenciar ${po.po_number} y coincidir con SKU, presentación, cantidad y costo pactado. Diferencias serán marcadas como discrepancia para Nota de Crédito.`;
+  const noteText = hasPrices
+    ? po.notes
+      ? `Obs: ${po.notes}. Toda entrega y DTE del proveedor debe referenciar ${po.po_number} y coincidir con SKU, presentación y cantidades solicitadas.`
+      : `Toda entrega y factura DTE del proveedor debe referenciar ${po.po_number} y coincidir con SKU, presentación y cantidades solicitadas. Diferencias quedarán registradas en recepción.`
+    : po.notes
+    ? `Obs: ${po.notes}. Orden emitida por cantidades exactas (precio sujeto a factura DTE vigente del proveedor). Referenciar ${po.po_number} al despachar y facturar.`
+    : `Orden oficial de pedido por cantidades exactas (${po.po_number}). Los precios unitarios se confirmarán con la factura DTE del proveedor al recibir la mercadería.`;
   const noteLines = wrapLines(noteText, fontRegular, 7.6, notesW - 20).slice(0, 4);
   let ny = y - 28;
   for (const ln of noteLines) {
@@ -376,7 +413,7 @@ export async function generateFormalPurchaseOrderPdfBuffer(
     ny -= 10.5;
   }
 
-  // Caja de Totales
+  // Caja de Totales o Resumen de Cantidades
   const txBox = margin + notesW + 14;
   page.drawRectangle({
     x: txBox,
@@ -400,9 +437,15 @@ export async function generateFormalPurchaseOrderPdfBuffer(
     page.drawText(val, { x: txBox + totalsW - 10 - vw, y: rowY + 2, size: isGrand ? 11 : 8.8, font: fontBold, color: col });
   };
 
-  drawTotalRow('Subtotal Neto:', `$${Number(po.subtotal || 0).toFixed(2)}`, y - 18);
-  drawTotalRow('IVA (13%):', `$${Number(po.iva || 0).toFixed(2)}`, y - 35);
-  drawTotalRow('TOTAL OC:', `$${Number(po.total || 0).toFixed(2)}`, y - 66, true);
+  if (hasPrices) {
+    drawTotalRow('Subtotal Neto:', `$${Number(po.subtotal || 0).toFixed(2)}`, y - 18);
+    drawTotalRow('IVA (13%):', `$${Number(po.iva || 0).toFixed(2)}`, y - 35);
+    drawTotalRow('TOTAL OC:', `$${Number(po.total || 0).toFixed(2)}`, y - 66, true);
+  } else {
+    drawTotalRow('Total Líneas / SKUs:', `${po.items.length}`, y - 18);
+    drawTotalRow('Precios:', 'Según DTE Prov.', y - 35);
+    drawTotalRow('TOTAL UNIDADES:', `${totalOrderedUnits} uds`, y - 66, true);
+  }
 
   // 5. FIRMAS Y PIE DE PÁGINA
   const sigY = 66;

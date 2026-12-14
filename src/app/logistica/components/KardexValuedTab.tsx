@@ -73,8 +73,36 @@ export default function KardexValuedTab({
   const [selectedWarehouse, setSelectedWarehouse] = useState<string>('ALL');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [onlyWithStock, setOnlyWithStock] = useState<boolean>(true);
+  const [kardexViewMode, setKardexViewMode] = useState<'existencias' | 'valorizado'>(
+    canViewCostsAndPrices ? 'valorizado' : 'existencias'
+  );
+  const showValued = canViewCostsAndPrices && kardexViewMode === 'valorizado';
   const [valuationMethod, setValuationMethod] = useState<'avg' | 'last'>('avg');
   const [cutoffDate, setCutoffDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+
+  // Modal de Seguimiento de Movimientos por SKU (Solo Existencias — Sin Precios)
+  const [trackingRow, setTrackingRow] = useState<ValuedRow | null>(null);
+  const [trackingMovements, setTrackingMovements] = useState<any[]>([]);
+  const [loadingTracking, setLoadingTracking] = useState(false);
+
+  const handleOpenSkuMovements = async (row: ValuedRow) => {
+    setTrackingRow(row);
+    setLoadingTracking(true);
+    setTrackingMovements([]);
+    try {
+      const { data } = await supabase
+        .from('kardex')
+        .select('id, created_at, movement_type, location, document_ref, qty_in, qty_out, balance')
+        .eq('sku', row.sku)
+        .order('created_at', { ascending: false })
+        .limit(80);
+      setTrackingMovements(data || []);
+    } catch {
+      setTrackingMovements([]);
+    } finally {
+      setLoadingTracking(false);
+    }
+  };
 
   // Modal de Edición Rápida de Producto directo desde Kardex
   const [editingProd, setEditingProd] = useState<ValuedRow | null>(null);
@@ -326,7 +354,7 @@ export default function KardexValuedTab({
       const qty = getEffectiveQty(s);
       const unitCost = getEffectiveCost(s);
       const totalCost = qty * unitCost;
-      if (!canViewCostsAndPrices) {
+      if (!showValued) {
         return {
           'N°': idx + 1,
           'Código / SKU': s.sku,
@@ -352,7 +380,7 @@ export default function KardexValuedTab({
       };
     });
 
-    if (canViewCostsAndPrices) {
+    if (showValued) {
       const totQty = filteredStock.reduce((a, r) => a + getEffectiveQty(r), 0);
       const totCost = filteredStock.reduce((a, r) => a + getEffectiveQty(r) * getEffectiveCost(r), 0);
       dataRows.push({
@@ -372,14 +400,14 @@ export default function KardexValuedTab({
 
     const ws = XLSX.utils.json_to_sheet(dataRows);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Inventario_Hacienda_F983');
+    XLSX.utils.book_append_sheet(wb, ws, showValued ? 'Inventario_Hacienda_F983' : 'Kardex_Solo_Existencias');
     XLSX.writeFile(
       wb,
-      `${canViewCostsAndPrices ? 'Inventario_Global_Hacienda_F983' : 'Existencias_Bodega'}_${cutoffDate}.xlsx`
+      `${showValued ? 'Inventario_Global_Hacienda_F983' : 'Kardex_Existencias_Sin_Precios'}_${cutoffDate}.xlsx`
     );
     toast({
-      title: 'Excel F-983 Exportado 📊',
-      description: `Se exportaron ${filteredStock.length} SKUs con totales globales al ${cutoffDate}.`,
+      title: showValued ? 'Excel F-983 Exportado 📊' : 'Kárdex Solo Existencias Exportado 📊',
+      description: `Se exportaron ${filteredStock.length} SKUs al ${cutoffDate}.`,
     });
   };
 
@@ -529,34 +557,60 @@ export default function KardexValuedTab({
         <div>
           <h3 className="text-base font-black text-foreground flex items-center gap-2">
             <Layers size={18} className="text-indigo-500" />
-            {canViewCostsAndPrices
-              ? 'Kardex Valorizado FIFO (Sincronizado con Compras)'
-              : 'Kardex de Existencias por Bodega (Modo Operativo)'}
+            {showValued
+              ? 'Kárdex Valorizado FIFO (Sincronizado con Compras)'
+              : 'Kárdex de Existencias por Bodega (Sin Precios)'}
           </h3>
           <p className="text-xs text-muted-foreground">
-            {canViewCostsAndPrices
+            {showValued
               ? 'Costos calculados directamente desde facturas de compra y existencias por bodega.'
-              : 'Consulta rápida de unidades disponibles y bodega asignada por SKU (costos protegidos).'}
+              : 'Seguimiento rápido de existencias y movimientos de cada producto sin mostrar costos ni precios.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {canViewCostsAndPrices && (
+            <div className="inline-flex rounded-xl border border-border bg-muted/40 p-0.5">
+              <button
+                type="button"
+                onClick={() => setKardexViewMode('existencias')}
+                className={`px-2.5 h-8 rounded-lg text-[11px] font-bold transition-all ${
+                  !showValued
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Solo Existencias (Sin Precios)
+              </button>
+              <button
+                type="button"
+                onClick={() => setKardexViewMode('valorizado')}
+                className={`px-2.5 h-8 rounded-lg text-[11px] font-bold transition-all ${
+                  showValued
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Valorizado (Costos)
+              </button>
+            </div>
+          )}
           <Button variant="outline" size="sm" onClick={loadValuedKardex} disabled={loading} className="h-9 rounded-xl text-xs font-bold gap-1.5">
             <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Actualizar
           </Button>
-          {canViewCostsAndPrices && (
+          {showValued && (
             <Button size="sm" onClick={handlePrintHaciendaArt142} disabled={loading} className="h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold gap-1.5">
               <Landmark size={14} /> Reporte Hacienda (Art. 142 / PDF)
             </Button>
           )}
           <Button size="sm" onClick={handleExportExcel} disabled={loading} className="h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold gap-1.5">
-            <FileSpreadsheet size={14} /> {canViewCostsAndPrices ? 'Excel F-983 (.xlsx)' : 'Exportar Excel'}
+            <FileSpreadsheet size={14} /> {showValued ? 'Excel F-983 (.xlsx)' : 'Excel Solo Existencias'}
           </Button>
         </div>
       </div>
 
       {/* KPIs */}
-      <div className={`grid grid-cols-1 sm:grid-cols-2 ${canViewCostsAndPrices ? 'lg:grid-cols-4' : 'lg:grid-cols-2'} gap-4`}>
-        {canViewCostsAndPrices && (
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${showValued ? 'lg:grid-cols-4' : 'lg:grid-cols-2'} gap-4`}>
+        {showValued && (
           <>
             <Card className="bg-card border-border rounded-2xl p-4 shadow-sm">
               <p className="text-[10px] font-black uppercase text-muted-foreground">Valor Inventario (Costo Compra)</p>
@@ -580,10 +634,10 @@ export default function KardexValuedTab({
         </Card>
         <Card className="bg-card border-border rounded-2xl p-4 shadow-sm">
           <p className="text-[10px] font-black uppercase text-muted-foreground">
-            {canViewCostsAndPrices ? 'SKUs con Costo de Compra' : 'SKUs Activos en Catálogo'}
+            {showValued ? 'SKUs con Costo de Compra' : 'SKUs Activos en Seguimiento'}
           </p>
           <p className="text-2xl font-black font-mono text-foreground mt-1">
-            {canViewCostsAndPrices ? (
+            {showValued ? (
               <>
                 {withPurchaseCostCount} <span className="text-xs font-normal text-muted-foreground">/ {filteredStock.length}</span>
               </>
@@ -629,7 +683,7 @@ export default function KardexValuedTab({
                   ))}
                 </SelectContent>
               </Select>
-              {canViewCostsAndPrices && (
+              {showValued && (
                 <>
                   <Select value={valuationMethod} onValueChange={(v: any) => setValuationMethod(v)}>
                     <SelectTrigger className="h-9 w-[165px] text-xs rounded-xl">
@@ -668,7 +722,8 @@ export default function KardexValuedTab({
                   <th className="text-left px-4 py-3">SKU / Producto</th>
                   <th className="text-left px-3 py-3">Bodega / Ubicación</th>
                   <th className="text-right px-3 py-3">Stock</th>
-                  {canViewCostsAndPrices && (
+                  <th className="text-center px-3 py-3">Seguimiento</th>
+                  {showValued && (
                     <>
                       <th className="text-right px-3 py-3">Últ. Compra</th>
                       <th className="text-right px-3 py-3">Costo FIFO</th>
@@ -694,7 +749,18 @@ export default function KardexValuedTab({
                       </td>
                       <td className="px-3 py-2.5 text-muted-foreground">{selectedWarehouse === 'ALL' ? row.warehouse : selectedWarehouse}</td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold">{rowQty.toFixed(2)}</td>
-                      {canViewCostsAndPrices && (
+                      <td className="px-3 py-2.5 text-center">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleOpenSkuMovements(row)}
+                          className="h-7 px-2.5 text-[11px] rounded-lg font-bold"
+                        >
+                          Movimientos
+                        </Button>
+                      </td>
+                      {showValued && (
                         <>
                           <td className="px-3 py-2.5 text-right font-mono">
                             {row.last_purchase_cost !== null ? (
@@ -745,7 +811,8 @@ export default function KardexValuedTab({
                   <td className="px-3 py-3 text-right font-mono text-indigo-600 dark:text-indigo-400">
                     {totalUnits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </td>
-                  {canViewCostsAndPrices && (
+                  <td className="px-3 py-3"></td>
+                  {showValued && (
                     <>
                       <td className="px-3 py-3"></td>
                       <td className="px-3 py-3 text-right text-[10px] uppercase text-muted-foreground">Costo Total:</td>
@@ -808,6 +875,73 @@ export default function KardexValuedTab({
             >
               {savingEdit ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
               Guardar Cambios
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Seguimiento de Existencias por SKU (Kárdex Sin Precios) */}
+      <Dialog open={!!trackingRow} onOpenChange={open => !open && setTrackingRow(null)}>
+        <DialogContent className="max-w-3xl max-h-[85vh] flex flex-col overflow-hidden rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-black flex items-center gap-2">
+              <Layers size={16} className="text-indigo-500" />
+              Kárdex de Existencias (Sin Precios) — {trackingRow?.sku}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {trackingRow?.description} · Existencia actual:{' '}
+              <strong className="font-mono text-foreground">{trackingRow ? getEffectiveQty(trackingRow).toFixed(2) : '0.00'} uds</strong>
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex-1 overflow-y-auto border border-border rounded-xl">
+            {loadingTracking ? (
+              <div className="py-12 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                <Loader2 size={15} className="animate-spin text-indigo-500" /> Cargando movimientos...
+              </div>
+            ) : trackingMovements.length === 0 ? (
+              <div className="py-12 text-center text-xs text-muted-foreground">
+                No hay movimientos registrados en Kárdex para este SKU todavía.
+              </div>
+            ) : (
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-muted/50 border-b border-border text-[10px] font-black uppercase text-muted-foreground">
+                    <th className="text-left px-3 py-2">Fecha</th>
+                    <th className="text-left px-3 py-2">Movimiento</th>
+                    <th className="text-left px-3 py-2">Bodega</th>
+                    <th className="text-left px-3 py-2">Referencia</th>
+                    <th className="text-right px-3 py-2 text-emerald-600">Entrada</th>
+                    <th className="text-right px-3 py-2 text-rose-600">Salida</th>
+                    <th className="text-right px-3 py-2">Saldo</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/50">
+                  {trackingMovements.map((m: any) => (
+                    <tr key={m.id} className="hover:bg-muted/30">
+                      <td className="px-3 py-2 font-mono text-[11px] whitespace-nowrap">
+                        {m.created_at ? new Date(m.created_at).toLocaleString('es-SV', { dateStyle: 'short', timeStyle: 'short' }) : '—'}
+                      </td>
+                      <td className="px-3 py-2 font-bold">{m.movement_type || 'MOVIMIENTO'}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{m.location || '—'}</td>
+                      <td className="px-3 py-2 font-mono text-[11px]">{m.document_ref || '—'}</td>
+                      <td className="px-3 py-2 text-right font-mono font-bold text-emerald-600">
+                        {Number(m.qty_in || 0) > 0 ? `+${Number(m.qty_in).toFixed(2)}` : '—'}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono font-bold text-rose-600">
+                        {Number(m.qty_out || 0) > 0 ? `-${Number(m.qty_out).toFixed(2)}` : '—'}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono font-black">
+                        {Number(m.balance ?? 0).toFixed(2)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setTrackingRow(null)} className="h-9 rounded-xl text-xs">
+              Cerrar
             </Button>
           </DialogFooter>
         </DialogContent>

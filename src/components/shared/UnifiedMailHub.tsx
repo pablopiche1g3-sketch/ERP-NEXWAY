@@ -420,22 +420,43 @@ export default function UnifiedMailHub({
       if (error) throw error;
       setInboxRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, status: nextStatus } : r)));
       toast({
-        title: nextStatus === 'DESCARTADO' ? 'DTE descartado' : 'DTE restaurado a Pendiente',
+        title: nextStatus === 'DESCARTADO' ? 'Factura movida a Descartados' : 'Factura restaurada a Pendientes',
       });
     } catch (e: any) {
       toast({ variant: 'destructive', title: 'Error', description: e?.message });
     }
   };
 
+  const handleDeleteInboxRow = async (row: DteInboxRow) => {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        `¿Deseas borrar permanentemente el documento ${row.documento_numero} de ${row.proveedor_nombre || 'Proveedor'}? Esta acción no se puede deshacer.`
+      )
+    ) {
+      return;
+    }
+    try {
+      const { error } = await supabase.from('dte_inbox').delete().eq('id', row.id);
+      if (error) throw error;
+      setInboxRows((prev) => prev.filter((r) => r.id !== row.id));
+      if (selectedInboxId === row.id) setSelectedInboxId(null);
+      toast({
+        title: 'Documento borrado',
+        description: `${row.documento_numero} fue eliminado del buzón.`,
+      });
+    } catch (e: any) {
+      toast({ variant: 'destructive', title: 'No se pudo borrar', description: e?.message });
+    }
+  };
+
   return (
     <div className="space-y-4 w-full">
-      {/* AVISO AMIGABLE SI AÚN NO SE HA CORRIDO LA MIGRACIÓN SQL */}
+      {/* AVISO SI AÚN NO SE HA ACTIVADO LA TABLA */}
       {tableMissing && (
         <div className="p-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
           <div>
-            <strong>Migración SQL pendiente:</strong> Ejecuta el archivo{' '}
-            <code className="font-mono font-bold">docs/unified_mail_dte_migration.sql</code> en el SQL Editor de
-            Supabase para activar la Bandeja DTE y los logs de correo.
+            <strong>Buzón pendiente de activación:</strong> Contacta al administrador del sistema para habilitar la recepción de facturas electrónicas.
           </div>
           <Button size="sm" variant="outline" onClick={loadAll} className="h-8 text-xs font-bold rounded-xl">
             <RefreshCw className="h-3.5 w-3.5 mr-1.5" /> Reintentar
@@ -443,34 +464,47 @@ export default function UnifiedMailHub({
         </div>
       )}
 
-      {/* TARJETA DE ONBOARDING EN 1 MINUTO + ESTADO DEL CORREO UNIFICADO */}
-      <Card className="border-indigo-500/25 bg-gradient-to-br from-indigo-500/[0.06] via-card to-card rounded-2xl shadow-sm">
-        <CardHeader className="p-4 md:p-5 pb-3">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex items-start gap-3">
+      {/* CABECERA LIMPIA PARA USUARIO FINAL */}
+      <Card className="border-indigo-500/20 bg-gradient-to-br from-indigo-500/[0.04] via-card to-card rounded-2xl shadow-sm">
+        <CardHeader className="p-4 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
               <div className="h-10 w-10 rounded-xl bg-indigo-600/15 border border-indigo-500/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
                 <Mail className="h-5 w-5" />
               </div>
               <div>
                 <CardTitle className="text-sm md:text-base font-black flex flex-wrap items-center gap-2">
-                  Correo Unificado DTE (Salida + Bandeja de Compras)
+                  Buzón de Facturas Electrónicas
                   {config?.mail_mode === 'live' && (config?.brevo_configured || config?.resend_configured) ? (
-                    <Badge className="bg-emerald-600 text-white text-[10px] font-black">
-                      ● {config.outbound_provider === 'brevo' ? 'BREVO LIVE' : 'RESEND LIVE'}
+                    <Badge className="bg-emerald-600 text-white text-[10px] font-bold">
+                      ● Conectado
                     </Badge>
                   ) : (
-                    <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-black">
-                      ● MODO SIMULACIÓN
+                    <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                      ● Modo Pruebas
                     </Badge>
                   )}
                 </CardTitle>
                 <CardDescription className="text-xs mt-0.5">
-                  Sin Gmail OAuth ni tokens que caduquen. Recibe los .JSON + .PDF de tus proveedores directo en este buzón único.
+                  Recibe las facturas de tus proveedores y consulta tus envíos desde un solo lugar.
                 </CardDescription>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {config?.inbound_address && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleCopyInboundEmail}
+                  className="h-8 rounded-xl text-xs font-bold gap-1.5 border-indigo-500/30 text-indigo-700 dark:text-indigo-300"
+                  title="Copiar dirección de correo para proveedores"
+                >
+                  {copiedAlias ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedAlias ? 'Correo Copiado' : 'Copiar Correo de Compras'}
+                </Button>
+              )}
               <Button
                 type="button"
                 size="sm"
@@ -478,7 +512,7 @@ export default function UnifiedMailHub({
                 onClick={() => setShowConfigPanel((v) => !v)}
                 className="h-8 rounded-xl text-xs font-bold gap-1.5"
               >
-                <Settings2 className="h-3.5 w-3.5" /> Configurar Correo
+                <Settings2 className="h-3.5 w-3.5" /> Configuración
               </Button>
               <Button
                 type="button"
@@ -494,90 +528,74 @@ export default function UnifiedMailHub({
           </div>
         </CardHeader>
 
-        <CardContent className="p-4 md:p-5 pt-0 space-y-4">
-          {/* Alias receptor único + Copiar + Guía rápida de 2 opciones */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
-            <div className="lg:col-span-6 p-3.5 rounded-xl bg-background border border-border/80 flex flex-col justify-between gap-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">
-                Correo Receptor Único de Compras DTE (Tu Empresa)
-              </span>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 px-3 py-2 rounded-lg bg-muted/60 border border-border font-mono text-xs md:text-sm font-black text-indigo-700 dark:text-indigo-300 truncate select-all">
-                  {config?.inbound_address || 'compras.principal@inbound.nexway-erp.com'}
-                </code>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleCopyInboundEmail}
-                  className="h-9 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs gap-1.5 shrink-0"
-                >
-                  {copiedAlias ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copiedAlias ? 'Copiado' : 'Copiar'}
-                </Button>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground pt-1">
-                <span>
-                  Cuota mensual:{' '}
-                  <strong className="text-foreground">
-                    {config?.emails_sent_count ?? 0} / {config?.mail_monthly_limit ?? 300}
-                  </strong>{' '}
-                  envíos
+        {showConfigPanel && (
+          <CardContent className="p-4 pt-0 space-y-4 animate-in fade-in duration-150">
+            {/* Dirección de recepción y guía rápida (solo visible al abrir Configuración) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch pt-1 border-t border-border/60">
+              <div className="lg:col-span-6 p-3.5 rounded-xl bg-background border border-border/80 flex flex-col justify-between gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">
+                  Dirección para recibir facturas de proveedores
                 </span>
-                <span>·</span>
-                <span>
-                  PDF Proveedor:{' '}
-                  {config?.cloud_storage_enabled ? (
-                    <strong className="text-emerald-600 dark:text-emerald-400">
-                      Nube activa ({config.storage_used_mb.toFixed(1)}/{config.storage_limit_mb} MB)
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 px-3 py-2 rounded-lg bg-muted/60 border border-border font-mono text-xs font-bold text-indigo-700 dark:text-indigo-300 truncate select-all">
+                    {config?.inbound_address || 'No configurado'}
+                  </code>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleCopyInboundEmail}
+                    className="h-9 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs gap-1.5 shrink-0"
+                  >
+                    {copiedAlias ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedAlias ? 'Copiado' : 'Copiar'}
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground pt-0.5">
+                  <span>
+                    Envíos del mes:{' '}
+                    <strong className="text-foreground">
+                      {config?.emails_sent_count ?? 0} / {config?.mail_monthly_limit ?? 300}
                     </strong>
-                  ) : (
-                    <strong className="text-indigo-600 dark:text-indigo-400">Al vuelo desde JSON (0 MB)</strong>
-                  )}
-                </span>
+                  </span>
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 p-3.5 rounded-xl bg-muted/30 border border-border/70 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
+                <div className="space-y-1">
+                  <div className="font-black text-foreground flex items-center gap-1.5">
+                    <span className="h-5 w-5 rounded-full bg-indigo-600 text-white text-[10px] inline-flex items-center justify-center font-black">1</span>
+                    Opción Directa
+                  </div>
+                  <p className="text-muted-foreground leading-relaxed">
+                    Comparte este correo a tus proveedores para recibir automáticamente sus facturas aquí.
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <div className="font-black text-foreground flex items-center gap-1.5">
+                    <span className="h-5 w-5 rounded-full bg-emerald-600 text-white text-[10px] inline-flex items-center justify-center font-black">2</span>
+                    Reenvío Automático
+                  </div>
+                  <p className="text-muted-foreground leading-relaxed">
+                    Configura un reenvío desde tu correo habitual hacia este buzón para centralizar tus compras.
+                  </p>
+                </div>
               </div>
             </div>
 
-            <div className="lg:col-span-6 p-3.5 rounded-xl bg-muted/30 border border-border/70 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
-              <div className="space-y-1">
-                <div className="font-black text-foreground flex items-center gap-1.5">
-                  <span className="h-5 w-5 rounded-full bg-indigo-600 text-white text-[10px] inline-flex items-center justify-center font-black">1</span>
-                  Opción Directa (Recomendada)
-                </div>
-                <p className="text-muted-foreground leading-relaxed">
-                  Entrega este correo a tus proveedores para que envíen aquí sus DTE (.json y .pdf). Entran directo sin spam.
-                </p>
-              </div>
-              <div className="space-y-1">
-                <div className="font-black text-foreground flex items-center gap-1.5">
-                  <span className="h-5 w-5 rounded-full bg-emerald-600 text-white text-[10px] inline-flex items-center justify-center font-black">2</span>
-                  Reenvío desde tu Correo Actual
-                </div>
-                <p className="text-muted-foreground leading-relaxed">
-                  Crea una regla en tu Gmail/Outlook: <em>&quot;Si contiene adjunto .json → reenviar a este buzón&quot;</em>. ¡Listo en 1 minuto!
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Panel colapsable de configuración */}
-          {showConfigPanel && (
-            <div className="p-4 rounded-xl bg-background border border-indigo-500/30 space-y-3 animate-in fade-in duration-150">
+            <div className="p-4 rounded-xl bg-background border border-indigo-500/30 space-y-3">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="space-y-1">
-                  <Label className="text-[11px] font-bold">Alias de Recepción (prefijo)</Label>
+                  <Label className="text-[11px] font-bold">Nombre del Buzón (prefijo)</Label>
                   <Input
                     value={editAlias}
                     onChange={(e) => setEditAlias(e.target.value)}
                     placeholder="compras.mi-empresa"
                     className="h-9 text-xs font-mono"
                   />
-                  <p className="text-[10px] text-muted-foreground">
-                    Dominio inbound: <code>@{config?.inbound_domain || 'inbound.nexway-erp.com'}</code>
-                  </p>
                 </div>
 
                 <div className="space-y-1">
-                  <Label className="text-[11px] font-bold">Correo Reply-To (donde responden tus clientes)</Label>
+                  <Label className="text-[11px] font-bold">Correo de Respuesta (clientes)</Label>
                   <Input
                     type="email"
                     value={editReplyTo}
@@ -585,13 +603,10 @@ export default function UnifiedMailHub({
                     placeholder="facturacion@tuempresa.com"
                     className="h-9 text-xs"
                   />
-                  <p className="text-[10px] text-muted-foreground">
-                    Remitente técnico: <code>{config?.from_address || 'dte@nexway-erp.com'}</code>
-                  </p>
                 </div>
 
                 <div className="space-y-1">
-                  <Label className="text-[11px] font-bold">Modo de Despacho Saliente</Label>
+                  <Label className="text-[11px] font-bold">Modo de Envío</Label>
                   <div className="flex gap-2">
                     <Button
                       type="button"
@@ -600,7 +615,7 @@ export default function UnifiedMailHub({
                       onClick={() => setEditMailMode('simulation')}
                       className="flex-1 h-9 text-xs font-bold rounded-xl"
                     >
-                      Simulación
+                      Pruebas
                     </Button>
                     <Button
                       type="button"
@@ -609,32 +624,22 @@ export default function UnifiedMailHub({
                       disabled={!(config?.brevo_configured || config?.resend_configured)}
                       onClick={() => setEditMailMode('live')}
                       className="flex-1 h-9 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40"
-                      title={
-                        config?.brevo_configured || config?.resend_configured
-                          ? `Activar envío real vía ${config?.outbound_provider === 'brevo' ? 'Brevo' : 'Resend'}`
-                          : 'Configura BREVO_API_KEY o RESEND_API_KEY en tu servidor para habilitar Modo Live'
-                      }
                     >
-                      Live ({config?.outbound_provider === 'brevo' ? 'Brevo' : 'Resend'})
+                      En Vivo
                     </Button>
                   </div>
-                  {!(config?.brevo_configured || config?.resend_configured) && (
-                    <p className="text-[10px] text-amber-600 dark:text-amber-400">
-                      Agrega <code>BREVO_API_KEY</code> o <code>RESEND_API_KEY</code> en Firebase App Hosting para habilitar Live.
-                    </p>
-                  )}
                 </div>
               </div>
 
-              {/* CANALES MULTI-CORREO POR ÁREA / DEPARTAMENTO (CON COPIA OCULTA BCC A SU GMAIL/OUTLOOK) */}
+              {/* CANALES MULTI-CORREO POR ÁREA / DEPARTAMENTO */}
               <div className="pt-3 border-t border-border/60 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-black text-foreground">
-                      Canales Multi-Correo por Área / Departamento
+                      Correos por Departamento
                     </div>
                     <p className="text-[10.5px] text-muted-foreground">
-                      Asigna un correo distinto para Facturación, Compras, Cobros o Cotizaciones. Activa <strong>Copia Oculta (BCC)</strong> para recibir respaldo automático en tu Gmail/Outlook.
+                      Asigna un correo de respuesta y copia oculta para cada área de la empresa.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -711,7 +716,7 @@ export default function UnifiedMailHub({
                                 prev.map((x) => (x.id === ch.id ? { ...x, reply_to_email: e.target.value } : x))
                               )
                             }
-                            placeholder="correo.area@gmail.com"
+                            placeholder="correo.area@empresa.com"
                             className="h-8 text-xs"
                           />
                         </div>
@@ -727,7 +732,7 @@ export default function UnifiedMailHub({
                                 )
                               }
                             />
-                            <span>Copia BCC a este correo</span>
+                            <span>Enviar copia de respaldo</span>
                           </label>
                         </div>
                         <div className="md:col-span-1 text-right">
@@ -755,24 +760,37 @@ export default function UnifiedMailHub({
                     onCheckedChange={(checked) => setEditAutoSendCf(!checked)}
                   />
                   <span>
-                    <strong>Ahorro de cuota activo:</strong> Omitir envíos automáticos en ventas a Consumidor Final sin correo del cliente.
+                    <strong>Ahorro de envíos:</strong> Omitir correos automáticos cuando el cliente no tenga correo registrado.
                   </span>
                 </label>
 
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleSaveConfig}
-                  disabled={savingConfig}
-                  className="h-9 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs"
-                >
-                  {savingConfig ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />}
-                  Guardar Configuración
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleSimulateInboundDte}
+                    disabled={simulating}
+                    className="h-9 rounded-xl text-xs font-bold gap-1.5"
+                  >
+                    {simulating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                    Generar Prueba
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleSaveConfig}
+                    disabled={savingConfig}
+                    className="h-9 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs"
+                  >
+                    {savingConfig ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />}
+                    Guardar Configuración
+                  </Button>
+                </div>
               </div>
             </div>
-          )}
-        </CardContent>
+          </CardContent>
+        )}
       </Card>
 
       {/* INTERFAZ ESTILO GMAIL / OUTLOOK (3 PANELES CON ESTÉTICA NEXWAY) */}
@@ -841,18 +859,7 @@ export default function UnifiedMailHub({
                   className="h-8 rounded-xl text-xs font-bold gap-1.5"
                 >
                   {uploadingFiles ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-                  Cargar .JSON/.PDF
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={handleSimulateInboundDte}
-                  disabled={simulating}
-                  className="h-8 rounded-xl text-xs font-bold gap-1.5 border-indigo-400/50 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10"
-                >
-                  {simulating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                  Probar Recepción
+                  Cargar Factura (.JSON / .PDF)
                 </Button>
               </div>
             </div>
@@ -1024,15 +1031,9 @@ export default function UnifiedMailHub({
                             <Badge variant="outline" className="text-[10px] font-black">
                               {activeInboxItem.status}
                             </Badge>
-                            {activeInboxItem.pdf_storage_path ? (
-                              <Badge variant="outline" className="text-[10px] border-emerald-500/30 text-emerald-600 gap-1">
-                                <Cloud className="h-3 w-3" /> PDF en Nube
-                              </Badge>
-                            ) : (
-                              <Badge variant="outline" className="text-[10px] border-indigo-500/30 text-indigo-600 gap-1">
-                                <Zap className="h-3 w-3" /> PDF al vuelo
-                              </Badge>
-                            )}
+                            <Badge variant="outline" className="text-[10px] border-emerald-500/30 text-emerald-600 gap-1">
+                              <FileText className="h-3 w-3" /> PDF Oficial Ver. 2
+                            </Badge>
                           </div>
                           <h3 className="text-base font-black text-foreground">
                             {activeInboxItem.proveedor_nombre}
@@ -1060,7 +1061,7 @@ export default function UnifiedMailHub({
                           <div className="font-bold mt-0.5">{activeInboxItem.fecha_emision || 'N/D'}</div>
                         </div>
                         <div className="p-3 rounded-xl bg-card border border-border">
-                          <div className="text-[10px] uppercase font-bold text-muted-foreground">Ítems en JSON</div>
+                          <div className="text-[10px] uppercase font-bold text-muted-foreground">Ítems en Factura</div>
                           <div className="font-bold mt-0.5">{activeInboxItem.items_count} líneas</div>
                         </div>
                       </div>
@@ -1098,9 +1099,9 @@ export default function UnifiedMailHub({
                             size="sm"
                             variant="ghost"
                             onClick={() => handleUpdateStatus(activeInboxItem, 'DESCARTADO')}
-                            className="h-9 rounded-xl text-xs text-rose-600 hover:bg-rose-500/10 gap-1"
+                            className="h-9 rounded-xl text-xs text-amber-600 hover:bg-amber-500/10 gap-1"
                           >
-                            <Trash2 className="h-3.5 w-3.5" /> Descartar
+                            Descartar
                           </Button>
                         ) : activeInboxItem.status === 'DESCARTADO' ? (
                           <Button
@@ -1113,6 +1114,15 @@ export default function UnifiedMailHub({
                             Restaurar a Pendientes
                           </Button>
                         ) : null}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleDeleteInboxRow(activeInboxItem)}
+                          className="h-9 rounded-xl text-xs font-bold border-rose-500/30 text-rose-600 hover:bg-rose-500/10 gap-1.5"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Borrar
+                        </Button>
                       </div>
                     </div>
                   ) : (

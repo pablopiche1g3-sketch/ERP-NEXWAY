@@ -476,6 +476,7 @@ export default function InventoryTab({
   const [loadingTomaFisica, setLoadingTomaFisica] = useState(false);
   const [tomaFisicaSaving, setTomaFisicaSaving] = useState(false);
   const [tomaFisicaSearch, setTomaFisicaSearch] = useState('');
+  const [tomaFisicaWarehouseId, setTomaFisicaWarehouseId] = useState<string>('ALL');
   const [tomaFisicaFechaCorte, setTomaFisicaFechaCorte] = useState(() => {
     return new Date().toISOString().split('T')[0];
   });
@@ -824,10 +825,22 @@ export default function InventoryTab({
   // FUNCIONES: TOMA FÍSICA
   // ================================================================
 
-  /** Carga el catálogo maestro + stocks consolidados y construye la cuadrícula */
-  const fetchTomaFisicaItems = async () => {
+  // Sincronizar bodega por defecto en Toma Física según usuario asignado o bodegas disponibles
+  useEffect(() => {
+    if (restrictedWarehouseId) {
+      setTomaFisicaWarehouseId(restrictedWarehouseId);
+    } else if (tomaFisicaWarehouseId === 'ALL' && warehouses && warehouses.length > 0 && selectedWarehouse !== 'Todas') {
+      const match = warehouses.find((w: any) => w.name === selectedWarehouse);
+      if (match?.id) setTomaFisicaWarehouseId(match.id);
+    }
+  }, [restrictedWarehouseId, warehouses, selectedWarehouse]);
+
+  /** Carga el catálogo + stock de la bodega seleccionada (o asignada al usuario) */
+  const fetchTomaFisicaItems = async (overrideWhId?: string) => {
     setLoadingTomaFisica(true);
     try {
+      const effectiveWhId = restrictedWarehouseId || overrideWhId || tomaFisicaWarehouseId || 'ALL';
+
       // Traer catálogo maestro (con ubicación en estante si existe)
       const { data: invItems, error: invErr } = await supabase
         .from('inventory')
@@ -835,19 +848,29 @@ export default function InventoryTab({
         .order('sku');
       if (invErr) throw invErr;
 
-      // Traer existencias por bodega
-      const { data: stockItems } = await supabase
+      // Traer existencias filtradas por la bodega correspondiente al usuario o seleccionada
+      let stockQuery = supabase
         .from('inventory_stock')
-        .select('sku, quantity');
+        .select('sku, quantity, warehouse_id');
+      if (effectiveWhId && effectiveWhId !== 'ALL') {
+        stockQuery = stockQuery.eq('warehouse_id', effectiveWhId);
+      }
+      const { data: stockItems } = await stockQuery;
 
-      // Construir mapa de stocks consolidados
       const stockMap: Record<string, number> = {};
+      const skuSetInWh = new Set<string>();
       (stockItems || []).forEach((s: any) => {
         const qty = parseFloat(s.quantity) || 0;
         stockMap[s.sku] = (stockMap[s.sku] || 0) + qty;
+        if (qty > 0) skuSetInWh.add(s.sku);
       });
 
-      const rows: TomaFisicaRow[] = (invItems || []).map((item: any) => {
+      const baseItems =
+        effectiveWhId && effectiveWhId !== 'ALL' && skuSetInWh.size > 0
+          ? (invItems || []).filter((item: any) => skuSetInWh.has(item.sku))
+          : invItems || [];
+
+      const rows: TomaFisicaRow[] = baseItems.map((item: any) => {
         const sistemaStock = stockMap[item.sku] ?? 0;
         return {
           id: item.sku,
@@ -900,10 +923,17 @@ export default function InventoryTab({
 
     setTomaFisicaSaving(true);
     try {
+      const effectiveWhId = restrictedWarehouseId || tomaFisicaWarehouseId || 'ALL';
+      const effectiveWhName =
+        effectiveWhId === 'ALL'
+          ? 'Todas las Bodegas (Consolidado)'
+          : warehouses?.find((w: any) => w.id === effectiveWhId)?.name || effectiveWhId;
       const approvalStatus = approvalMeta?.status || (isBlindCountMode ? 'PENDIENTE_APROBACION' : 'APROBADO');
       const payload = {
         nombre_modulo: 'toma_fisica',
         datos: {
+          bodega_id: effectiveWhId,
+          bodega_nombre: effectiveWhName,
           fecha_corte: tomaFisicaFechaCorte,
           total_items: tomaFisicaGrid.length,
           items_contados: rowsConConteo.length,
@@ -1658,25 +1688,39 @@ export default function InventoryTab({
     }
   };
 
-  // Filtrado de existencias considerando la Bodega Seleccionada
+  // Filtrado de existencias considerando la Bodega Seleccionada:
+  // Si es una bodega/sala específica sin búsqueda activa, mostrar SOLO productos con existencia real (> 0) en esa sala.
+  // Si el usuario escribe un código o nombre para verificar precio/disponibilidad, incluir coincidencias del catálogo global marcadas.
   const filteredItems = useMemo(() => {
     if (!inventory) return [];
-    
+    const q = searchTerm.trim().toLowerCase();
+
     if (selectedWarehouse === 'Todas') {
-      if (!searchTerm.trim()) return inventory;
-      return inventory.filter(item => 
-        item.sku.toLowerCase().includes(searchTerm.toLowerCase()) || 
-        item.name.toLowerCase().includes(searchTerm.toLowerCase())
+      if (!q) return inventory;
+      return inventory.filter(item =>
+        item.sku.toLowerCase().includes(q) ||
+        item.name.toLowerCase().includes(q)
       );
     } else {
-      // Bodega específica: mostrar todo si no hay búsqueda
-      const whFiltered = inventory.filter(item => item.bodegas && selectedWarehouse in item.bodegas);
-      if (!searchTerm.trim()) return whFiltered;
-      
-      return whFiltered.filter(item => 
-        item.sku.toLowerCase().includes(searchTerm.toLowerCase()) || 
-        item.name.toLowerCase().includes(searchTerm.toLowerCase())
+      const inWarehouseWithStock = inventory.filter(
+        item => Number(item.bodegas?.[selectedWarehouse] || 0) > 0
       );
+      if (!q) return inWarehouseWithStock;
+
+      const localMatches = inWarehouseWithStock.filter(item =>
+        item.sku.toLowerCase().includes(q) ||
+        item.name.toLowerCase().includes(q)
+      );
+      const localIds = new Set(localMatches.map(i => i.id));
+      const globalMatches = inventory
+        .filter(item =>
+          !localIds.has(item.id) &&
+          (item.sku.toLowerCase().includes(q) || item.name.toLowerCase().includes(q))
+        )
+        .slice(0, 40)
+        .map(item => ({ ...item, _isGlobalCatalogMatch: true }));
+
+      return [...localMatches, ...globalMatches];
     }
   }, [searchTerm, inventory, selectedWarehouse]);
 
@@ -1828,11 +1872,19 @@ export default function InventoryTab({
                           const stockToShow = selectedWarehouse === 'Todas' 
                             ? item.quantity 
                             : (item.bodegas?.[selectedWarehouse] || 0);
+                          const isGlobalMatch = Boolean((item as any)._isGlobalCatalogMatch);
                           return (
-                            <TableRow key={item.id} className="hover:bg-white/10 border-b border-white/5 transition-colors">
+                            <TableRow key={item.id} className={`hover:bg-white/10 border-b border-white/5 transition-colors ${isGlobalMatch ? 'bg-amber-500/[0.04]' : ''}`}>
                               <TableCell className="px-4 md:px-6 font-mono font-bold text-slate-600 dark:text-muted-foreground text-[10px] md:text-[11px] whitespace-nowrap">{item.sku}</TableCell>
                               <TableCell className="font-bold text-foreground text-xs min-w-[140px]">
-                                <div>{item.name}</div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span>{item.name}</span>
+                                  {isGlobalMatch && (
+                                    <Badge variant="outline" className="text-[9px] font-bold border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                                      Catálogo Global · Sin stock aquí
+                                    </Badge>
+                                  )}
+                                </div>
                                 {item.location && (
                                   <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 text-[9.5px] font-bold">
                                     <MapPin size={9} /> {item.location}
@@ -3010,6 +3062,33 @@ export default function InventoryTab({
                     </div>
                   </div>
 
+                  {/* Bodega a auditar (filtrada según usuario) */}
+                  <div className="flex items-center gap-2 border border-slate-700/60 rounded-xl px-3 py-1.5 bg-slate-900/60">
+                    <span className="text-[9px] font-black uppercase tracking-widest text-slate-500">Bodega</span>
+                    {restrictedWarehouseId ? (
+                      <span className="text-[11px] font-black text-emerald-400">
+                        {warehouses?.find((w: any) => w.id === restrictedWarehouseId)?.name || 'Mi Bodega Asignada'}
+                      </span>
+                    ) : (
+                      <select
+                        value={tomaFisicaWarehouseId}
+                        onChange={(e) => {
+                          const nextWh = e.target.value;
+                          setTomaFisicaWarehouseId(nextWh);
+                          void fetchTomaFisicaItems(nextWh);
+                        }}
+                        className="bg-slate-900 text-[11px] font-bold text-cyan-400 border-none outline-none cursor-pointer"
+                      >
+                        <option value="ALL">Todas (Consolidado)</option>
+                        {(warehouses || []).map((w: any) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
                   {/* Fecha de corte */}
                   <div className="flex items-center gap-2 border border-slate-700/60 rounded-xl px-3 py-1.5 bg-slate-900/60">
                     <span className="text-[9px] font-black uppercase tracking-widest text-slate-500">Fecha Corte</span>
@@ -3037,7 +3116,7 @@ export default function InventoryTab({
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={fetchTomaFisicaItems}
+                    onClick={() => fetchTomaFisicaItems()}
                     disabled={loadingTomaFisica}
                     className="h-8 px-3 text-slate-400 hover:text-cyan-400 hover:bg-cyan-400/10 rounded-xl border border-slate-700/50 text-[10px] font-bold gap-1.5 transition-all"
                   >

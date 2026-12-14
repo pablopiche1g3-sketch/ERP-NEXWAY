@@ -9,13 +9,18 @@ export interface ClientSendMailInput {
   docType?: string;
   docTypeLabel?: string;
   correlative: string;
+  numeroControl?: string;
   codigoGeneracion?: string;
   selloRecepcion?: string;
   fechaEmision?: string;
   ambiente?: string;
+  emisorActividad?: string;
   customerName: string;
   customerNit?: string;
   customerNrc?: string;
+  customerGiro?: string;
+  customerAddress?: string;
+  customerPhone?: string;
   paymentMethod?: string;
   customNote?: string;
   items?: Array<{

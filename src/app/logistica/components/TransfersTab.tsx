@@ -88,6 +88,7 @@ export interface TransferCircuitRecord {
   origen_nombre: string;
   destino_id: string;
   destino_nombre: string;
+  pending_shortages?: Array<{ sku: string; name: string; quantity: number; cost?: number }>;
   tipo: 'INTERNO' | 'INTERTIENDA';
   estado: 'SOLICITADO' | 'EN_PICKING' | 'DESPACHADO' | 'RECIBIDO' | 'CANCELADO';
   solicitado_por: string;
@@ -791,15 +792,28 @@ export default function TransfersTab() {
     }
 
     const dispatchedItems: TransferCircuitItem[] = [];
+    const pendingShortages: Array<{ sku: string; name: string; quantity: number; cost?: number }> = [];
     let hasPartial = false;
 
     for (const it of selectedTransferForDispatch.items) {
+      const origReq = Number(it.requestedQty ?? it.quantity ?? 0);
       const pickedVal = Number(pickingQuantities[it.sku] ?? (pickingChecklist[it.sku] ? it.quantity : 0));
-      if (pickedVal < it.quantity) hasPartial = true;
+      if (pickedVal < origReq) {
+        hasPartial = true;
+        const missingQty = Math.max(0, origReq - pickedVal);
+        if (missingQty > 0) {
+          pendingShortages.push({
+            sku: it.sku,
+            name: it.name,
+            quantity: missingQty,
+            cost: it.cost || 0,
+          });
+        }
+      }
       if (pickedVal > 0) {
         dispatchedItems.push({
           ...it,
-          requestedQty: it.requestedQty ?? it.quantity,
+          requestedQty: origReq,
           quantity: pickedVal,
           picked: true,
         });
@@ -861,7 +875,7 @@ export default function TransfersTab() {
         .join(' ')
         .trim();
 
-      // 2. Actualizar estado del traslado
+      // 2. Actualizar estado del traslado (conservando faltantes no despachados para seguimiento)
       const updatedTransfer: TransferCircuitRecord = {
         ...selectedTransferForDispatch,
         estado: 'DESPACHADO',
@@ -870,6 +884,7 @@ export default function TransfersTab() {
         vehiculo_placa: dispatchPlaca.trim(),
         observaciones: nextObservaciones,
         items: dispatchedItems,
+        pending_shortages: pendingShortages.length > 0 ? pendingShortages : undefined,
         despachado_at: new Date().toISOString()
       };
 
@@ -1542,6 +1557,82 @@ export default function TransfersTab() {
         return String(a.name || a.sku).localeCompare(String(b.name || b.sku));
       });
   }, [products, productSearch, onlyInStock, onlyLowDestStock, sourceWarehouseId, destinationWarehouseId, stockMap, hasWarehouseStockRows]);
+
+  // Detectar productos que no se enviaron completos o tuvieron faltante en recepción
+  const getMissingItemsFromTransfer = (tr: TransferCircuitRecord): Array<{ sku: string; name: string; quantity: number; cost?: number }> => {
+    const missingMap = new Map<string, { sku: string; name: string; quantity: number; cost?: number }>();
+    const addMissing = (sku: string, name: string, qty: number, cost?: number) => {
+      const cleanQty = Math.max(0, Math.round(qty * 100) / 100);
+      if (cleanQty <= 0) return;
+      const prev = missingMap.get(sku);
+      if (prev) {
+        prev.quantity = Math.max(prev.quantity, cleanQty);
+      } else {
+        missingMap.set(sku, { sku, name, quantity: cleanQty, cost: cost || 0 });
+      }
+    };
+
+    // 1. Faltantes explícitos de despacho parcial (incluyendo ítems con 0 despachado)
+    (tr.pending_shortages || []).forEach((s) => {
+      addMissing(s.sku, s.name, Number(s.quantity || 0), s.cost);
+    });
+
+    // 2. Diferencias por línea (despacho parcial requestedQty > quantity o recepción recibida < quantity)
+    (tr.items || []).forEach((it) => {
+      const req = Number(it.requestedQty ?? it.quantity ?? 0);
+      const sent = Number(it.quantity ?? 0);
+      const rec = it.receivedQty !== undefined ? Number(it.receivedQty) : sent;
+      const dispatchShortage = Math.max(0, req - sent);
+      const receptionShortage = Math.max(0, sent - rec);
+      const totalMissing = dispatchShortage + receptionShortage;
+      if (totalMissing > 0) {
+        addMissing(it.sku, it.name, totalMissing, it.cost);
+      }
+    });
+
+    return Array.from(missingMap.values());
+  };
+
+  // Cargar faltantes de un traslado anterior al siguiente traslado (Paso 1. Solicitud)
+  const handleCarryOverShortageToNextTransfer = (tr: TransferCircuitRecord) => {
+    const missing = getMissingItemsFromTransfer(tr);
+    const itemsToCarry =
+      missing.length > 0
+        ? missing
+        : tr.items.map((it) => ({ sku: it.sku, name: it.name, quantity: Math.max(1, it.quantity), cost: it.cost || 0 }));
+
+    if (itemsToCarry.length === 0) return;
+
+    if (tr.origen_id) setSourceWarehouseId(tr.origen_id);
+    if (tr.destino_id) setDestinationWarehouseId(tr.destino_id);
+
+    setCart((prev) => {
+      const next = [...prev];
+      itemsToCarry.forEach((m) => {
+        const idx = next.findIndex((c) => c.sku === m.sku);
+        if (idx >= 0) {
+          next[idx] = { ...next[idx], quantity: next[idx].quantity + m.quantity };
+        } else {
+          next.push({
+            id: `item-followup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            sku: m.sku,
+            name: m.name,
+            quantity: m.quantity,
+            cost: m.cost || 0,
+          });
+        }
+      });
+      return next;
+    });
+
+    const followNote = `Seguimiento de faltante de ${tr.correlativo}`;
+    setNotes((prev) => (prev && !prev.includes(tr.correlativo) ? `${prev} | ${followNote}` : followNote));
+    setActiveTab('solicitud');
+    toast({
+      title: `Faltantes de ${tr.correlativo} cargados a Solicitud`,
+      description: `${itemsToCarry.length} SKU(s) agregados en ruta ${tr.origen_nombre} → ${tr.destino_nombre}. Revisa y envía el siguiente traslado.`,
+    });
+  };
 
   // Filtrado de historial
   const filteredHistory = useMemo(() => {
@@ -2714,8 +2805,9 @@ export default function TransfersTab() {
                     </TableRow>
                   ) : (
                     filteredHistory.map(tr => {
-                      const hasShortage = String(tr.observaciones || '').includes('FALTANTE');
-                      const isPartial = String(tr.observaciones || '').includes('PARCIAL');
+                      const missingItems = getMissingItemsFromTransfer(tr);
+                      const hasShortage = String(tr.observaciones || '').includes('FALTANTE') || missingItems.length > 0;
+                      const isPartial = String(tr.observaciones || '').includes('PARCIAL') || missingItems.length > 0;
                       return (
                         <TableRow key={tr.id} className="text-xs hover:bg-muted/30">
                           <TableCell className="px-4 py-3 align-top">
@@ -2776,7 +2868,19 @@ export default function TransfersTab() {
                             )}
                           </TableCell>
                           <TableCell className="px-4 py-3 align-top text-right">
-                            <div className="flex items-center justify-end gap-1.5">
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              {(hasShortage || isPartial) && tr.estado !== 'CANCELADO' && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleCarryOverShortageToNextTransfer(tr)}
+                                  className="h-8 text-[11px] font-black px-2.5 gap-1 rounded-xl border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+                                  title="Agregar los productos faltantes al siguiente traslado para seguimiento"
+                                >
+                                  <Plus className="h-3.5 w-3.5" /> Reenviar Faltante{missingItems.length > 0 ? ` (${missingItems.length})` : ''}
+                                </Button>
+                              )}
                               <Button 
                                 variant="outline" 
                                 size="sm"

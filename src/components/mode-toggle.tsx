@@ -1,7 +1,8 @@
 "use client"
 
 import * as React from "react"
-import { Moon, Sun, Palette, Building2, Sparkles, Check, Monitor, Inbox } from "lucide-react"
+import { usePathname } from "next/navigation"
+import { Moon, Sun, Palette, Building2, Sparkles, Check, Monitor, Inbox, Type, MessageSquare } from "lucide-react"
 import { useTheme } from "next-themes"
 
 import { Button } from "@/components/ui/button"
@@ -13,14 +14,135 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { useUiStyle } from "@/components/theme-provider"
+import { useUiStyle, type UiScale } from "@/components/theme-provider"
 import { useInboxOptional } from "@/contexts/InboxContext"
-import { isThreadClosed } from "@/lib/contextual-inbox"
+import { isThreadClosed, type InboxEntityType, type InboxTargetArea } from "@/lib/contextual-inbox"
+
+const SCALE_OPTIONS: Array<{ value: UiScale; pct: string; label: string }> = [
+  { value: "compact", pct: "90%", label: "Compacto" },
+  { value: "normal", pct: "100%", label: "Normal" },
+  { value: "comfortable", pct: "110%", label: "Cómodo" },
+  { value: "large", pct: "120%", label: "Grande" },
+]
+
+function resolveModuleContext(pathname: string): {
+  entityType: InboxEntityType
+  entityId: string
+  entityLabel: string
+  entityRoute: string
+  targetArea: InboxTargetArea
+  shortName: string
+} {
+  const path = pathname || "/"
+  if (path.startsWith("/billing")) {
+    return {
+      entityType: "MODULO_POS",
+      entityId: "modulo-facturacion-pos",
+      entityLabel: "Facturación y POS",
+      entityRoute: "/billing",
+      targetArea: "CAJA",
+      shortName: "POS",
+    }
+  }
+  if (path.startsWith("/logistica")) {
+    return {
+      entityType: "MODULO_LOGISTICA",
+      entityId: "modulo-logistica-inventario",
+      entityLabel: "Logística e Inventario",
+      entityRoute: "/logistica",
+      targetArea: "LOGISTICA",
+      shortName: "Logística",
+    }
+  }
+  if (path.startsWith("/compras")) {
+    return {
+      entityType: "MODULO_COMPRAS",
+      entityId: "modulo-compras-proveedores",
+      entityLabel: "Compras y Proveedores",
+      entityRoute: "/compras",
+      targetArea: "COMPRAS",
+      shortName: "Compras",
+    }
+  }
+  if (path.startsWith("/finanzas")) {
+    return {
+      entityType: "MODULO_FINANZAS",
+      entityId: "modulo-finanzas-tesoreria",
+      entityLabel: "Finanzas, CXC y CXP",
+      entityRoute: "/finanzas",
+      targetArea: "TESORERIA",
+      shortName: "Finanzas",
+    }
+  }
+  if (path.startsWith("/accounting")) {
+    return {
+      entityType: "MODULO_CONTABILIDAD",
+      entityId: "modulo-contabilidad",
+      entityLabel: "Contabilidad y Reportes",
+      entityRoute: "/accounting",
+      targetArea: "CONTABILIDAD",
+      shortName: "Contabilidad",
+    }
+  }
+  if (path.startsWith("/crm")) {
+    return {
+      entityType: "MODULO_CRM",
+      entityId: "modulo-crm-comercial",
+      entityLabel: "CRM Comercial",
+      entityRoute: "/crm",
+      targetArea: "CRM",
+      shortName: "CRM",
+    }
+  }
+  if (path.startsWith("/directorio")) {
+    return {
+      entityType: "MODULO_DIRECTORIO",
+      entityId: "modulo-directorio",
+      entityLabel: "Directorio (Clientes / Proveedores)",
+      entityRoute: "/directorio",
+      targetArea: "ADMINISTRACION",
+      shortName: "Directorio",
+    }
+  }
+  if (path.startsWith("/management")) {
+    return {
+      entityType: "MODULO_GERENCIA",
+      entityId: "modulo-gerencia",
+      entityLabel: "Gerencia y Control",
+      entityRoute: "/management",
+      targetArea: "GERENCIA",
+      shortName: "Gerencia",
+    }
+  }
+  if (path.startsWith("/institutional")) {
+    return {
+      entityType: "MODULO_INSTITUCIONAL",
+      entityId: "modulo-institucional",
+      entityLabel: "Módulo Institucional",
+      entityRoute: "/institutional",
+      targetArea: "ADMINISTRACION",
+      shortName: "Institucional",
+    }
+  }
+  return {
+    entityType: "MODULO_INICIO",
+    entityId: "modulo-dashboard-inicio",
+    entityLabel: "Dashboard Principal",
+    entityRoute: "/",
+    targetArea: "GERENCIA",
+    shortName: "Inicio",
+  }
+}
 
 export function ModeToggle() {
+  const pathname = usePathname()
   const { theme, setTheme } = useTheme()
-  const { uiStyle, setUiStyle } = useUiStyle()
+  const { uiStyle, setUiStyle, uiScale, setUiScale } = useUiStyle()
   const inbox = useInboxOptional()
+  const moduleCtx = React.useMemo(() => resolveModuleContext(pathname || "/"), [pathname])
+  const moduleThreadCount = inbox
+    ? inbox.getEntityThreadCount(moduleCtx.entityType, moduleCtx.entityId)
+    : 0
 
   const hasUrgent = Boolean(
     inbox?.visibleThreads?.some((t) => !isThreadClosed(t.status) && t.priority === "URGENTE")
@@ -30,6 +152,37 @@ export function ModeToggle() {
 
   return (
     <div className="inline-flex items-center gap-2 shrink-0">
+      {inbox && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() =>
+            inbox.openEntityThread({
+              category: "CONSULTA",
+              entityType: moduleCtx.entityType,
+              entityId: moduleCtx.entityId,
+              entityLabel: moduleCtx.entityLabel,
+              entityRoute: moduleCtx.entityRoute,
+              targetArea: moduleCtx.targetArea,
+            })
+          }
+          title={`Enviar mensaje o ver historial de ${moduleCtx.entityLabel}`}
+          className={`h-9 rounded-full shadow-sm transition-all relative gap-1.5 px-2.5 sm:px-3 text-xs font-bold ${
+            moduleThreadCount > 0
+              ? "bg-indigo-500/15 border-indigo-500/50 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
+              : "bg-background border-border hover:bg-accent text-foreground"
+          }`}
+        >
+          <MessageSquare className="h-[1rem] w-[1rem] shrink-0" />
+          <span className="hidden sm:inline max-w-[110px] truncate">{moduleCtx.shortName}</span>
+          {moduleThreadCount > 0 && (
+            <span className="min-w-[17px] h-[17px] px-1 rounded-full bg-indigo-600 text-white text-[9.5px] font-black leading-none inline-flex items-center justify-center">
+              {moduleThreadCount > 99 ? "99+" : moduleThreadCount}
+            </span>
+          )}
+        </Button>
+      )}
       {inbox && (
         <Button
           type="button"
@@ -143,6 +296,35 @@ export function ModeToggle() {
           </span>
           {theme === "system" && <Check size={13} className="text-primary" />}
         </DropdownMenuItem>
+
+        <DropdownMenuSeparator className="my-1.5" />
+
+        <DropdownMenuLabel className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider px-2 py-1.5 flex items-center gap-1.5">
+          <Type size={12} /> Tamaño de Letra e Interfaz
+        </DropdownMenuLabel>
+        <div className="grid grid-cols-4 gap-1 px-1.5 pb-1.5">
+          {SCALE_OPTIONS.map((opt) => {
+            const active = uiScale === opt.value
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setUiScale(opt.value)}
+                title={`${opt.label} (${opt.pct})`}
+                className={`flex flex-col items-center justify-center rounded-lg py-1.5 px-1 border text-center transition-all ${
+                  active
+                    ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                    : "bg-muted/40 hover:bg-muted text-foreground border-border/60"
+                }`}
+              >
+                <span className="text-[11px] font-black leading-none">{opt.pct}</span>
+                <span className={`text-[9px] mt-0.5 leading-none ${active ? "text-primary-foreground/90" : "text-muted-foreground"}`}>
+                  {opt.label.slice(0, 5)}
+                </span>
+              </button>
+            )
+          })}
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
     </div>

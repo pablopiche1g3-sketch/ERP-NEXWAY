@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { DEFAULT_TENANT_ID } from '@/lib/tenant-plans';
 import { getRequestAuthUser, resolveTenantIdForUser } from '@/lib/tenant-plan-server';
@@ -9,7 +10,7 @@ import {
   type MailDocCategory,
   type MailMode,
 } from '@/lib/mail/mail-service';
-import { generateDtePdfBuffer } from '@/lib/mail/dte-pdf-generator';
+import { amountToSpanishWordsPdf, generateDtePdfBuffer } from '@/lib/mail/dte-pdf-generator';
 import { buildDynamicEmailHtml } from '@/lib/mail/html-templates';
 import { getDteTypeLabel } from '@/lib/mail/dte-parser';
 
@@ -100,28 +101,57 @@ export async function POST(req: NextRequest) {
       String(body?.subject || '').trim() ||
       `${docTypeLabel} ${correlative} — ${config.company_name}`;
 
-    // 1. Construir o tomar JSON fiscal oficial
+    // 1. Resolver identificadores oficiales MH Ver. 2 (Sandbox / Producción) y JSON fiscal
+    const digitsSeq = correlative.replace(/\D/g, '').slice(-15).padStart(15, '0');
+    const resolvedNumeroControl =
+      String(body?.numeroControl || '').trim() ||
+      (correlative.startsWith('DTE-') && correlative.length >= 25
+        ? correlative
+        : `DTE-${docTypeCode}-M001P001-${digitsSeq}`);
+    const resolvedCodGen =
+      codigoGeneracion && codigoGeneracion.length >= 20
+        ? codigoGeneracion.toUpperCase()
+        : crypto.randomUUID().toUpperCase();
+    const resolvedSello =
+      selloRecepcion && selloRecepcion.length >= 12
+        ? selloRecepcion.toUpperCase()
+        : `${new Date().getFullYear()}${crypto
+            .createHash('sha256')
+            .update(`MH-SANDBOX-${resolvedCodGen}`)
+            .digest('hex')
+            .toUpperCase()
+            .slice(0, 36)}`;
+    const resolvedAmbiente = String(body?.ambiente || '00') === '01' ? '01' : '00';
+    const isCcfDoc = docTypeCode === '03';
+    const fecEmiYmd = new Date().toISOString().slice(0, 10);
+    const horEmiHms = new Date().toTimeString().slice(0, 8);
+    const totalLetrasStr = amountToSpanishWordsPdf(total);
+
     const officialDteJson =
       body?.officialDteJson && typeof body.officialDteJson === 'object'
         ? body.officialDteJson
         : docCategory === 'DTE_VENTA'
         ? {
             identificacion: {
-              version: docTypeCode === '03' ? 3 : 1,
-              ambiente: String(body?.ambiente || '00'),
+              version: isCcfDoc ? 3 : 1,
+              ambiente: resolvedAmbiente,
               tipoDte: docTypeCode,
-              numeroControl: correlative,
-              codigoGeneracion: codigoGeneracion || correlative,
-              fecEmi: new Date().toISOString().slice(0, 10),
-              horEmi: new Date().toTimeString().slice(0, 8),
+              numeroControl: resolvedNumeroControl,
+              codigoGeneracion: resolvedCodGen,
+              tipoModelo: 1,
+              tipoOperacion: 1,
+              fecEmi: fecEmiYmd,
+              horEmi: horEmiHms,
               tipoMoneda: 'USD',
             },
-            selloRecepcionMH: selloRecepcion || undefined,
+            selloRecepcionMH: resolvedSello,
             emisor: {
               nit: config.nit || '0000-000000-000-0',
               nrc: config.nrc || '',
               nombre: config.legal_name,
               nombreComercial: config.company_name,
+              direccion: { complemento: config.address || 'San Salvador, El Salvador' },
+              telefono: config.phone || '',
               correo: config.reply_to_email || config.from_address,
             },
             receptor: {
@@ -130,38 +160,58 @@ export async function POST(req: NextRequest) {
               nrc: customerNrc || null,
               correo: to,
             },
-            cuerpoDocumento: items.map((it: any, idx: number) => ({
-              numItem: idx + 1,
-              codigo: it.sku || `ITEM-${idx + 1}`,
-              descripcion: it.name || 'Producto',
-              cantidad: Number(it.quantity || 0),
-              precioUni: Number(it.price || 0),
-              ventaGravada: Number((Number(it.price || 0) * Number(it.quantity || 0)).toFixed(2)),
-            })),
+            cuerpoDocumento: items.map((it: any, idx: number) => {
+              const qty = Number(it.quantity || 0);
+              const unitP = Number(it.price || 0);
+              const lineTot = Number((unitP * qty).toFixed(2));
+              return {
+                numItem: idx + 1,
+                tipoItem: 1,
+                codigo: it.sku || `ITEM-${idx + 1}`,
+                descripcion: it.name || 'Producto',
+                cantidad: qty,
+                uniMedida: 59,
+                precioUni: isCcfDoc ? Number((unitP / 1.13).toFixed(4)) : unitP,
+                montoDescu: 0,
+                ventaNoSuj: 0,
+                ventaExenta: 0,
+                ventaGravada: isCcfDoc ? Number((lineTot / 1.13).toFixed(2)) : lineTot,
+              };
+            }),
             resumen: {
-              totalGravada: Number(subtotal.toFixed(2)),
+              totalNoSuj: 0,
+              totalExenta: 0,
+              totalGravada: Number((isCcfDoc ? subtotal : total).toFixed(2)),
+              subTotalVentas: Number((isCcfDoc ? subtotal : total).toFixed(2)),
+              subTotal: Number((isCcfDoc ? subtotal : total).toFixed(2)),
               totalIva: Number(iva.toFixed(2)),
               montoTotalOperacion: Number(total.toFixed(2)),
               totalPagar: Number(total.toFixed(2)),
+              totalLetras: totalLetrasStr,
+              condicionOperacion: String(paymentMethod || '').toLowerCase().includes('cr') ? 2 : 1,
             },
           }
         : null;
 
-    // 2. Generar PDF visual binario real (.pdf) con pdf-lib en servidor
+    // 2. Generar PDF visual binario oficial Ver. 2 (.pdf) con pdf-lib + QR real en servidor
     const fileSlug = sanitizeFileSlug(correlative);
     const pdfBytes = await generateDtePdfBuffer({
       docCategory,
+      tipoDte: docTypeCode,
       docTypeLabel,
       correlative,
-      codigoGeneracion: codigoGeneracion || undefined,
-      selloRecepcion: selloRecepcion || undefined,
-      fechaEmision,
-      ambiente: String(body?.ambiente || '00'),
+      numeroControl: resolvedNumeroControl,
+      codigoGeneracion: resolvedCodGen,
+      selloRecepcion: resolvedSello,
+      fechaEmision: fecEmiYmd,
+      horaEmision: horEmiHms,
+      ambiente: resolvedAmbiente,
       emisor: {
         nombre: config.legal_name,
         nombreComercial: config.company_name,
         nit: config.nit,
         nrc: config.nrc,
+        actividadEconomica: String(body?.emisorActividad || 'Comercio al por menor y mayor'),
         direccion: config.address,
         telefono: config.phone,
         correo: config.reply_to_email || config.from_address,
@@ -170,18 +220,30 @@ export async function POST(req: NextRequest) {
         nombre: customerName,
         nit: customerNit || undefined,
         nrc: customerNrc || undefined,
+        actividadEconomica: String(body?.customerGiro || '-'),
+        direccion: String(body?.customerAddress || '-'),
+        telefono: String(body?.customerPhone || '-'),
         correo: to,
       },
-      items: items.map((it: any) => ({
-        sku: it.sku,
-        name: it.name || 'Producto / Servicio',
-        quantity: Number(it.quantity || 0),
-        price: Number(it.price || 0),
-        total: it.total !== undefined ? Number(it.total) : undefined,
-      })),
-      subtotal,
+      items: items.map((it: any) => {
+        const qty = Number(it.quantity || 0);
+        const unitP = Number(it.price || 0);
+        const lineTot = Number((unitP * qty).toFixed(2));
+        return {
+          sku: it.sku,
+          name: it.name || 'Producto / Servicio',
+          unit: 'Unidad',
+          quantity: qty,
+          price: isCcfDoc ? Number((unitP / 1.13).toFixed(2)) : unitP,
+          ventaGravada: isCcfDoc ? Number((lineTot / 1.13).toFixed(2)) : lineTot,
+          total: lineTot,
+        };
+      }),
+      subtotal: isCcfDoc ? subtotal : total,
       iva,
       total,
+      totalPagar: total,
+      totalLetras: totalLetrasStr,
       paymentMethod: paymentMethod || undefined,
       note: customNote || undefined,
       accentHex: config.accent_color,

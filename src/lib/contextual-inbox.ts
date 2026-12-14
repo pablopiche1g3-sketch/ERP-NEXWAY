@@ -11,7 +11,24 @@ export type InboxEntityType =
   | 'CXP_PAGO'
   | 'QUEDAN'
   | 'CREDITO_CLIENTE'
-  | 'NOTA_CREDITO_DTE';
+  | 'NOTA_CREDITO_DTE'
+  | 'ORDEN_COMPRA'
+  | 'FACTURA_VENTA'
+  | 'COTIZACION'
+  | 'NOMINA'
+  | 'BANCOS'
+  | 'OPORTUNIDAD_CRM'
+  | 'ASIENTO_CONTABLE'
+  | 'MODULO_INICIO'
+  | 'MODULO_POS'
+  | 'MODULO_LOGISTICA'
+  | 'MODULO_COMPRAS'
+  | 'MODULO_FINANZAS'
+  | 'MODULO_CONTABILIDAD'
+  | 'MODULO_CRM'
+  | 'MODULO_DIRECTORIO'
+  | 'MODULO_GERENCIA'
+  | 'MODULO_INSTITUCIONAL';
 
 export type InboxCategory = 'BODEGA' | 'CONSULTA' | 'APROBACION';
 export type InboxPriority = 'NORMAL' | 'ALTA' | 'URGENTE';
@@ -22,7 +39,11 @@ export type InboxTargetArea =
   | 'CONTABILIDAD'
   | 'TESORERIA'
   | 'GERENCIA'
-  | 'CAJA';
+  | 'CAJA'
+  | 'VENTAS'
+  | 'CRM'
+  | 'RRHH'
+  | 'ADMINISTRACION';
 
 export type InboxThreadStatus =
   | 'ABIERTO'

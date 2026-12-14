@@ -31,8 +31,11 @@ import {
   Check
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { supabase } from '@/supabase/client';
 import { getAuthHeadersClient, sendDocumentEmailClient } from '@/lib/mail/client-mail';
 import type { TenantMailConfig } from '@/lib/mail/mail-service';
+import { buildNumeroControl, generateUuidV4Upper, type DteTransmissionRecord } from '@/lib/hacienda-sandbox';
+import { buildInvoiceDocumentHtml } from '@/lib/print-engine';
 
 export interface DteEmailSalePayload {
   correlative: string;
@@ -70,35 +73,48 @@ export function DteEmailSimulationModal({
   const [customNote, setCustomNote] = useState('');
   const [activeTab, setActiveTab] = useState<'preview' | 'json' | 'logs'>('preview');
   
-  // Unified Mail states (Resend Live / Simulation)
+  // Unified Mail states (Brevo/Resend Live / Simulation)
   const [sendingStep, setSendingStep] = useState<'IDLE' | 'SIGNING' | 'TRANSMITTING_MH' | 'SENDING_SMTP' | 'SENT'>('IDLE');
   const [transmissionLog, setTransmissionLog] = useState<string[]>([]);
   const [copiedJson, setCopiedJson] = useState(false);
   const [mailConfig, setMailConfig] = useState<TenantMailConfig | null>(null);
+  const [companyProfile, setCompanyProfile] = useState<Record<string, any>>({});
+  const [sandboxTx, setSandboxTx] = useState<DteTransmissionRecord | null>(null);
+  const [fallbackCodGen, setFallbackCodGen] = useState<string>('');
   const [lastPdfBase64, setLastPdfBase64] = useState<string | null>(null);
 
-  // Derived DTE Metadata
+  const isCcf = saleData?.docType === 'CCF';
+  const tipoDteCode: '01' | '03' = isCcf ? '03' : '01';
+
   const codigoGeneracion = React.useMemo(() => {
-    if (!saleData) return 'DTE-00-00000000';
-    // Generate deterministic UUID-like string from correlative
-    const hash = (saleData.correlative || '0001').replace(/[^A-Z0-9]/gi, '').padEnd(12, '8');
-    return `A1B2C3D4-E5F6-4890-ABCD-${hash.slice(0, 12).toUpperCase()}`;
-  }, [saleData]);
+    if (sandboxTx?.codigoGeneracion) return sandboxTx.codigoGeneracion;
+    return fallbackCodGen || generateUuidV4Upper();
+  }, [sandboxTx, fallbackCodGen]);
+
+  const numeroControl = React.useMemo(() => {
+    if (sandboxTx?.numeroControl) return sandboxTx.numeroControl;
+    if (!saleData) return 'DTE-01-M001P001-000000000000001';
+    return buildNumeroControl(tipoDteCode, saleData.correlative, 'M001', 'P001');
+  }, [sandboxTx, saleData, tipoDteCode]);
 
   const selloRecepcion = React.useMemo(() => {
+    if (sandboxTx?.selloRecibido) return sandboxTx.selloRecibido;
     const yr = new Date().getFullYear();
-    return `${yr}84920192837465A9F8E7D6C5B4A3210987654321`;
-  }, [saleData]);
+    const clean = codigoGeneracion.replace(/-/g, '').toUpperCase();
+    return `${yr}${clean.padEnd(36, 'A').slice(0, 36)}`;
+  }, [sandboxTx, codigoGeneracion]);
 
   useEffect(() => {
     if (saleData && open) {
       setRecipientEmail(saleData.customerEmail || '');
       const docLabel = saleData.docType === 'CCF' ? 'Comprobante de Crédito Fiscal (DTE-03)' : 'Factura Electrónica (DTE-01)';
       setSubject(`Documento Tributario Electrónico: ${saleData.correlative} - ${docLabel}`);
-      setCustomNote('Adjunto encontrará la representación visual (.PDF) y el archivo fiscal estructurado (.JSON) de su Documento Tributario Electrónico.');
+      setCustomNote('Adjunto encontrará la representación gráfica oficial (.PDF) y el archivo fiscal estructurado (.JSON) de su Documento Tributario Electrónico.');
       setSendingStep('IDLE');
       setTransmissionLog([]);
       setLastPdfBase64(null);
+      setSandboxTx(null);
+      setFallbackCodGen(generateUuidV4Upper());
       setActiveTab('preview');
 
       getAuthHeadersClient()
@@ -113,6 +129,27 @@ export function DteEmailSimulationModal({
           }
         })
         .catch(() => setMailConfig(null));
+
+      // Cargar perfil de empresa y transmisión oficial Sandbox MH (código de generación, control y sello reales)
+      supabase
+        .from('system_config')
+        .select('key, value')
+        .in('key', ['company_profile', 'hacienda_dte_transmissions'])
+        .then(({ data }) => {
+          const rows = data || [];
+          const prof = rows.find((r: any) => r.key === 'company_profile')?.value;
+          if (prof && typeof prof === 'object') setCompanyProfile(prof as Record<string, any>);
+
+          const txs = rows.find((r: any) => r.key === 'hacienda_dte_transmissions')?.value;
+          if (Array.isArray(txs)) {
+            const matched = txs.find(
+              (t: any) =>
+                String(t?.correlative || '').trim() === String(saleData.correlative || '').trim() ||
+                String(t?.numeroControl || '').trim() === String(saleData.correlative || '').trim()
+            );
+            if (matched) setSandboxTx(matched as DteTransmissionRecord);
+          }
+        }, () => {});
     }
   }, [saleData, open]);
 
@@ -120,25 +157,34 @@ export function DteEmailSimulationModal({
 
   const subtotalNeto = saleData.total / 1.13;
   const ivaAmount = saleData.total - subtotalNeto;
-  const fechaEmision = saleData.timestamp ? new Date(saleData.timestamp).toLocaleString('es-SV') : new Date().toLocaleString('es-SV');
-  const activeCompanyName = mailConfig?.company_name || 'ERP NEXWAY';
-  const activeLegalName = mailConfig?.legal_name || activeCompanyName;
-  const activeNit = mailConfig?.nit || '0000-000000-000-0';
-  const activeNrc = mailConfig?.nrc || 'N/D';
+  const isoDateObj = saleData.timestamp ? new Date(saleData.timestamp) : new Date();
+  const fecEmiYmd = isoDateObj.toISOString().slice(0, 10);
+  const horEmiHms = isoDateObj.toTimeString().slice(0, 8);
+  const fechaEmision = `${fecEmiYmd} ${horEmiHms}`;
+  const activeCompanyName = mailConfig?.company_name || companyProfile.commercialName || 'ERP NEXWAY';
+  const activeLegalName = mailConfig?.legal_name || companyProfile.legalName || activeCompanyName;
+  const activeNit = mailConfig?.nit || companyProfile.nit || '-';
+  const activeNrc = mailConfig?.nrc || companyProfile.nrc || '-';
+  const activeActividad = companyProfile.descActividad || companyProfile.giro || 'Comercio al por menor y mayor';
+  const activeDireccion = mailConfig?.address || [companyProfile.address, companyProfile.municipality, companyProfile.department].filter(Boolean).join(', ') || 'San Salvador, El Salvador';
+  const activeTelefono = mailConfig?.phone || companyProfile.phone || '-';
+  const activeCorreo = mailConfig?.reply_to_email || companyProfile.email || mailConfig?.from_address || '-';
   const activeFromDisplay = `"${activeCompanyName}" <${mailConfig?.from_address || 'dte@nexway-erp.com'}>`;
+  const mhConsultaUrl = `https://admin.factura.gob.sv/consultaPublica?ambiente=${sandboxTx?.ambiente || '00'}&codGen=${encodeURIComponent(codigoGeneracion)}&fechaEmi=${encodeURIComponent(fecEmiYmd)}`;
+  const qrPreviewUrl = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=2&data=${encodeURIComponent(mhConsultaUrl)}`;
 
-  // Official MH El Salvador DTE JSON Structure (v1/v3)
-  const officialDteJson = {
+  // Official MH El Salvador DTE JSON Structure (usa JSON real del Sandbox si ya fue transmitido)
+  const officialDteJson = sandboxTx?.dteJson || {
     identificacion: {
-      version: saleData.docType === 'CCF' ? 3 : 1,
-      ambiente: '00', // 00 = Modo Prueba / Simulación MH, 01 = Producción
-      tipoDte: saleData.docType === 'CCF' ? '03' : '01',
-      numeroControl: saleData.correlative.startsWith('DTE-') ? saleData.correlative : `DTE-${saleData.docType === 'CCF' ? '03' : '01'}-S001P001-${saleData.correlative.replace(/\D/g, '').padStart(15, '0')}`,
-      codigoGeneracion: codigoGeneracion,
+      version: isCcf ? 3 : 1,
+      ambiente: sandboxTx?.ambiente || '00',
+      tipoDte: tipoDteCode,
+      numeroControl,
+      codigoGeneracion,
       tipoModelo: 1,
       tipoOperacion: 1,
-      fecEmi: new Date().toISOString().slice(0, 10),
-      horEmi: new Date().toTimeString().slice(0, 8),
+      fecEmi: fecEmiYmd,
+      horEmi: horEmiHms,
       tipoMoneda: 'USD'
     },
     selloRecepcionMH: selloRecepcion,
@@ -146,9 +192,11 @@ export function DteEmailSimulationModal({
       nit: activeNit,
       nrc: activeNrc,
       nombre: activeLegalName,
+      descActividad: activeActividad,
       nombreComercial: activeCompanyName,
-      establecimiento: mailConfig?.address || 'Casa Matriz',
-      correo: mailConfig?.reply_to_email || mailConfig?.from_address || 'dte@nexway-erp.com'
+      direccion: { complemento: activeDireccion },
+      telefono: activeTelefono,
+      correo: activeCorreo
     },
     receptor: {
       nombre: saleData.customerName || 'Consumidor Final',
@@ -222,9 +270,12 @@ export function DteEmailSimulationModal({
         docCategory: 'DTE_VENTA',
         docType: saleData.docType,
         correlative: saleData.correlative,
+        numeroControl,
         codigoGeneracion,
         selloRecepcion,
         fechaEmision,
+        ambiente: sandboxTx?.ambiente || '00',
+        emisorActividad: activeActividad,
         customerName: saleData.customerName,
         customerNit: saleData.customerNit,
         customerNrc: saleData.customerNrc,
@@ -258,12 +309,12 @@ export function DteEmailSimulationModal({
         });
       }
 
-      const modeLabel = data.mode === 'live' ? 'RESEND LIVE' : 'MODO SIMULACIÓN';
+      const modeLabel = data.mode === 'live' ? 'ENVÍO EN VIVO' : 'MODO PRUEBAS';
       addLog(`✓ Adjuntos generados: ${data.pdfFilename || 'DTE.pdf'} + ${data.jsonFilename || 'DTE.json'}`);
-      addLog(`✓ Despachado vía ${modeLabel} -> ID: ${data.id || 'OK'}`);
+      addLog(`✓ Despachado (${modeLabel}) -> Ref: ${data.id || 'OK'}`);
     } catch (e: any) {
       setSendingStep('IDLE');
-      addLog(`❌ Error de red: ${e?.message || 'No se pudo contactar /api/mail/send'}`);
+      addLog(`❌ Error de red: ${e?.message || 'No se pudo enviar el correo'}`);
       toast({
         variant: 'destructive',
         title: 'Error de conexión',
@@ -279,6 +330,7 @@ export function DteEmailSimulationModal({
         const newEntry = {
           id: `MAIL-${Date.now()}`,
           correlative: saleData.correlative,
+          numeroControl,
           recipientEmail,
           ccEmail,
           customerName: saleData.customerName,
@@ -294,11 +346,11 @@ export function DteEmailSimulationModal({
 
     setSendingStep('SENT');
     toast({
-      title: mailConfig?.mail_mode === 'live' ? '✉️ Factura DTE Enviada (PDF + JSON)' : '🧪 Envío DTE Simulado (PDF + JSON)',
+      title: mailConfig?.mail_mode === 'live' ? '✉️ Factura DTE Enviada (PDF + JSON)' : '🧪 Envío DTE en Modo Pruebas',
       description:
         mailConfig?.mail_mode === 'live'
-          ? `Se envió ${saleData.correlative} (PDF + JSON) a ${recipientEmail} vía Resend.`
-          : `Se simuló el envío de ${saleData.correlative} (PDF + JSON) a ${recipientEmail}. Activa Modo Live en Correo para entrega real.`
+          ? `Se envió ${numeroControl} (PDF + JSON) a ${recipientEmail}.`
+          : `Se registró el envío de prueba de ${numeroControl} (PDF + JSON) a ${recipientEmail}.`
     });
   };
 
@@ -329,91 +381,34 @@ export function DteEmailSimulationModal({
   const handlePrintPdf = () => {
     const printWin = window.open('', '_blank');
     if (!printWin) return;
-    printWin.document.write(`
-      <html>
-        <head>
-          <title>DTE ${saleData.correlative}</title>
-          <style>
-            body { font-family: 'Segoe UI', Arial, sans-serif; padding: 30px; color: #1e293b; max-width: 800px; margin: 0 auto; }
-            .header { display: flex; justify-content: space-between; border-bottom: 3px solid #312e81; padding-bottom: 16px; margin-bottom: 20px; }
-            .dte-box { border: 2px solid #312e81; border-radius: 8px; padding: 12px; font-size: 11px; background: #f8fafc; width: 320px; }
-            .grid { display: grid; grid-template-cols: 1fr 1fr; gap: 16px; margin-bottom: 20px; font-size: 12px; background: #f1f5f9; padding: 14px; border-radius: 8px; }
-            table { width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 12px; }
-            th { background: #1e1b4b; color: white; text-align: left; padding: 8px 10px; }
-            td { padding: 8px 10px; border-bottom: 1px solid #cbd5e1; }
-            .totals { margin-left: auto; width: 280px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; font-size: 13px; }
-            .totals-row { display: flex; justify-content: space-between; margin: 4px 0; }
-            .footer { margin-top: 30px; font-size: 10px; color: #64748b; text-align: center; border-top: 1px dashed #cbd5e1; padding-top: 12px; }
-          </style>
-        </head>
-        <body>
-          <div class="header">
-            <div>
-              <h2 style="margin:0; color:#1e1b4b;">NEXWAY ERP S.A. DE C.V.</h2>
-              <p style="margin:4px 0; font-size:12px;">Giro: Venta de Pinturas, Químicos e Insumos Industriales</p>
-              <p style="margin:2px 0; font-size:11px;">NIT: 0614-150890-102-1 | NRC: 309148-2</p>
-              <p style="margin:2px 0; font-size:11px;">Casa Matriz San Salvador, El Salvador</p>
-            </div>
-            <div class="dte-box">
-              <div style="font-weight:bold; color:#312e81; font-size:12px; margin-bottom:4px;">
-                DOCUMENTO TRIBUTARIO ELECTRÓNICO
-              </div>
-              <div><strong>Tipo:</strong> ${saleData.docType === 'CCF' ? '03 - COMPROBANTE DE CRÉDITO FISCAL' : '01 - FACTURA CONSUMIDOR FINAL'}</div>
-              <div><strong>N° Control:</strong> ${saleData.correlative}</div>
-              <div><strong>Cód. Generación:</strong> ${codigoGeneracion}</div>
-              <div><strong>Sello MH:</strong> ${selloRecepcion.slice(0, 24)}...</div>
-              <div><strong>Fecha/Hora:</strong> ${fechaEmision}</div>
-            </div>
-          </div>
-
-          <div class="grid">
-            <div>
-              <div><strong>Cliente / Receptor:</strong> ${saleData.customerName}</div>
-              <div><strong>Correo Destino:</strong> ${recipientEmail}</div>
-            </div>
-            <div>
-              <div><strong>Condición de Pago:</strong> ${saleData.paymentMethod || 'Contado / Efectivo'}</div>
-              <div><strong>Moneda:</strong> USD (Dólares Americanos)</div>
-            </div>
-          </div>
-
-          <table>
-            <thead>
-              <tr>
-                <th>Cant.</th>
-                <th>Descripción</th>
-                <th style="text-align:right;">P. Unitario</th>
-                <th style="text-align:right;">Subtotal</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${(saleData.items || []).map(i => `
-                <tr>
-                  <td>${i.quantity}</td>
-                  <td>${i.name}</td>
-                  <td style="text-align:right;">$${Number(i.price).toFixed(2)}</td>
-                  <td style="text-align:right; font-weight:bold;">$${(Number(i.price) * Number(i.quantity)).toFixed(2)}</td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-
-          <div class="totals">
-            <div class="totals-row"><span>Suma Gravada (Neto):</span><span>$${subtotalNeto.toFixed(2)}</span></div>
-            <div class="totals-row"><span>IVA 13%:</span><span>$${ivaAmount.toFixed(2)}</span></div>
-            <div class="totals-row" style="font-weight:bold; font-size:15px; border-top:1px solid #94a3b8; padding-top:6px; margin-top:6px; color:#1e1b4b;">
-              <span>TOTAL A PAGAR:</span><span>$${saleData.total.toFixed(2)}</span>
-            </div>
-          </div>
-
-          <div class="footer">
-            Representación Gráfica de Documento Tributario Electrónico (DTE) - Ministerio de Hacienda de El Salvador.<br/>
-            Verifique su documento escaneando el código QR o con el Código de Generación ${codigoGeneracion}
-          </div>
-          <script>window.onload = function() { window.print(); };</script>
-        </body>
-      </html>
-    `);
+    const html = buildInvoiceDocumentHtml({
+      branding: {
+        companyName: activeCompanyName,
+        legalName: activeLegalName,
+        nit: activeNit,
+        nrc: activeNrc,
+        giro: activeActividad,
+        address: activeDireccion,
+        phone: activeTelefono,
+        email: activeCorreo,
+      } as any,
+      paperSize: 'letter',
+      correlative: saleData.correlative,
+      docType: saleData.docType,
+      dateStr: fechaEmision,
+      customerName: saleData.customerName || 'Consumidor Final',
+      customerNit: saleData.customerNit,
+      customerNrc: saleData.customerNrc,
+      paymentMethod: saleData.paymentMethod || 'Contado',
+      items: saleData.items || [],
+      total: saleData.total,
+      codigoGeneracion,
+      numeroControl,
+      selloRecepcion,
+      ambiente: sandboxTx?.ambiente || '00',
+    });
+    printWin.document.write(html);
+    printWin.document.write('<script>window.onload = function() { setTimeout(function(){ window.print(); }, 250); };</script>');
     printWin.document.close();
   };
 
@@ -554,9 +549,9 @@ export function DteEmailSimulationModal({
               </div>
             </div>
 
-            {/* TAB 1: VISTA PREVIA VISUAL DEL CORREO Y REPRESENTACIÓN GRÁFICA */}
+            {/* TAB 1: REPRESENTACIÓN GRÁFICA OFICIAL MINISTERIO DE HACIENDA (VER. 2) */}
             <TabsContent value="preview" className="pt-3 outline-none">
-              <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-950 shadow-inner">
+              <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-slate-100/70 dark:bg-slate-900/60 shadow-inner">
                 {/* Cabecera del Correo */}
                 <div className="bg-slate-100 dark:bg-slate-900 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400 flex flex-wrap justify-between gap-2">
                   <div>
@@ -564,96 +559,259 @@ export function DteEmailSimulationModal({
                     {mailConfig?.reply_to_email ? <> &bull; <strong>Responder a:</strong> {mailConfig.reply_to_email}</> : null}
                   </div>
                   <div className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                    <ShieldCheck className="h-3.5 w-3.5" /> Adjunta PDF + JSON
+                    <ShieldCheck className="h-3.5 w-3.5" /> Adjunta PDF Oficial Ver. 2 + JSON
                   </div>
                 </div>
 
-                {/* Cuerpo de la Factura / Representación Gráfica */}
-                <div className="p-6 space-y-5 text-slate-800 dark:text-slate-200">
-                  {/* Encabezado DTE */}
-                  <div className="flex flex-col sm:flex-row justify-between items-start gap-4 border-b-2 border-indigo-900 dark:border-indigo-500/40 pb-4">
-                    <div>
-                      <div className="text-lg font-black tracking-tight text-indigo-950 dark:text-white">
-                        {activeCompanyName}
-                      </div>
-                      <div className="text-xs text-slate-500">
-                        {activeLegalName}
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 mt-1">
-                        NIT: {activeNit} &bull; NRC: {activeNrc}
+                {/* Hoja Oficial Ministerio de Hacienda Ver. 2 */}
+                <div className="p-3 sm:p-5 overflow-x-auto">
+                  <div className="bg-white text-slate-900 border border-slate-500 rounded-2xl p-4 sm:p-6 min-w-[660px] shadow-sm space-y-3 text-[10px]">
+                    {/* Versión y Títulos */}
+                    <div className="flex justify-end text-[9px] font-semibold text-slate-700">Ver. 2</div>
+                    <div className="text-center -mt-2 space-y-0.5">
+                      <div className="text-[11px] font-bold tracking-wide uppercase">DOCUMENTO TRIBUTARIO ELECTRÓNICO</div>
+                      <div className="text-[11px] font-bold uppercase">
+                        {isCcf
+                          ? 'COMPROBANTE DE CRÉDITO FISCAL'
+                          : String(saleData.docType || '').toUpperCase().includes('NC')
+                          ? 'NOTA DE CRÉDITO'
+                          : String(saleData.docType || '').toUpperCase().includes('FSE')
+                          ? 'FACTURA DE SUJETO EXCLUIDO'
+                          : 'FACTURA'}
                       </div>
                     </div>
 
-                    <div className="p-3 rounded-xl border border-indigo-500/30 bg-indigo-500/5 text-[10px] font-mono space-y-0.5 w-full sm:w-80">
-                      <div className="font-sans font-black text-indigo-600 dark:text-indigo-400 uppercase text-[11px]">
-                        {saleData.docType === 'CCF' ? 'DTE-03 Comprobante de Crédito Fiscal' : 'DTE-01 Factura de Consumidor Final'}
+                    {/* Encabezado 3 Columnas: Códigos MH + QR Real + Modelo/Fecha */}
+                    <div className="grid grid-cols-[1fr_76px_1fr] gap-2 items-center pt-1">
+                      <div className="space-y-0.5 text-[9px] leading-snug">
+                        <div>
+                          <span className="font-semibold">Código de Generación:</span>{' '}
+                          <span className="font-mono">{codigoGeneracion}</span>
+                        </div>
+                        <div>
+                          <span className="font-semibold">Número de Control:</span>{' '}
+                          <span className="font-mono">{numeroControl}</span>
+                        </div>
+                        <div className="truncate" title={selloRecepcion}>
+                          <span className="font-semibold">Sello de Recepción:</span>{' '}
+                          <span className="font-mono">{selloRecepcion}</span>
+                        </div>
                       </div>
-                      <div><strong>Control:</strong> {saleData.correlative}</div>
-                      <div className="truncate" title={codigoGeneracion}><strong>Cód. Gen:</strong> {codigoGeneracion}</div>
-                      <div className="truncate" title={selloRecepcion}><strong>Sello MH:</strong> {selloRecepcion}</div>
-                      <div><strong>Emisión:</strong> {fechaEmision}</div>
+                      <div className="flex justify-center">
+                        <img
+                          src={qrPreviewUrl}
+                          alt="QR Ministerio de Hacienda"
+                          className="w-[72px] h-[72px] border border-slate-300 bg-white p-0.5"
+                        />
+                      </div>
+                      <div className="space-y-0.5 text-[9px] leading-snug text-right">
+                        <div>
+                          <span className="font-semibold">Modelo de Facturación:</span> Previo
+                        </div>
+                        <div>
+                          <span className="font-semibold">Tipo de Transmisión:</span> Normal
+                        </div>
+                        <div>
+                          <span className="font-semibold">Fecha y Hora de Generación:</span>{' '}
+                          <span className="font-mono">{fechaEmision}</span>
+                        </div>
+                      </div>
                     </div>
-                  </div>
 
-                  {/* Mensaje personalizado */}
-                  <div className="text-xs bg-slate-50 dark:bg-slate-900/60 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                    <p className="font-semibold mb-1">Estimado(a) {saleData.customerName}:</p>
-                    <p className="text-slate-600 dark:text-slate-400">{customNote}</p>
-                  </div>
+                    {/* Cajas EMISOR y RECEPTOR */}
+                    <div className="grid grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <div className="text-center font-bold text-[9.5px] uppercase mb-1">EMISOR</div>
+                        <div className="border border-slate-500 rounded-xl p-2.5 space-y-0.5 text-[9px] leading-snug">
+                          <div><span className="font-semibold">Nombre:</span> {activeLegalName}</div>
+                          <div><span className="font-semibold">NIT:</span> <span className="font-mono">{activeNit}</span></div>
+                          <div><span className="font-semibold">NRC:</span> <span className="font-mono">{activeNrc}</span></div>
+                          <div><span className="font-semibold">Actividad económica:</span> {activeActividad}</div>
+                          <div><span className="font-semibold">Dirección:</span> {activeDireccion}</div>
+                          <div><span className="font-semibold">Teléfono:</span> {activeTelefono}</div>
+                          <div><span className="font-semibold">Correo electrónico:</span> {activeCorreo}</div>
+                          <div><span className="font-semibold">Nombre Comercial:</span> {activeCompanyName}</div>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-center font-bold text-[9.5px] uppercase mb-1">RECEPTOR</div>
+                        <div className="border border-slate-500 rounded-xl p-2.5 space-y-0.5 text-[9px] leading-snug h-[calc(100%-20px)]">
+                          <div><span className="font-semibold">Nombre:</span> {saleData.customerName || 'Consumidor Final'}</div>
+                          <div><span className="font-semibold">NIT:</span> <span className="font-mono">{saleData.customerNit || '-'}</span></div>
+                          <div><span className="font-semibold">NRC:</span> <span className="font-mono">{saleData.customerNrc || '-'}</span></div>
+                          <div><span className="font-semibold">Actividad económica:</span> -</div>
+                          <div><span className="font-semibold">Dirección:</span> -</div>
+                          <div><span className="font-semibold">Teléfono:</span> -</div>
+                          <div><span className="font-semibold">Correo electrónico:</span> {recipientEmail || '-'}</div>
+                        </div>
+                      </div>
+                    </div>
 
-                  {/* Tabla de Productos */}
-                  <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                    <table className="w-full text-xs border-collapse">
+                    {/* Banda 1: Venta por cuenta de terceros */}
+                    <div className="space-y-0.5">
+                      <div className="text-center font-bold text-[8.5px] uppercase">VENTA POR CUENTA DE TERCEROS</div>
+                      <div className="border border-slate-500 rounded-lg px-4 py-1 flex justify-between text-[8.5px]">
+                        <span><strong>NIT:</strong> -</span>
+                        <span><strong>Nombre del Tercero:</strong> -</span>
+                      </div>
+                    </div>
+
+                    {/* Banda 2: Documentos Relacionados */}
+                    <div className="space-y-0.5">
+                      <div className="text-center font-bold text-[8.5px] uppercase">DOCUMENTOS RELACIONADOS</div>
+                      <table className="w-full border-collapse border border-slate-500 text-[8.5px] text-center">
+                        <thead>
+                          <tr className="bg-slate-50">
+                            <th className="border border-slate-400 py-0.5 font-semibold">Tipo de Documento</th>
+                            <th className="border border-slate-400 py-0.5 font-semibold">N° de Documento</th>
+                            <th className="border border-slate-400 py-0.5 font-semibold">Fecha de Documento</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <td className="border border-slate-400 py-0.5">-</td>
+                            <td className="border border-slate-400 py-0.5">-</td>
+                            <td className="border border-slate-400 py-0.5">-</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Banda 3: Otros Documentos Asociados */}
+                    <div className="space-y-0.5">
+                      <div className="text-center font-bold text-[8.5px] uppercase">OTROS DOCUMENTOS ASOCIADOS</div>
+                      <table className="w-full border-collapse border border-slate-500 text-[8.5px] text-center">
+                        <thead>
+                          <tr className="bg-slate-50">
+                            <th className="border border-slate-400 py-0.5 font-semibold w-1/3">Identificación del documento</th>
+                            <th className="border border-slate-400 py-0.5 font-semibold">Descripción</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <td className="border border-slate-400 py-0.5">-</td>
+                            <td className="border border-slate-400 py-0.5">-</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Tabla Oficial 11 Columnas */}
+                    <table className="w-full border-collapse border border-slate-500 text-[8.5px]">
                       <thead>
-                        <tr className="bg-slate-900 text-white text-[10px] uppercase">
-                          <th className="py-2 px-3 text-left">Cant.</th>
-                          <th className="py-2 px-3 text-left">Descripción</th>
-                          <th className="py-2 px-3 text-right">Precio Unit.</th>
-                          <th className="py-2 px-3 text-right">Total</th>
+                        <tr className="bg-slate-50 text-center">
+                          <th className="border border-slate-400 py-1 px-1">N°</th>
+                          <th className="border border-slate-400 py-1 px-1">Cantidad</th>
+                          <th className="border border-slate-400 py-1 px-1">Unidad</th>
+                          <th className="border border-slate-400 py-1 px-1">Código</th>
+                          <th className="border border-slate-400 py-1 px-1 text-left">Descripción</th>
+                          <th className="border border-slate-400 py-1 px-1">Precio Unitario</th>
+                          <th className="border border-slate-400 py-1 px-1">Descuento por ítem</th>
+                          <th className="border border-slate-400 py-1 px-1">Otros Montos No Afectos</th>
+                          <th className="border border-slate-400 py-1 px-1">Ventas No Sujetas</th>
+                          <th className="border border-slate-400 py-1 px-1">Ventas Exentas</th>
+                          <th className="border border-slate-400 py-1 px-1">Ventas Gravadas</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                        {(saleData.items || []).map((item, idx) => (
-                          <tr key={idx}>
-                            <td className="py-2 px-3 font-mono font-bold">{item.quantity}</td>
-                            <td className="py-2 px-3">
-                              <span className="font-semibold block">{item.name}</span>
-                              {item.sku && <span className="text-[10px] font-mono text-slate-400">{item.sku}</span>}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono">${Number(item.price).toFixed(2)}</td>
-                            <td className="py-2 px-3 text-right font-mono font-bold">${(Number(item.price) * Number(item.quantity)).toFixed(2)}</td>
-                          </tr>
-                        ))}
+                      <tbody>
+                        {(saleData.items || []).map((item, idx) => {
+                          const qty = Number(item.quantity || 1);
+                          const unitVal = isCcf ? Number(item.price || 0) / 1.13 : Number(item.price || 0);
+                          const lineVal = unitVal * qty;
+                          return (
+                            <tr key={idx}>
+                              <td className="border border-slate-400 py-1 px-1 text-center font-mono">{idx + 1}</td>
+                              <td className="border border-slate-400 py-1 px-1 text-right font-mono">{qty.toFixed(2)}</td>
+                              <td className="border border-slate-400 py-1 px-1 text-center">Unidad</td>
+                              <td className="border border-slate-400 py-1 px-1 text-center font-mono">{item.sku || '-'}</td>
+                              <td className="border border-slate-400 py-1 px-1 font-medium">{item.name}</td>
+                              <td className="border border-slate-400 py-1 px-1 text-right font-mono">{unitVal.toFixed(2)}</td>
+                              <td className="border border-slate-400 py-1 px-1 text-right font-mono">0.00</td>
+                              <td className="border border-slate-400 py-1 px-1 text-right font-mono">0.00</td>
+                              <td className="border border-slate-400 py-1 px-1 text-right font-mono">0.00</td>
+                              <td className="border border-slate-400 py-1 px-1 text-right font-mono">0.00</td>
+                              <td className="border border-slate-400 py-1 px-1 text-right font-mono font-semibold">{lineVal.toFixed(2)}</td>
+                            </tr>
+                          );
+                        })}
+                        {/* Fila Suma de Ventas */}
+                        <tr className="bg-slate-50/70">
+                          <td colSpan={8} className="border border-slate-400 py-1 px-2 text-right font-semibold">Suma de Ventas:</td>
+                          <td className="border border-slate-400 py-1 px-1 text-right font-mono">0.00</td>
+                          <td className="border border-slate-400 py-1 px-1 text-right font-mono">0.00</td>
+                          <td className="border border-slate-400 py-1 px-1 text-right font-mono font-semibold">{(isCcf ? subtotalNeto : saleData.total).toFixed(2)}</td>
+                        </tr>
                       </tbody>
                     </table>
-                  </div>
 
-                  {/* Totales y QR Simulado */}
-                  <div className="flex flex-col sm:flex-row justify-between items-center gap-4 pt-2">
-                    <div className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50">
-                      <div className="p-2 bg-white rounded-lg border">
-                        <QrCode className="h-12 w-12 text-slate-900" />
+                    {/* Bloque de Totales Oficial Alineado a la Derecha */}
+                    <div className="flex justify-end">
+                      <table className="w-[310px] border-collapse border border-slate-500 text-[8.5px]">
+                        <tbody>
+                          <tr>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right">Sumatoria de ventas:</td>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono w-20">{(isCcf ? subtotalNeto : saleData.total).toFixed(2)}</td>
+                          </tr>
+                          <tr>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right">Descuento global a ventas no sujetas:</td>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">0.00</td>
+                          </tr>
+                          <tr>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right">Descuento global a ventas exentas:</td>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">0.00</td>
+                          </tr>
+                          <tr>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right">Descuento global a ventas gravadas:</td>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">0.00</td>
+                          </tr>
+                          {isCcf && (
+                            <tr>
+                              <td className="border border-slate-400 py-0.5 px-2 text-right">Impuesto al Valor Agregado 13%:</td>
+                              <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">{ivaAmount.toFixed(2)}</td>
+                            </tr>
+                          )}
+                          <tr>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right font-semibold">Sub-Total:</td>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono font-semibold">{saleData.total.toFixed(2)}</td>
+                          </tr>
+                          <tr>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right">IVA Retenido:</td>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">0.00</td>
+                          </tr>
+                          <tr>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right">Monto Total de la Operación:</td>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">{saleData.total.toFixed(2)}</td>
+                          </tr>
+                          <tr>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right">Total Otros Montos No Afectos:</td>
+                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">0.00</td>
+                          </tr>
+                          <tr className="bg-slate-100">
+                            <td className="border border-slate-400 py-1 px-2 text-right font-bold">Total a Pagar:</td>
+                            <td className="border border-slate-400 py-1 px-2 text-right font-mono font-bold">{saleData.total.toFixed(2)}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Pie Oficial Redondeado */}
+                    <div className="border border-slate-500 rounded-xl px-4 py-2 text-[8.5px] space-y-1">
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <div>
+                          <span className="font-semibold">Valor en Letras:</span> USD {saleData.total.toFixed(2)} DÓLARES
+                        </div>
+                        <div>
+                          <span className="font-semibold">Condición de la Operación:</span>{' '}
+                          {String(saleData.paymentMethod || '').toLowerCase().includes('cred') ? 'Crédito' : 'Contado'}
+                        </div>
                       </div>
-                      <div className="text-[10px] text-slate-500 max-w-[220px]">
-                        <strong className="text-slate-700 dark:text-slate-300 block">Verificación Ministerio de Hacienda</strong>
-                        Escanea el código QR para consultar la validez del DTE en el portal oficial.
+                      <div>
+                        <span className="font-semibold">Observaciones:</span> {customNote || '-'}
                       </div>
                     </div>
 
-                    <div className="w-full sm:w-64 space-y-1.5 text-xs bg-indigo-500/5 p-3.5 rounded-xl border border-indigo-500/20">
-                      <div className="flex justify-between text-slate-500">
-                        <span>Suma Gravada (Neto):</span>
-                        <span className="font-mono font-semibold text-foreground">${subtotalNeto.toFixed(2)}</span>
-                      </div>
-                      <div className="flex justify-between text-slate-500">
-                        <span>IVA (13%):</span>
-                        <span className="font-mono font-semibold text-foreground">${ivaAmount.toFixed(2)}</span>
-                      </div>
-                      <div className="flex justify-between text-sm font-black text-indigo-600 dark:text-indigo-400 border-t border-indigo-500/20 pt-1.5">
-                        <span>TOTAL DTE:</span>
-                        <span className="font-mono">${saleData.total.toFixed(2)}</span>
-                      </div>
-                    </div>
+                    {/* Paginación */}
+                    <div className="text-right text-[8.5px] text-slate-600 pt-1">Página 1 de 1</div>
                   </div>
                 </div>
               </div>

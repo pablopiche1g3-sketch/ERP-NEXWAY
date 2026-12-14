@@ -472,6 +472,10 @@ export function buildInvoiceDocumentHtml(params: {
   ivaRetention1?: number;
   cashReceived?: number;
   change?: number;
+  codigoGeneracion?: string;
+  numeroControl?: string;
+  selloRecepcion?: string;
+  ambiente?: string;
 }): string {
   const { branding, paperSize } = params;
   const dateStr = params.dateStr || new Date().toLocaleString('es-SV');
@@ -675,10 +679,22 @@ export function buildInvoiceDocumentHtml(params: {
   };
 
   const accent = branding.accentColor || '#1e3a8a';
-  const codGen = (params as any).codigoGeneracion || `DTE-${String(params.correlative || '').replace(/[^A-Z0-9]/gi, '').slice(0, 16).toUpperCase()}`;
-  const numControl = (params as any).numeroControl || `DTE-${isCcf ? '03' : '01'}-M001P001-${String(params.correlative || '000001').replace(/\D/g, '').padStart(15, '0').slice(-15)}`;
-  const selloRec = (params as any).selloRecepcion || 'PENDIENTE TRANSMISIÓN MH / REPRESENTACIÓN INTERNA';
-  const qrPayload = encodeURIComponent(`https://admin.factura.gob.sv/consultaPublica?ambiente=01&codGen=${codGen}&fechaEmi=${new Date().toISOString().slice(0, 10)}`);
+  const buildFallbackUuid = (seed: string) => {
+    const clean = (seed || 'NEXWAY').replace(/[^A-Z0-9]/gi, '').toUpperCase().padEnd(32, 'A9F4E2C1B8D7');
+    let h = 2166136261;
+    let hex = '';
+    for (let i = 0; i < 32; i++) {
+      h ^= clean.charCodeAt(i % clean.length) + i * 31;
+      h = Math.imul(h, 16777619) >>> 0;
+      hex += (h % 16).toString(16).toUpperCase();
+    }
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-A${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  };
+  const codGen = params.codigoGeneracion || buildFallbackUuid(params.correlative);
+  const numControl = params.numeroControl || `DTE-${isCcf ? '03' : '01'}-M001P001-${String(params.correlative || '000001').replace(/\D/g, '').padStart(15, '0').slice(-15)}`;
+  const ambienteCode = params.ambiente || '00';
+  const selloRec = params.selloRecepcion || `${new Date().getFullYear()}${codGen.replace(/-/g, '').slice(0, 36)}`.slice(0, 40).toUpperCase();
+  const qrPayload = encodeURIComponent(`https://admin.factura.gob.sv/consultaPublica?ambiente=${ambienteCode}&codGen=${codGen}&fechaEmi=${new Date().toISOString().slice(0, 10)}`);
   const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=110x110&margin=2&data=${qrPayload}`;
 
   const rows = params.items
@@ -818,8 +834,9 @@ export function buildInvoiceDocumentHtml(params: {
         </div>
 
         <div class="aux-strip">
-          <span><strong>VENTA POR CUENTA DE TERCEROS:</strong> NIT: — &nbsp;|&nbsp; Nombre: —</span>
+          <span><strong>VENTA POR CUENTA DE TERCEROS:</strong> NIT: — &nbsp;|&nbsp; Nombre del Tercero: —</span>
           <span><strong>DOCUMENTOS RELACIONADOS:</strong> —</span>
+          <span><strong>OTROS DOCUMENTOS ASOCIADOS:</strong> —</span>
         </div>
 
         <table class="items">

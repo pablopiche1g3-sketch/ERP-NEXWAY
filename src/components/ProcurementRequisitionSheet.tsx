@@ -234,7 +234,7 @@ export default function ProcurementRequisitionSheet({
         productName: selectedProd.name || skuKey,
         presentation,
         currentStock: stockBySku[skuKey] || 0,
-        requestedQty: Math.max(1, parseFloat(requestedQty) || 1),
+        requestedQty: Math.max(1, Math.ceil(parseFloat(requestedQty) || 1)),
         estimatedUnitCost: Number(selectedProd.cost || 0) || Number(((Number(selectedProd.price) || 0) * 0.65).toFixed(2)),
         priority,
         note,
@@ -297,7 +297,7 @@ export default function ProcurementRequisitionSheet({
           productName: crit.name || skuKey,
           presentation: binding?.presentation || 'Unidad',
           currentStock: Number(crit.currentStock || 0),
-          requestedQty: Math.max(1, Number(crit.suggestedOrderQty || 6)),
+          requestedQty: Math.max(1, Math.ceil(Number(crit.suggestedOrderQty || 6))),
           estimatedUnitCost: Number(crit.unitCost || 0),
           priority: crit.currentStock <= 0 ? 'URGENTE' : 'NORMAL',
           note: 'Jalado automáticamente desde Stock Mínimo / BMS',
@@ -507,15 +507,23 @@ export default function ProcurementRequisitionSheet({
               />
             </div>
 
-            {/* Cantidad */}
+            {/* Cantidad (solo enteros, sin decimales de fracción) */}
             <div className="md:col-span-1 space-y-1">
               <Label className="text-[10px] font-bold uppercase text-muted-foreground">Cant. *</Label>
               <Input
                 type="number"
                 min="1"
-                step="0.5"
+                step="1"
                 value={requestedQty}
-                onChange={(e) => setRequestedQty(e.target.value)}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (!raw) {
+                    setRequestedQty('');
+                    return;
+                  }
+                  const intVal = Math.max(1, Math.ceil(Number(raw)));
+                  setRequestedQty(Number.isFinite(intVal) ? String(intVal) : '1');
+                }}
                 className="h-9 text-xs font-mono font-bold rounded-xl"
               />
             </div>
@@ -641,8 +649,8 @@ export default function ProcurementRequisitionSheet({
                           <div className="text-xs font-bold text-foreground truncate">{line.product_name}</div>
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-muted-foreground">
                             <span>Pres: <strong className="text-foreground">{line.presentation}</strong></span>
-                            <span>Stock actual: <strong className="font-mono">{line.current_stock}</strong></span>
-                            <span>Solicitado: <strong className="font-mono text-indigo-600 dark:text-indigo-400">{line.requested_qty}</strong></span>
+                            <span>Stock actual: <strong className="font-mono">{Math.floor(Number(line.current_stock || 0))}</strong></span>
+                            <span>Solicitado: <strong className="font-mono text-indigo-600 dark:text-indigo-400">{Math.max(1, Math.ceil(Number(line.requested_qty || 1)))}</strong></span>
                           </div>
                           {line.note && (
                             <p className="text-[10px] italic text-muted-foreground">Nota: {line.note}</p>
@@ -669,13 +677,17 @@ export default function ProcurementRequisitionSheet({
                           {line.status === 'PENDIENTE' ? (
                             <Button
                               type="button"
-                              size="icon"
+                              size="sm"
                               variant="ghost"
-                              onClick={() => handleRemoveLine(line)}
-                              className="h-7 w-7 text-rose-500 hover:bg-rose-500/10 rounded-lg"
-                              title="Quitar de mi hoja"
+                              onClick={() => {
+                                if (typeof window === 'undefined' || window.confirm(`¿Borrar [${line.product_sku}] ${line.product_name} de esta hoja?`)) {
+                                  void handleRemoveLine(line);
+                                }
+                              }}
+                              className="h-7 px-2 text-[11px] font-bold text-rose-600 hover:bg-rose-500/10 rounded-lg gap-1"
+                              title="Borrar línea de esta hoja"
                             >
-                              <Trash2 size={13} />
+                              <Trash2 size={12} /> Borrar
                             </Button>
                           ) : (
                             <CheckCircle2 size={14} className="text-emerald-500 mt-1" />
