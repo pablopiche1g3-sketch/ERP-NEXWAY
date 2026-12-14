@@ -11,9 +11,10 @@ const ELEVATED_PASSWORD_ROLES = new Set([
   'supervisor',
 ]);
 
-export function getRequiredPasswordMinLength(role?: string | null): number {
-  const cleanRole = String(role || '').toLowerCase().trim();
-  return ELEVATED_PASSWORD_ROLES.has(cleanRole) ? 12 : 8;
+export function getRequiredPasswordMinLength(_role?: string | null): number {
+  // Política PyME práctica: mínimo 6 caracteres (estándar nativo de Supabase Auth),
+  // compatible con cuentas internas operativas y claves prácticas (ej. 123456).
+  return 6;
 }
 
 /**
@@ -62,11 +63,9 @@ export interface PasswordValidationResult {
 }
 
 /**
- * Valida la política estricta de contraseñas (Regla 5):
- * - 12+ caracteres para ADMIN / ENCARGADO / GERENCIA
- * - 8+ caracteres para roles operativos (CAJERO, BODEGUERO, ATENCION_CLIENTE, VENDEDOR, etc.)
- * - Al menos una letra y un número
- * - Bloqueo de contraseñas filtradas / comprometidas (HIBP k-Anonymity)
+ * Valida la política práctica de contraseñas para ERP PyME:
+ * - Mínimo 6 caracteres (compatible con Supabase Auth y cuentas internas/genéricas).
+ * - Sin bloqueo HIBP para no estorbar operación diaria en tienda.
  */
 export async function validatePasswordPolicy(
   password: string,
@@ -76,31 +75,10 @@ export async function validatePasswordPolicy(
   const raw = String(password || '');
 
   if (raw.length < minLength) {
-    const roleLabel =
-      minLength >= 12 ? 'cuentas Administrativas / Encargado' : 'usuarios operativos';
     return {
       valid: false,
       minLength,
-      error: `La contraseña debe tener al menos ${minLength} caracteres para ${roleLabel}.`,
-    };
-  }
-
-  if (!/[a-zA-Z]/.test(raw) || !/[0-9]/.test(raw)) {
-    return {
-      valid: false,
-      minLength,
-      error: 'La contraseña debe incluir al menos una letra y un número.',
-    };
-  }
-
-  const leakedCount = await checkLeakedPasswordCount(raw);
-  if (leakedCount > 0) {
-    return {
-      valid: false,
-      minLength,
-      leakedCount,
-      error:
-        'Esta contraseña aparece en filtraciones públicas conocidas y no es segura. Por favor elige una contraseña única.',
+      error: `La contraseña debe tener al menos ${minLength} caracteres.`,
     };
   }
 

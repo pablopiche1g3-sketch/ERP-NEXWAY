@@ -680,21 +680,20 @@ export default function UserAccessManagementTab() {
     }
 
     const cleanPassword = password.trim();
-    const isElevatedRole = ['admin', 'administrador', 'gerencia', 'gerente', 'encargado'].includes(role.toLowerCase());
-    const minPwdLen = isElevatedRole ? 12 : 8;
+    const minPwdLen = 6;
     if (!editingUserId && cleanPassword.length < minPwdLen) {
       toast({
         variant: 'destructive',
-        title: 'Política de Contraseña',
-        description: `Se requieren al menos ${minPwdLen} caracteres (con letra y número) para el rol ${role}.`,
+        title: 'Contraseña Requerida',
+        description: `Ingresa una contraseña de al menos ${minPwdLen} caracteres.`,
       });
       return;
     }
     if (cleanPassword.length > 0 && cleanPassword.length < minPwdLen) {
       toast({
         variant: 'destructive',
-        title: 'Política de Contraseña',
-        description: `La nueva contraseña debe tener al menos ${minPwdLen} caracteres para el rol ${role}.`,
+        title: 'Contraseña Muy Corta',
+        description: `La nueva contraseña debe tener al menos ${minPwdLen} caracteres.`,
       });
       return;
     }
@@ -1353,9 +1352,7 @@ export default function UserAccessManagementTab() {
                     placeholder={
                       editingUserId
                         ? 'Vacío = mantener actual'
-                        : ['admin', 'administrador', 'gerencia', 'gerente', 'encargado'].includes(role.toLowerCase())
-                        ? 'Mín. 12 caracteres (letra + número)'
-                        : 'Mín. 8 caracteres (letra + número)'
+                        : 'Mín. 6 caracteres (ej. 123456)'
                     }
                     className="text-xs h-9 rounded-xl pr-9"
                   />
@@ -1369,7 +1366,7 @@ export default function UserAccessManagementTab() {
                   </button>
                 </div>
                 <p className="text-[9.5px] text-muted-foreground leading-tight">
-                  Política segura: mín. 12 caracteres para Admin/Encargado y 8 para operativos (con verificación anti-claves filtradas).
+                  Mínimo 6 caracteres. Se permiten correos internos (@nexway.local) y claves prácticas para caja/bodega.
                 </p>
               </div>
             </div>

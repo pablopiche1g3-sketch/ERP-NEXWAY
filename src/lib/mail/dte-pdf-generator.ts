@@ -65,6 +65,33 @@ export interface DtePdfInput {
   condicionOperacion?: string;
   note?: string;
   accentHex?: string;
+  logoUrl?: string;
+}
+
+function parseHexToRgb(hex?: string, fallback: [number, number, number] = [0.118, 0.227, 0.541]) {
+  const clean = String(hex || '').trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return rgb(fallback[0], fallback[1], fallback[2]);
+  }
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  return rgb(r, g, b);
+}
+
+function mixWithWhite(hex: string | undefined, factor: number): ReturnType<typeof rgb> {
+  const clean = String(hex || '').trim().replace(/^#/, '');
+  const [r0, g0, b0] = /^[0-9a-fA-F]{6}$/.test(clean)
+    ? [
+        parseInt(clean.slice(0, 2), 16) / 255,
+        parseInt(clean.slice(2, 4), 16) / 255,
+        parseInt(clean.slice(4, 6), 16) / 255,
+      ]
+    : [0.118, 0.227, 0.541];
+  const r = r0 + (1 - r0) * factor;
+  const g = g0 + (1 - g0) * factor;
+  const b = b0 + (1 - b0) * factor;
+  return rgb(Math.min(1, r), Math.min(1, g), Math.min(1, b));
 }
 
 const MH_UNIT_MAP: Record<number, string> = {
@@ -355,10 +382,44 @@ export async function generateDtePdfBuffer(input: DtePdfInput): Promise<Uint8Arr
 
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const ink = rgb(0.08, 0.08, 0.1);
-  const muted = rgb(0.32, 0.34, 0.38);
-  const lineCol = rgb(0.28, 0.3, 0.34);
-  const headerShade = rgb(0.95, 0.96, 0.97);
+  const accentHex = input.accentHex || '#1e3a8a'; // Azul Ejecutivo NexWay
+  const accentCol = parseHexToRgb(accentHex, [0.118, 0.227, 0.541]);
+  const accentSoftBg = mixWithWhite(accentHex, 0.92);
+  const accentBorder = mixWithWhite(accentHex, 0.55);
+  const white = rgb(1, 1, 1);
+  const ink = rgb(0.07, 0.09, 0.14);
+  const muted = rgb(0.32, 0.36, 0.44);
+  const lineCol = rgb(0.68, 0.72, 0.78);
+  const headerShade = rgb(0.95, 0.965, 0.985);
+  const zebraShade = rgb(0.975, 0.982, 0.992);
+
+  // Intentar incrustar logo de empresa (PNG/JPG o data URL) si está configurado en Diseñador de Impresión
+  let logoImage: Awaited<ReturnType<typeof pdfDoc.embedPng>> | null = null;
+  if (input.logoUrl && typeof input.logoUrl === 'string') {
+    try {
+      let logoBuf: Buffer | null = null;
+      let isJpg = false;
+      if (input.logoUrl.startsWith('data:image/')) {
+        const match = input.logoUrl.match(/^data:image\/(png|jpe?g);base64,(.+)$/i);
+        if (match) {
+          isJpg = /^jpe?g$/i.test(match[1]);
+          logoBuf = Buffer.from(match[2], 'base64');
+        }
+      } else if (/^https?:\/\//i.test(input.logoUrl)) {
+        const resLogo = await fetch(input.logoUrl, { signal: AbortSignal.timeout(3500) });
+        if (resLogo.ok) {
+          const ct = (resLogo.headers.get('content-type') || '').toLowerCase();
+          isJpg = ct.includes('jpeg') || ct.includes('jpg') || /\.jpe?g(\?|$)/i.test(input.logoUrl);
+          logoBuf = Buffer.from(await resLogo.arrayBuffer());
+        }
+      }
+      if (logoBuf && logoBuf.length > 0 && logoBuf.length < 2 * 1024 * 1024) {
+        logoImage = isJpg ? await pdfDoc.embedJpg(logoBuf) : await pdfDoc.embedPng(logoBuf);
+      }
+    } catch {
+      logoImage = null;
+    }
+  }
 
   // Generar PNG de QR oficial de consulta pública MH
   const mhQrUrl = `https://admin.factura.gob.sv/consultaPublica?ambiente=${ambiente}&codGen=${encodeURIComponent(
@@ -390,25 +451,81 @@ export async function generateDtePdfBuffer(input: DtePdfInput): Promise<Uint8Arr
   const createFramedPage = () => {
     const p = pdfDoc.addPage([pageWidth, pageHeight]);
     pages.push(p);
-    // Marco exterior redondeado oficial Ver. 2
-    drawRoundedRectPath(p, frameX, frameY, frameW, frameH, 12, lineCol, 0.85);
-    drawTextRight(p, 'Ver. 2', frameX + frameW - 10, frameY + frameH - 14, 7.5, fontRegular, ink);
+    // Marco exterior redondeado oficial Ver. 2 con identidad visual NexWay
+    drawRoundedRectPath(p, frameX, frameY, frameW, frameH, 12, accentBorder, 1.0);
+    // Franja superior de marca NexWay
+    p.drawRectangle({
+      x: frameX + 14,
+      y: frameY + frameH - 4,
+      width: frameW - 28,
+      height: 4,
+      color: accentCol,
+    });
+    // Etiqueta Ver. 2 estilizada
+    p.drawRectangle({
+      x: frameX + frameW - 44,
+      y: frameY + frameH - 20,
+      width: 34,
+      height: 12,
+      color: accentSoftBg,
+      borderColor: accentBorder,
+      borderWidth: 0.5,
+    });
+    drawTextCenter(p, 'Ver. 2', frameX + frameW - 27, frameY + frameH - 16.5, 7.2, fontBold, accentCol);
     return p;
   };
 
   let page = createFramedPage();
-  let y = frameY + frameH - 28;
+  let y = frameY + frameH - 27;
 
-  // --- TÍTULO CENTRAL ---
-  drawTextCenter(page, 'DOCUMENTO TRIBUTARIO ELECTRÓNICO', pageWidth / 2, y, 8.5, fontBold, ink);
+  // --- CABECERA NEXWAY OFICIAL VER. 2 (LOGO OPCIONAL + TÍTULO FISCAL) ---
+  if (logoImage) {
+    const dims = logoImage.scaleToFit(92, 26);
+    page.drawImage(logoImage, {
+      x: padX,
+      y: y - dims.height + 6,
+      width: dims.width,
+      height: dims.height,
+    });
+  } else if (input.emisor.nombreComercial) {
+    page.drawText(safePdfText(input.emisor.nombreComercial, 26), {
+      x: padX,
+      y: y - 4,
+      size: 8.5,
+      font: fontBold,
+      color: accentCol,
+    });
+  }
+
+  drawTextCenter(page, 'DOCUMENTO TRIBUTARIO ELECTRÓNICO', pageWidth / 2, y, 8.3, fontBold, accentCol);
   y -= 13;
-  drawTextCenter(page, docTitle, pageWidth / 2, y, 9.5, fontBold, ink);
-  y -= 10;
+  drawTextCenter(page, docTitle, pageWidth / 2, y, 10.5, fontBold, ink);
+  y -= 9;
 
-  // --- CABECERA 3 COLUMNAS (META IZQ | QR CENTRO | META DER) ---
-  const qrSize = 56;
+  // --- CABECERA 3 COLUMNAS CON FONDO SUAVE NEXWAY (META IZQ | QR CENTRO | META DER) ---
+  const metaBoxH = 64;
+  page.drawRectangle({
+    x: padX,
+    y: y - metaBoxH,
+    width: contentW,
+    height: metaBoxH,
+    color: headerShade,
+    borderColor: lineCol,
+    borderWidth: 0.6,
+  });
+
+  const qrSize = 54;
   const qrX = pageWidth / 2 - qrSize / 2;
-  const qrTopY = y;
+  const qrTopY = y - 5;
+  page.drawRectangle({
+    x: qrX - 2,
+    y: qrTopY - qrSize - 2,
+    width: qrSize + 4,
+    height: qrSize + 4,
+    color: white,
+    borderColor: accentBorder,
+    borderWidth: 0.7,
+  });
   if (qrImage) {
     page.drawImage(qrImage, {
       x: qrX,
@@ -416,59 +533,50 @@ export async function generateDtePdfBuffer(input: DtePdfInput): Promise<Uint8Arr
       width: qrSize,
       height: qrSize,
     });
-  } else {
-    page.drawRectangle({
-      x: qrX,
-      y: qrTopY - qrSize,
-      width: qrSize,
-      height: qrSize,
-      borderColor: lineCol,
-      borderWidth: 0.7,
-    });
   }
 
   // Izquierda (Código de Generación, Número de Control, Sello)
   const leftLabelRightX = padX + 86;
   const leftValX = leftLabelRightX + 4;
-  const metaY1 = qrTopY - 14;
+  const metaY1 = qrTopY - 12;
   const metaY2 = qrTopY - 26;
-  const metaY3 = qrTopY - 38;
+  const metaY3 = qrTopY - 40;
 
-  drawTextRight(page, 'Código de Generación:', leftLabelRightX, metaY1, 7, fontBold, ink);
-  page.drawText(safePdfText(codGen, 40), { x: leftValX, y: metaY1, size: 6.7, font: fontRegular, color: ink });
+  drawTextRight(page, 'Código de Generación:', leftLabelRightX, metaY1, 6.9, fontBold, accentCol);
+  page.drawText(safePdfText(codGen, 40), { x: leftValX, y: metaY1, size: 6.5, font: fontBold, color: ink });
 
-  drawTextRight(page, 'Número de Control:', leftLabelRightX, metaY2, 7, fontBold, ink);
-  page.drawText(safePdfText(numControl, 40), { x: leftValX, y: metaY2, size: 6.7, font: fontRegular, color: ink });
+  drawTextRight(page, 'Número de Control:', leftLabelRightX, metaY2, 6.9, fontBold, accentCol);
+  page.drawText(safePdfText(numControl, 40), { x: leftValX, y: metaY2, size: 6.5, font: fontRegular, color: ink });
 
-  drawTextRight(page, 'Sello de Recepción:', leftLabelRightX, metaY3, 7, fontBold, ink);
-  page.drawText(safePdfText(selloRec, 44), { x: leftValX, y: metaY3, size: 6.3, font: fontRegular, color: ink });
+  drawTextRight(page, 'Sello de Recepción:', leftLabelRightX, metaY3, 6.9, fontBold, accentCol);
+  page.drawText(safePdfText(selloRec, 44), { x: leftValX, y: metaY3, size: 6.1, font: fontRegular, color: ink });
 
   // Derecha (Modelo, Tipo de Transmisión, Fecha y Hora)
   const rightLabelRightX = padX + contentW - 86;
   const rightValX = rightLabelRightX + 4;
 
-  drawTextRight(page, 'Modelo de Facturación:', rightLabelRightX, metaY1, 7, fontBold, ink);
-  page.drawText(safePdfText(input.modeloFacturacion || 'Previo', 24), { x: rightValX, y: metaY1, size: 6.8, font: fontRegular, color: ink });
+  drawTextRight(page, 'Modelo de Facturación:', rightLabelRightX, metaY1, 6.9, fontBold, accentCol);
+  page.drawText(safePdfText(input.modeloFacturacion || 'Previo', 24), { x: rightValX, y: metaY1, size: 6.7, font: fontRegular, color: ink });
 
-  drawTextRight(page, 'Tipo de Transmisión:', rightLabelRightX, metaY2, 7, fontBold, ink);
-  page.drawText(safePdfText(input.tipoTransmision || 'Normal', 24), { x: rightValX, y: metaY2, size: 6.8, font: fontRegular, color: ink });
+  drawTextRight(page, 'Tipo de Transmisión:', rightLabelRightX, metaY2, 6.9, fontBold, accentCol);
+  page.drawText(safePdfText(input.tipoTransmision || 'Normal', 24), { x: rightValX, y: metaY2, size: 6.7, font: fontRegular, color: ink });
 
-  drawTextRight(page, 'Fecha y Hora de Generación:', rightLabelRightX, metaY3, 7, fontBold, ink);
-  page.drawText(safePdfText(fechaHoraDisplay, 24), { x: rightValX, y: metaY3, size: 6.8, font: fontRegular, color: ink });
+  drawTextRight(page, 'Fecha y Hora de Generación:', rightLabelRightX, metaY3, 6.9, fontBold, accentCol);
+  page.drawText(safePdfText(fechaHoraDisplay, 24), { x: rightValX, y: metaY3, size: 6.7, font: fontRegular, color: ink });
 
-  y = qrTopY - qrSize - 12;
+  y = y - metaBoxH - 11;
 
-  // --- TARJETAS EMISOR & RECEPTOR (2 CAJAS REDONDEADAS LADO A LADO) ---
+  // --- TARJETAS EMISOR & RECEPTOR (2 CAJAS REDONDEADAS LADO A LADO ESTILO NEXWAY) ---
   const cardGap = 12;
   const cardW = (contentW - cardGap) / 2;
   const cardH = 114;
 
-  drawTextCenter(page, 'EMISOR', padX + cardW / 2, y, 7.5, fontBold, ink);
-  drawTextCenter(page, 'RECEPTOR', padX + cardW + cardGap + cardW / 2, y, 7.5, fontBold, ink);
+  drawTextCenter(page, 'EMISOR', padX + cardW / 2, y, 7.6, fontBold, accentCol);
+  drawTextCenter(page, 'RECEPTOR', padX + cardW + cardGap + cardW / 2, y, 7.6, fontBold, accentCol);
   y -= 4;
 
-  drawRoundedRectPath(page, padX, y - cardH, cardW, cardH, 10, lineCol, 0.75);
-  drawRoundedRectPath(page, padX + cardW + cardGap, y - cardH, cardW, cardH, 10, lineCol, 0.75);
+  drawRoundedRectPath(page, padX, y - cardH, cardW, cardH, 10, accentBorder, 0.85);
+  drawRoundedRectPath(page, padX + cardW + cardGap, y - cardH, cardW, cardH, 10, accentBorder, 0.85);
 
   const drawPartyRows = (
     boxX: number,
@@ -623,15 +731,15 @@ export async function generateDtePdfBuffer(input: DtePdfInput): Promise<Uint8Arr
         y: startY - hdrH,
         width: c.w,
         height: hdrH,
-        color: headerShade,
-        borderColor: lineCol,
+        color: accentCol,
+        borderColor: accentCol,
         borderWidth: 0.65,
       });
       if (c.label.length === 1) {
-        drawTextCenter(target, c.label[0], cx + c.w / 2, startY - 13.5, 6.3, fontBold, ink);
+        drawTextCenter(target, c.label[0], cx + c.w / 2, startY - 13.5, 6.3, fontBold, white);
       } else {
-        drawTextCenter(target, c.label[0], cx + c.w / 2, startY - 9.5, 6.0, fontBold, ink);
-        drawTextCenter(target, c.label[1], cx + c.w / 2, startY - 17.5, 6.0, fontBold, ink);
+        drawTextCenter(target, c.label[0], cx + c.w / 2, startY - 9.5, 6.0, fontBold, white);
+        drawTextCenter(target, c.label[1], cx + c.w / 2, startY - 17.5, 6.0, fontBold, white);
       }
       cx += c.w;
     }
@@ -692,14 +800,16 @@ export async function generateDtePdfBuffer(input: DtePdfInput): Promise<Uint8Arr
     ];
 
     let cx = padX;
+    const isEvenRow = idx % 2 === 1;
     colDefs.forEach((c, cIdx) => {
       page.drawRectangle({
         x: cx,
         y: y - rowH,
         width: c.w,
         height: rowH,
+        color: isEvenRow ? zebraShade : undefined,
         borderColor: lineCol,
-        borderWidth: 0.6,
+        borderWidth: 0.55,
       });
       if (cIdx === 4) {
         descLines.forEach((ln, lIdx) => {
@@ -790,14 +900,14 @@ export async function generateDtePdfBuffer(input: DtePdfInput): Promise<Uint8Arr
 
   const sumLblW = labelSpanW + wNoSuj + wExen;
   for (const [lbl, val, isBoldRow] of summaryRows) {
-    const rh = 13;
+    const rh = isBoldRow ? 15 : 13;
     page.drawRectangle({
       x: startOfLast5X,
       y: y - rh,
       width: sumLblW,
       height: rh,
-      color: isBoldRow ? headerShade : undefined,
-      borderColor: lineCol,
+      color: isBoldRow ? accentCol : undefined,
+      borderColor: isBoldRow ? accentCol : lineCol,
       borderWidth: 0.65,
     });
     page.drawRectangle({
@@ -805,12 +915,28 @@ export async function generateDtePdfBuffer(input: DtePdfInput): Promise<Uint8Arr
       y: y - rh,
       width: wGrav,
       height: rh,
-      color: isBoldRow ? headerShade : undefined,
-      borderColor: lineCol,
+      color: isBoldRow ? accentCol : undefined,
+      borderColor: isBoldRow ? accentCol : lineCol,
       borderWidth: 0.65,
     });
-    drawTextRight(page, lbl, startOfLast5X + sumLblW - 4, y - 9.5, 6.4, isBoldRow ? fontBold : fontRegular, ink);
-    drawTextRight(page, val.toFixed(2), padX + contentW - 3, y - 9.5, 6.5, isBoldRow ? fontBold : fontRegular, ink);
+    drawTextRight(
+      page,
+      lbl,
+      startOfLast5X + sumLblW - 4,
+      y - (isBoldRow ? 10.5 : 9.5),
+      isBoldRow ? 6.8 : 6.4,
+      isBoldRow ? fontBold : fontRegular,
+      isBoldRow ? white : ink
+    );
+    drawTextRight(
+      page,
+      val.toFixed(2),
+      padX + contentW - 3,
+      y - (isBoldRow ? 10.5 : 9.5),
+      isBoldRow ? 7.0 : 6.5,
+      isBoldRow ? fontBold : fontRegular,
+      isBoldRow ? white : ink
+    );
     y -= rh;
   }
 
@@ -818,7 +944,7 @@ export async function generateDtePdfBuffer(input: DtePdfInput): Promise<Uint8Arr
 
   // --- CAJA INFERIOR REDONDEADA: VALOR EN LETRAS, CONDICIÓN Y OBSERVACIONES ---
   const footBoxH = 44;
-  drawRoundedRectPath(page, padX, y - footBoxH, contentW, footBoxH, 10, lineCol, 0.75);
+  drawRoundedRectPath(page, padX, y - footBoxH, contentW, footBoxH, 10, accentBorder, 0.8);
 
   const letrasFinal = safePdfText(
     input.totalLetras || amountToSpanishWordsPdf(totalPagarVal),
@@ -851,17 +977,24 @@ export async function generateDtePdfBuffer(input: DtePdfInput): Promise<Uint8Arr
     color: muted,
   });
 
-  // Numeración de páginas "Página X de Y" en esquina inferior derecha de cada página
+  // Numeración de páginas "Página X de Y" y sello discreto NexWay
   const totalPages = pages.length;
   pages.forEach((p, idx) => {
+    p.drawText('NexWay ERP · Representación Gráfica DTE Ver. 2', {
+      x: frameX + 12,
+      y: frameY + 8,
+      size: 6.4,
+      font: fontRegular,
+      color: muted,
+    });
     drawTextRight(
       p,
       `Página ${idx + 1} de ${totalPages}`,
       frameX + frameW - 10,
       frameY + 8,
       7.2,
-      fontRegular,
-      ink
+      fontBold,
+      accentCol
     );
   });
 

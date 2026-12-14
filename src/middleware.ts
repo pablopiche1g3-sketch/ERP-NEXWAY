@@ -80,7 +80,8 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  const isProd = process.env.NODE_ENV === 'production';
+  const forwardedProto = (request.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+  const isHttps = forwardedProto === 'https' || request.nextUrl.protocol === 'https:';
   let response = NextResponse.next({
     request: {
       headers: request.headers,
@@ -96,7 +97,7 @@ export async function middleware(request: NextRequest) {
     cookieOptions: {
       path: '/',
       sameSite: 'lax',
-      secure: isProd,
+      secure: isHttps,
       maxAge: SESSION_MAX_AGE_SECONDS,
     },
     cookies: {
@@ -115,7 +116,7 @@ export async function middleware(request: NextRequest) {
             ...options,
             path: '/',
             sameSite: 'lax',
-            secure: isProd,
+            secure: isHttps,
             maxAge: options?.maxAge ?? SESSION_MAX_AGE_SECONDS,
           })
         );

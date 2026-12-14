@@ -43,15 +43,16 @@ export function getClientIp(req: NextRequest | Request): string {
 
 /**
  * Calcula duración de bloqueo temporal progresivo (en ms) según intentos fallidos acumulados.
- * - < 5 fallos: sin bloqueo
- * - 5..7 fallos: 5 minutos
- * - 8..11 fallos: 15 minutos
- * - >= 12 fallos: 60 minutos
+ * Política PyME práctica: evita bots sin bloquear a un cajero que teclea mal varias veces.
+ * - < 10 fallos: sin bloqueo
+ * - 10..14 fallos: 2 minutos
+ * - 15..19 fallos: 10 minutos
+ * - >= 20 fallos: 30 minutos
  */
 function computeProgressiveLockMs(attempts: number): number {
-  if (attempts >= 12) return 60 * 60 * 1000;
-  if (attempts >= 8) return 15 * 60 * 1000;
-  if (attempts >= 5) return 5 * 60 * 1000;
+  if (attempts >= 20) return 30 * 60 * 1000;
+  if (attempts >= 15) return 10 * 60 * 1000;
+  if (attempts >= 10) return 2 * 60 * 1000;
   return 0;
 }
 

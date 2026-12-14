@@ -74,10 +74,10 @@ const MODE_LABELS: Record<
   { label: string; short: string; colorClass: string; endpoint: string }
 > = {
   simulator: {
-    label: 'Modo Simulador (Demos)',
-    short: 'SIMULADOR',
-    colorClass: 'bg-slate-600 text-white',
-    endpoint: 'Sandbox externo / Simulador sin certificado real',
+    label: 'Simulador Interno MH v2.0 (Nativo NexWay)',
+    short: 'SIMULADOR INTERNO',
+    colorClass: 'bg-blue-700 text-white',
+    endpoint: 'Motor Interno DTE v2.0 (Validación Zod + Sello local, cero caídas)',
   },
   mh_test: {
     label: 'MH Pruebas Oficial (00)',
@@ -700,6 +700,64 @@ export default function HaciendaSandboxPanel() {
                   MH Producción (01)
                 </Button>
               </div>
+            </div>
+
+            {/* Semáforo de Preparación Oficial MH (Plug-and-Play) */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1">
+              {[
+                {
+                  label: '1. Ficha Emisor',
+                  ok: Boolean(activeTenant.nit && activeTenant.nrc && activeTenant.companyName),
+                  detail: activeTenant.nit ? `NIT ${activeTenant.nit}` : 'Falta NIT/NRC',
+                },
+                {
+                  label: '2. Certificado .crt',
+                  ok: Boolean(activeTenant.hasTestCert || activeTenant.hasProdCert),
+                  detail: activeTenant.hasProdCert
+                    ? 'Prod + Pruebas'
+                    : activeTenant.hasTestCert
+                    ? 'Pruebas cargado'
+                    : 'Pendiente subir .crt',
+                },
+                {
+                  label: '3. API Hacienda',
+                  ok: Boolean(activeTenant.hasTestApiPassword || activeTenant.hasProdApiPassword),
+                  detail: activeTenant.hasProdApiPassword
+                    ? 'Credenciales Prod'
+                    : activeTenant.hasTestApiPassword
+                    ? 'Credenciales Pruebas'
+                    : 'Pendiente clave API',
+                },
+                {
+                  label: '4. Motor Transmisión',
+                  ok: true,
+                  detail:
+                    activeTenant.mode === 'mh_prod'
+                      ? 'MH Producción (01)'
+                      : activeTenant.mode === 'mh_test'
+                      ? 'MH Pruebas (00)'
+                      : 'Simulador Interno v2.0',
+                },
+              ].map((step) => (
+                <div
+                  key={step.label}
+                  className={`rounded-lg border px-2.5 py-2 text-[11px] flex items-start gap-2 ${
+                    step.ok
+                      ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-800 dark:text-emerald-200'
+                      : 'border-amber-500/30 bg-amber-500/5 text-amber-800 dark:text-amber-200'
+                  }`}
+                >
+                  {step.ok ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 mt-0.5 shrink-0 text-emerald-600" />
+                  ) : (
+                    <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-600" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-bold truncate">{step.label}</div>
+                    <div className="text-[10px] opacity-80 truncate">{step.detail}</div>
+                  </div>
+                </div>
+              ))}
             </div>
 
             {!vaultKeyConfigured && (

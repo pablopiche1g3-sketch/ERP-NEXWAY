@@ -6,6 +6,7 @@ import {
 import { getActiveTenantAndSecretsServer } from '@/lib/dte/tenant-store';
 import { transmitOfficialDocument } from '@/lib/dte/mh-client';
 import { buildDteV2Document, validateDteV2Document } from '@/lib/dte/schemas-v2';
+import { simulateOfficialMhTransmission } from '@/lib/dte/internal-simulator';
 
 export const runtime = 'nodejs';
 
@@ -127,14 +128,29 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(officialRes);
     }
 
-    // MODO SIMULADOR (compatibilidad total con pruebas y demos sin NIT)
+    // MODO SIMULADOR INTERNO OFICIAL MH v2.0 (nativo NexWay — cero dependencia de páginas externas)
+    // Solo usa URL externa si el cliente explícitamente envió `useExternalSimulator: true` con una URL distinta a la legada
     const rawBaseUrl = (
       body?.baseUrl ||
       tenantCtx?.tenant?.simulatorBaseUrl ||
-      DEFAULT_HACIENDA_SANDBOX_URL
+      ''
     )
       .toString()
       .trim();
+    const useExternal =
+      body?.useExternalSimulator === true &&
+      rawBaseUrl.startsWith('http') &&
+      rawBaseUrl.replace(/\/+$/, '') !== DEFAULT_HACIENDA_SANDBOX_URL.replace(/\/+$/, '');
+
+    if (!useExternal) {
+      const simRes = simulateOfficialMhTransmission({
+        payloadType,
+        documentJson: dteJson,
+        ambiente,
+      });
+      return NextResponse.json(simRes);
+    }
+
     const baseUrl = rawBaseUrl.replace(/\/+$/, '');
 
     const controller = new AbortController();

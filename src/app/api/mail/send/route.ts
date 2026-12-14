@@ -105,97 +105,149 @@ export async function POST(req: NextRequest) {
       String(body?.subject || '').trim() ||
       `${docTypeLabel} ${correlative} — ${config.company_name}`;
 
-    // 1. Resolver identificadores oficiales MH Ver. 2 (Sandbox / Producción) y JSON fiscal
+    // 1. Resolver identificadores oficiales MH Ver. 2 (Fuente Única de Verdad)
+    // Prioridad estricta: officialDteJson.identificacion -> parámetros explícitos -> fallback determinístico
+    const incomingJson =
+      body?.officialDteJson && typeof body.officialDteJson === 'object'
+        ? body.officialDteJson
+        : null;
+    const incomingIdent = incomingJson?.identificacion || {};
+
     const digitsSeq = correlative.replace(/\D/g, '').slice(-15).padStart(15, '0');
     const resolvedNumeroControl =
-      String(body?.numeroControl || '').trim() ||
+      String(incomingIdent?.numeroControl || body?.numeroControl || '').trim().toUpperCase() ||
       (correlative.startsWith('DTE-') && correlative.length >= 25
         ? correlative
         : `DTE-${docTypeCode}-M001P001-${digitsSeq}`);
+
+    const rawCodGen = String(incomingIdent?.codigoGeneracion || codigoGeneracion || '').trim();
     const resolvedCodGen =
-      codigoGeneracion && codigoGeneracion.length >= 20
-        ? codigoGeneracion.toUpperCase()
+      rawCodGen && rawCodGen.length >= 20
+        ? rawCodGen.toUpperCase()
         : crypto.randomUUID().toUpperCase();
+
+    const rawSello = String(
+      incomingJson?.selloRecepcionMH ||
+        incomingJson?.selloRecibido ||
+        selloRecepcion ||
+        ''
+    ).trim();
     const resolvedSello =
-      selloRecepcion && selloRecepcion.length >= 12
-        ? selloRecepcion.toUpperCase()
+      rawSello && rawSello.length >= 12
+        ? rawSello.toUpperCase()
         : `${new Date().getFullYear()}${crypto
             .createHash('sha256')
-            .update(`MH-SANDBOX-${resolvedCodGen}`)
+            .update(`NEXWAY-MH-V2-SIM::${resolvedCodGen}`)
             .digest('hex')
             .toUpperCase()
             .slice(0, 36)}`;
-    const resolvedAmbiente = String(body?.ambiente || '00') === '01' ? '01' : '00';
-    const isCcfDoc = docTypeCode === '03';
-    const fecEmiYmd = new Date().toISOString().slice(0, 10);
-    const horEmiHms = new Date().toTimeString().slice(0, 8);
-    const totalLetrasStr = amountToSpanishWordsPdf(total);
 
-    const officialDteJson =
-      body?.officialDteJson && typeof body.officialDteJson === 'object'
-        ? body.officialDteJson
-        : docCategory === 'DTE_VENTA'
-        ? {
-            identificacion: {
-              version: isCcfDoc ? 3 : 1,
-              ambiente: resolvedAmbiente,
-              tipoDte: docTypeCode,
-              numeroControl: resolvedNumeroControl,
-              codigoGeneracion: resolvedCodGen,
-              tipoModelo: 1,
-              tipoOperacion: 1,
-              fecEmi: fecEmiYmd,
-              horEmi: horEmiHms,
-              tipoMoneda: 'USD',
-            },
-            selloRecepcionMH: resolvedSello,
-            emisor: {
-              nit: config.nit || '0000-000000-000-0',
-              nrc: config.nrc || '',
-              nombre: config.legal_name,
-              nombreComercial: config.company_name,
-              direccion: { complemento: config.address || 'San Salvador, El Salvador' },
-              telefono: config.phone || '',
-              correo: config.reply_to_email || config.from_address,
-            },
-            receptor: {
-              nombre: customerName,
-              nit: customerNit || null,
-              nrc: customerNrc || null,
-              correo: to,
-            },
-            cuerpoDocumento: items.map((it: any, idx: number) => {
-              const qty = Number(it.quantity || 0);
-              const unitP = Number(it.price || 0);
-              const lineTot = Number((unitP * qty).toFixed(2));
-              return {
-                numItem: idx + 1,
-                tipoItem: 1,
-                codigo: it.sku || `ITEM-${idx + 1}`,
-                descripcion: it.name || 'Producto',
-                cantidad: qty,
-                uniMedida: 59,
-                precioUni: isCcfDoc ? Number((unitP / 1.13).toFixed(4)) : unitP,
-                montoDescu: 0,
-                ventaNoSuj: 0,
-                ventaExenta: 0,
-                ventaGravada: isCcfDoc ? Number((lineTot / 1.13).toFixed(2)) : lineTot,
-              };
-            }),
-            resumen: {
-              totalNoSuj: 0,
-              totalExenta: 0,
-              totalGravada: Number((isCcfDoc ? subtotal : total).toFixed(2)),
-              subTotalVentas: Number((isCcfDoc ? subtotal : total).toFixed(2)),
-              subTotal: Number((isCcfDoc ? subtotal : total).toFixed(2)),
-              totalIva: Number(iva.toFixed(2)),
-              montoTotalOperacion: Number(total.toFixed(2)),
-              totalPagar: Number(total.toFixed(2)),
-              totalLetras: totalLetrasStr,
-              condicionOperacion: String(paymentMethod || '').toLowerCase().includes('cr') ? 2 : 1,
-            },
-          }
-        : null;
+    const resolvedAmbiente =
+      String(incomingIdent?.ambiente || body?.ambiente || '00') === '01' ? '01' : '00';
+    const isCcfDoc = docTypeCode === '03';
+
+    const nowSv = new Date();
+    const svDateFallback = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/El_Salvador',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(nowSv);
+    const svTimeFallback = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'America/El_Salvador',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(nowSv);
+
+    const fecEmiYmd =
+      String(incomingIdent?.fecEmi || body?.fecEmi || '').trim().slice(0, 10) ||
+      (/^\d{4}-\d{2}-\d{2}/.test(fechaEmision) ? fechaEmision.slice(0, 10) : svDateFallback);
+    const horEmiHms =
+      String(incomingIdent?.horEmi || body?.horEmi || '').trim().slice(0, 8) ||
+      (/\d{2}:\d{2}:\d{2}/.test(fechaEmision)
+        ? (fechaEmision.match(/\d{2}:\d{2}:\d{2}/)?.[0] || svTimeFallback)
+        : svTimeFallback);
+    const totalLetrasStr =
+      String(incomingJson?.resumen?.totalLetras || '').trim() ||
+      amountToSpanishWordsPdf(total);
+
+    const officialDteJson = incomingJson
+      ? {
+          ...incomingJson,
+          identificacion: {
+            ...incomingIdent,
+            numeroControl: resolvedNumeroControl,
+            codigoGeneracion: resolvedCodGen,
+            ambiente: resolvedAmbiente,
+            fecEmi: fecEmiYmd,
+            horEmi: horEmiHms,
+          },
+          selloRecepcionMH: resolvedSello,
+        }
+      : docCategory === 'DTE_VENTA'
+      ? {
+          identificacion: {
+            version: isCcfDoc ? 3 : 1,
+            ambiente: resolvedAmbiente,
+            tipoDte: docTypeCode,
+            numeroControl: resolvedNumeroControl,
+            codigoGeneracion: resolvedCodGen,
+            tipoModelo: 1,
+            tipoOperacion: 1,
+            fecEmi: fecEmiYmd,
+            horEmi: horEmiHms,
+            tipoMoneda: 'USD',
+          },
+          selloRecepcionMH: resolvedSello,
+          emisor: {
+            nit: config.nit || '0000-000000-000-0',
+            nrc: config.nrc || '',
+            nombre: config.legal_name,
+            nombreComercial: config.company_name,
+            direccion: { complemento: config.address || 'San Salvador, El Salvador' },
+            telefono: config.phone || '',
+            correo: config.reply_to_email || config.from_address,
+          },
+          receptor: {
+            nombre: customerName,
+            nit: customerNit || null,
+            nrc: customerNrc || null,
+            correo: to,
+          },
+          cuerpoDocumento: items.map((it: any, idx: number) => {
+            const qty = Number(it.quantity || 0);
+            const unitP = Number(it.price || 0);
+            const lineTot = Number((unitP * qty).toFixed(2));
+            return {
+              numItem: idx + 1,
+              tipoItem: 1,
+              codigo: it.sku || `ITEM-${idx + 1}`,
+              descripcion: it.name || 'Producto',
+              cantidad: qty,
+              uniMedida: 59,
+              precioUni: isCcfDoc ? Number((unitP / 1.13).toFixed(4)) : unitP,
+              montoDescu: 0,
+              ventaNoSuj: 0,
+              ventaExenta: 0,
+              ventaGravada: isCcfDoc ? Number((lineTot / 1.13).toFixed(2)) : lineTot,
+            };
+          }),
+          resumen: {
+            totalNoSuj: 0,
+            totalExenta: 0,
+            totalGravada: Number((isCcfDoc ? subtotal : total).toFixed(2)),
+            subTotalVentas: Number((isCcfDoc ? subtotal : total).toFixed(2)),
+            subTotal: Number((isCcfDoc ? subtotal : total).toFixed(2)),
+            totalIva: Number(iva.toFixed(2)),
+            montoTotalOperacion: Number(total.toFixed(2)),
+            totalPagar: Number(total.toFixed(2)),
+            totalLetras: totalLetrasStr,
+            condicionOperacion: String(paymentMethod || '').toLowerCase().includes('cr') ? 2 : 1,
+          },
+        }
+      : null;
 
     // 2. Generar PDF visual binario oficial Ver. 2 (.pdf) con pdf-lib + QR real en servidor
     const fileSlug = sanitizeFileSlug(correlative);
@@ -250,7 +302,8 @@ export async function POST(req: NextRequest) {
       totalLetras: totalLetrasStr,
       paymentMethod: paymentMethod || undefined,
       note: customNote || undefined,
-      accentHex: config.accent_color,
+      accentHex: config.accent_color || '#1e3a8a',
+      logoUrl: config.logo_url || undefined,
     });
     const pdfBase64 = Buffer.from(pdfBytes).toString('base64');
     const pdfFilename = `${fileSlug}_${docCategory === 'DTE_VENTA' ? 'DTE' : docCategory}.pdf`;

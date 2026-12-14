@@ -70,24 +70,25 @@ export function verifyHttpOnlySessionToken(token?: string | null): SignedHttpSes
 
 export function attachHttpOnlySessionCookie(
   res: NextResponse,
-  params: { uid: string; email: string; role: string }
+  params: { uid: string; email: string; role: string },
+  secureOverride?: boolean
 ): void {
-  const isProd = process.env.NODE_ENV === 'production';
+  const isSecure = secureOverride ?? process.env.NODE_ENV === 'production';
   const token = signHttpOnlySessionToken(params);
   res.cookies.set(HTTP_ONLY_SESSION_COOKIE, token, {
     httpOnly: true,
-    secure: isProd,
+    secure: isSecure,
     sameSite: 'lax',
     path: '/',
     maxAge: SESSION_MAX_AGE_SECONDS,
   });
 }
 
-export function clearHttpOnlySessionCookie(res: NextResponse): void {
-  const isProd = process.env.NODE_ENV === 'production';
+export function clearHttpOnlySessionCookie(res: NextResponse, secureOverride?: boolean): void {
+  const isSecure = secureOverride ?? process.env.NODE_ENV === 'production';
   res.cookies.set(HTTP_ONLY_SESSION_COOKIE, '', {
     httpOnly: true,
-    secure: isProd,
+    secure: isSecure,
     sameSite: 'lax',
     path: '/',
     maxAge: 0,

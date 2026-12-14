@@ -44,9 +44,20 @@ export interface DteEmailSalePayload {
   customerEmail?: string;
   customerNit?: string;
   customerNrc?: string;
+  customerGiro?: string;
+  customerAddress?: string;
+  customerPhone?: string;
   total: number;
   paymentMethod?: string;
   timestamp?: string;
+  // Metadatos fiscales MH ya emitidos (Fuente Única de Verdad)
+  codigoGeneracion?: string | null;
+  numeroControl?: string | null;
+  selloRecibido?: string | null;
+  fecEmi?: string | null;
+  horEmi?: string | null;
+  ambiente?: '00' | '01';
+  dteJson?: any | null;
   items: Array<{
     sku?: string;
     name: string;
@@ -80,6 +91,7 @@ export function DteEmailSimulationModal({
   const [mailConfig, setMailConfig] = useState<TenantMailConfig | null>(null);
   const [companyProfile, setCompanyProfile] = useState<Record<string, any>>({});
   const [sandboxTx, setSandboxTx] = useState<DteTransmissionRecord | null>(null);
+  const [loadingTx, setLoadingTx] = useState(false);
   const [fallbackCodGen, setFallbackCodGen] = useState<string>('');
   const [lastPdfBase64, setLastPdfBase64] = useState<string | null>(null);
 
@@ -87,22 +99,44 @@ export function DteEmailSimulationModal({
   const tipoDteCode: '01' | '03' = isCcf ? '03' : '01';
 
   const codigoGeneracion = React.useMemo(() => {
-    if (sandboxTx?.codigoGeneracion) return sandboxTx.codigoGeneracion;
+    const direct =
+      saleData?.dteJson?.identificacion?.codigoGeneracion ||
+      saleData?.codigoGeneracion ||
+      sandboxTx?.dteJson?.identificacion?.codigoGeneracion ||
+      sandboxTx?.codigoGeneracion;
+    if (direct && String(direct).trim().length >= 20) return String(direct).trim().toUpperCase();
     return fallbackCodGen || generateUuidV4Upper();
-  }, [sandboxTx, fallbackCodGen]);
+  }, [saleData, sandboxTx, fallbackCodGen]);
 
   const numeroControl = React.useMemo(() => {
-    if (sandboxTx?.numeroControl) return sandboxTx.numeroControl;
+    const direct =
+      saleData?.dteJson?.identificacion?.numeroControl ||
+      saleData?.numeroControl ||
+      sandboxTx?.dteJson?.identificacion?.numeroControl ||
+      sandboxTx?.numeroControl;
+    if (direct && String(direct).trim().length >= 10) return String(direct).trim().toUpperCase();
     if (!saleData) return 'DTE-01-M001P001-000000000000001';
     return buildNumeroControl(tipoDteCode, saleData.correlative, 'M001', 'P001');
-  }, [sandboxTx, saleData, tipoDteCode]);
+  }, [saleData, sandboxTx, tipoDteCode]);
 
   const selloRecepcion = React.useMemo(() => {
-    if (sandboxTx?.selloRecibido) return sandboxTx.selloRecibido;
+    const direct =
+      saleData?.selloRecibido ||
+      saleData?.dteJson?.selloRecepcionMH ||
+      sandboxTx?.selloRecibido ||
+      sandboxTx?.dteJson?.selloRecepcionMH;
+    if (direct && String(direct).trim().length >= 12) return String(direct).trim().toUpperCase();
     const yr = new Date().getFullYear();
     const clean = codigoGeneracion.replace(/-/g, '').toUpperCase();
     return `${yr}${clean.padEnd(36, 'A').slice(0, 36)}`;
-  }, [sandboxTx, codigoGeneracion]);
+  }, [saleData, sandboxTx, codigoGeneracion]);
+
+  const activeAmbiente: '00' | '01' =
+    saleData?.ambiente === '01' ||
+    saleData?.dteJson?.identificacion?.ambiente === '01' ||
+    sandboxTx?.ambiente === '01'
+      ? '01'
+      : '00';
 
   useEffect(() => {
     if (saleData && open) {
@@ -114,8 +148,9 @@ export function DteEmailSimulationModal({
       setTransmissionLog([]);
       setLastPdfBase64(null);
       setSandboxTx(null);
-      setFallbackCodGen(generateUuidV4Upper());
+      setFallbackCodGen(saleData.codigoGeneracion || generateUuidV4Upper());
       setActiveTab('preview');
+      setLoadingTx(!saleData.codigoGeneracion);
 
       getAuthHeadersClient()
         .then((headers) => fetch('/api/mail/config', { cache: 'no-store', headers }))
@@ -130,7 +165,7 @@ export function DteEmailSimulationModal({
         })
         .catch(() => setMailConfig(null));
 
-      // Cargar perfil de empresa y transmisión oficial Sandbox MH (código de generación, control y sello reales)
+      // Cargar perfil de empresa y transmisión oficial MH (código de generación, control y sello reales)
       supabase
         .from('system_config')
         .select('key, value')
@@ -144,12 +179,16 @@ export function DteEmailSimulationModal({
           if (Array.isArray(txs)) {
             const matched = txs.find(
               (t: any) =>
+                (saleData.codigoGeneracion &&
+                  String(t?.codigoGeneracion || '').toUpperCase() ===
+                    String(saleData.codigoGeneracion).toUpperCase()) ||
                 String(t?.correlative || '').trim() === String(saleData.correlative || '').trim() ||
                 String(t?.numeroControl || '').trim() === String(saleData.correlative || '').trim()
             );
             if (matched) setSandboxTx(matched as DteTransmissionRecord);
           }
-        }, () => {});
+          setLoadingTx(false);
+        }, () => setLoadingTx(false));
     }
   }, [saleData, open]);
 
@@ -158,8 +197,37 @@ export function DteEmailSimulationModal({
   const subtotalNeto = saleData.total / 1.13;
   const ivaAmount = saleData.total - subtotalNeto;
   const isoDateObj = saleData.timestamp ? new Date(saleData.timestamp) : new Date();
-  const fecEmiYmd = isoDateObj.toISOString().slice(0, 10);
-  const horEmiHms = isoDateObj.toTimeString().slice(0, 8);
+  const svDateDefault = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/El_Salvador',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(isoDateObj);
+  const svTimeDefault = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'America/El_Salvador',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).format(isoDateObj);
+  const fecEmiYmd =
+    String(
+      saleData?.dteJson?.identificacion?.fecEmi ||
+        saleData?.fecEmi ||
+        sandboxTx?.dteJson?.identificacion?.fecEmi ||
+        ''
+    )
+      .trim()
+      .slice(0, 10) || svDateDefault;
+  const horEmiHms =
+    String(
+      saleData?.dteJson?.identificacion?.horEmi ||
+        saleData?.horEmi ||
+        sandboxTx?.dteJson?.identificacion?.horEmi ||
+        ''
+    )
+      .trim()
+      .slice(0, 8) || svTimeDefault;
   const fechaEmision = `${fecEmiYmd} ${horEmiHms}`;
   const activeCompanyName = mailConfig?.company_name || companyProfile.commercialName || 'ERP NEXWAY';
   const activeLegalName = mailConfig?.legal_name || companyProfile.legalName || activeCompanyName;
@@ -170,71 +238,88 @@ export function DteEmailSimulationModal({
   const activeTelefono = mailConfig?.phone || companyProfile.phone || '-';
   const activeCorreo = mailConfig?.reply_to_email || companyProfile.email || mailConfig?.from_address || '-';
   const activeFromDisplay = `"${activeCompanyName}" <${mailConfig?.from_address || 'dte@nexway-erp.com'}>`;
-  const mhConsultaUrl = `https://admin.factura.gob.sv/consultaPublica?ambiente=${sandboxTx?.ambiente || '00'}&codGen=${encodeURIComponent(codigoGeneracion)}&fechaEmi=${encodeURIComponent(fecEmiYmd)}`;
+  const mhConsultaUrl = `https://admin.factura.gob.sv/consultaPublica?ambiente=${activeAmbiente}&codGen=${encodeURIComponent(codigoGeneracion)}&fechaEmi=${encodeURIComponent(fecEmiYmd)}`;
   const qrPreviewUrl = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=2&data=${encodeURIComponent(mhConsultaUrl)}`;
 
-  // Official MH El Salvador DTE JSON Structure (usa JSON real del Sandbox si ya fue transmitido)
-  const officialDteJson = sandboxTx?.dteJson || {
-    identificacion: {
-      version: isCcf ? 3 : 1,
-      ambiente: sandboxTx?.ambiente || '00',
-      tipoDte: tipoDteCode,
-      numeroControl,
-      codigoGeneracion,
-      tipoModelo: 1,
-      tipoOperacion: 1,
-      fecEmi: fecEmiYmd,
-      horEmi: horEmiHms,
-      tipoMoneda: 'USD'
-    },
-    selloRecepcionMH: selloRecepcion,
-    emisor: {
-      nit: activeNit,
-      nrc: activeNrc,
-      nombre: activeLegalName,
-      descActividad: activeActividad,
-      nombreComercial: activeCompanyName,
-      direccion: { complemento: activeDireccion },
-      telefono: activeTelefono,
-      correo: activeCorreo
-    },
-    receptor: {
-      nombre: saleData.customerName || 'Consumidor Final',
-      nit: saleData.customerNit || '0000-000000-000-0',
-      nrc: saleData.customerNrc || null,
-      correo: recipientEmail
-    },
-    cuerpoDocumento: (saleData.items || []).map((item, idx) => {
-      const unitNet = item.price / 1.13;
-      const lineTotal = item.price * item.quantity;
-      return {
-        numItem: idx + 1,
-        tipoItem: 1,
-        codigo: item.sku || `ITEM-${idx + 1}`,
-        descripcion: item.name,
-        cantidad: item.quantity,
-        uniMedida: 59, // Unidad
-        precioUni: Number(unitNet.toFixed(4)),
-        ventaGravada: Number((lineTotal / 1.13).toFixed(2)),
-        ivaItem: Number((lineTotal - lineTotal / 1.13).toFixed(2))
+  // Official MH El Salvador DTE JSON Structure (Fuente Única de Verdad: venta transmitida -> bitácora -> fallback)
+  const baseOfficialJson = saleData.dteJson || sandboxTx?.dteJson || null;
+  const officialDteJson = baseOfficialJson
+    ? {
+        ...baseOfficialJson,
+        identificacion: {
+          ...(baseOfficialJson.identificacion || {}),
+          numeroControl,
+          codigoGeneracion,
+          ambiente: activeAmbiente,
+          fecEmi: fecEmiYmd,
+          horEmi: horEmiHms,
+        },
+        selloRecepcionMH: selloRecepcion,
+      }
+    : {
+        identificacion: {
+          version: isCcf ? 3 : 1,
+          ambiente: activeAmbiente,
+          tipoDte: tipoDteCode,
+          numeroControl,
+          codigoGeneracion,
+          tipoModelo: 1,
+          tipoOperacion: 1,
+          fecEmi: fecEmiYmd,
+          horEmi: horEmiHms,
+          tipoMoneda: 'USD',
+        },
+        selloRecepcionMH: selloRecepcion,
+        emisor: {
+          nit: activeNit,
+          nrc: activeNrc,
+          nombre: activeLegalName,
+          descActividad: activeActividad,
+          nombreComercial: activeCompanyName,
+          direccion: { complemento: activeDireccion },
+          telefono: activeTelefono,
+          correo: activeCorreo,
+        },
+        receptor: {
+          nombre: saleData.customerName || 'Consumidor Final',
+          nit: saleData.customerNit || '0000-000000-000-0',
+          nrc: saleData.customerNrc || null,
+          descActividad: saleData.customerGiro || null,
+          direccion: saleData.customerAddress ? { complemento: saleData.customerAddress } : undefined,
+          telefono: saleData.customerPhone || null,
+          correo: recipientEmail,
+        },
+        cuerpoDocumento: (saleData.items || []).map((item, idx) => {
+          const unitNet = item.price / 1.13;
+          const lineTotal = item.price * item.quantity;
+          return {
+            numItem: idx + 1,
+            tipoItem: 1,
+            codigo: item.sku || `ITEM-${idx + 1}`,
+            descripcion: item.name,
+            cantidad: item.quantity,
+            uniMedida: 59,
+            precioUni: isCcf ? Number(unitNet.toFixed(4)) : Number(item.price.toFixed(4)),
+            ventaGravada: isCcf ? Number((lineTotal / 1.13).toFixed(2)) : Number(lineTotal.toFixed(2)),
+            ivaItem: Number((lineTotal - lineTotal / 1.13).toFixed(2)),
+          };
+        }),
+        resumen: {
+          totalGravada: Number((isCcf ? subtotalNeto : saleData.total).toFixed(2)),
+          subTotalVentas: Number((isCcf ? subtotalNeto : saleData.total).toFixed(2)),
+          totalIva: Number(ivaAmount.toFixed(2)),
+          montoTotalOperacion: Number(saleData.total.toFixed(2)),
+          totalPagar: Number(saleData.total.toFixed(2)),
+          condicionOperacion: saleData.paymentMethod === 'Credito' ? 2 : 1,
+          pagos: [
+            {
+              codigo: saleData.paymentMethod === 'Efectivo' ? '01' : saleData.paymentMethod === 'Tarjeta' ? '02' : '05',
+              montoPago: Number(saleData.total.toFixed(2)),
+              referencia: saleData.paymentMethod || 'Efectivo',
+            },
+          ],
+        },
       };
-    }),
-    resumen: {
-      totalGravada: Number(subtotalNeto.toFixed(2)),
-      subTotalVentas: Number(subtotalNeto.toFixed(2)),
-      totalIva: Number(ivaAmount.toFixed(2)),
-      montoTotalOperacion: Number(saleData.total.toFixed(2)),
-      totalPagar: Number(saleData.total.toFixed(2)),
-      condicionOperacion: saleData.paymentMethod === 'Credito' ? 2 : 1,
-      pagos: [
-        {
-          codigo: saleData.paymentMethod === 'Efectivo' ? '01' : saleData.paymentMethod === 'Tarjeta' ? '02' : '05',
-          montoPago: Number(saleData.total.toFixed(2)),
-          referencia: saleData.paymentMethod || 'Efectivo'
-        }
-      ]
-    }
-  };
 
   const handleSimulateSendEmail = async () => {
     if (!recipientEmail || !recipientEmail.includes('@')) {
@@ -274,11 +359,14 @@ export function DteEmailSimulationModal({
         codigoGeneracion,
         selloRecepcion,
         fechaEmision,
-        ambiente: sandboxTx?.ambiente || '00',
+        ambiente: activeAmbiente,
         emisorActividad: activeActividad,
         customerName: saleData.customerName,
         customerNit: saleData.customerNit,
         customerNrc: saleData.customerNrc,
+        customerGiro: saleData.customerGiro,
+        customerAddress: saleData.customerAddress,
+        customerPhone: saleData.customerPhone,
         paymentMethod: saleData.paymentMethod,
         customNote,
         items: saleData.items || [],

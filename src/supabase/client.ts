@@ -46,12 +46,15 @@ function createSupabaseBrowser(): SupabaseClient | null {
     purgeLegacyClientCredentialStorage();
   }
 
-  const isProd = process.env.NODE_ENV === 'production';
+  const isHttps =
+    typeof window !== 'undefined'
+      ? window.location.protocol === 'https:'
+      : process.env.NODE_ENV === 'production';
   return createBrowserClient(supabaseUrl, supabaseAnonKey, {
     cookieOptions: {
       path: '/',
       sameSite: 'lax',
-      secure: isProd,
+      secure: isHttps,
       maxAge: SESSION_MAX_AGE_SECONDS,
     },
   });

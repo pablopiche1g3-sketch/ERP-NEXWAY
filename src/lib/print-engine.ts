@@ -461,6 +461,8 @@ export function buildInvoiceDocumentHtml(params: {
   customerNrc?: string;
   customerGiro?: string;
   customerAddress?: string;
+  customerPhone?: string;
+  customerEmail?: string;
   sellerName?: string;
   paymentMethod?: string;
   creditDays?: number | string;
@@ -475,10 +477,31 @@ export function buildInvoiceDocumentHtml(params: {
   codigoGeneracion?: string;
   numeroControl?: string;
   selloRecepcion?: string;
+  selloRecibido?: string;
+  fecEmi?: string;
+  horEmi?: string;
   ambiente?: string;
 }): string {
   const { branding, paperSize } = params;
-  const dateStr = params.dateStr || new Date().toLocaleString('es-SV');
+  const nowSv = new Date();
+  const svDateYmd =
+    params.fecEmi ||
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/El_Salvador',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(nowSv);
+  const svTimeHms =
+    params.horEmi ||
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'America/El_Salvador',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(nowSv);
+  const dateStr = params.dateStr || `${svDateYmd} ${svTimeHms}`;
   const isCcf = params.docType === 'CCF';
   const docTitle = isCcf ? 'COMPROBANTE DE CRÉDITO FISCAL (DTE-03)' : 'FACTURA CONSUMIDOR FINAL (DTE-01)';
   const subtotalGravado = params.total / 1.13;
@@ -490,6 +513,36 @@ export function buildInvoiceDocumentHtml(params: {
   const creditAmountVal = isCreditSale ? (Number(params.creditAmount || 0) > 0 ? Number(params.creditAmount) : netPayable) : 0;
   const creditDaysLabel = params.creditDays ? `${params.creditDays} días` : '30 días';
 
+  const buildFallbackUuid = (seed: string) => {
+    const clean = (seed || 'NEXWAY').replace(/[^A-Z0-9]/gi, '').toUpperCase().padEnd(32, 'A9F4E2C1B8D7');
+    let h = 2166136261;
+    let hex = '';
+    for (let i = 0; i < 32; i++) {
+      h ^= clean.charCodeAt(i % clean.length) + i * 31;
+      h = Math.imul(h, 16777619) >>> 0;
+      hex += (h % 16).toString(16).toUpperCase();
+    }
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-A${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  };
+  const codGen = (params.codigoGeneracion && params.codigoGeneracion.length >= 20
+    ? params.codigoGeneracion
+    : buildFallbackUuid(params.correlative)
+  ).toUpperCase();
+  const numControl = (
+    params.numeroControl ||
+    `DTE-${isCcf ? '03' : '01'}-M001P001-${String(params.correlative || '000001').replace(/\D/g, '').padStart(15, '0').slice(-15)}`
+  ).toUpperCase();
+  const ambienteCode = params.ambiente === '01' ? '01' : '00';
+  const rawSello = params.selloRecibido || params.selloRecepcion || '';
+  const selloRec = (
+    rawSello && rawSello.length >= 12
+      ? rawSello
+      : `${nowSv.getFullYear()}${codGen.replace(/-/g, '').slice(0, 36)}`
+  )
+    .slice(0, 40)
+    .toUpperCase();
+  const officialQrUrl = `https://admin.factura.gob.sv/consultaPublica?ambiente=${ambienteCode}&codGen=${encodeURIComponent(codGen)}&fechaEmi=${encodeURIComponent(svDateYmd)}`;
+
   if (branding.visualTemplate?.enabled) {
     const templateWithPaper: VisualTemplateConfig = {
       ...branding.visualTemplate,
@@ -499,7 +552,7 @@ export function buildInvoiceDocumentHtml(params: {
       templateWithPaper,
       {
         docTitle,
-        docNumber: params.correlative,
+        docNumber: numControl,
         dateStr,
         customerName: params.customerName || 'Consumidor Final',
         customerNit: params.customerNit,
@@ -526,7 +579,9 @@ export function buildInvoiceDocumentHtml(params: {
         iva: ivaAmount,
         retention,
         total: netPayable,
-        qrData: `https://admin.factura.gob.sv/consultaPublica?doc=${encodeURIComponent(params.correlative)}`,
+        qrData: officialQrUrl,
+        selloMh: selloRec,
+        codGeneracion: codGen,
       },
       branding
     );
@@ -597,7 +652,13 @@ export function buildInvoiceDocumentHtml(params: {
                ${typeof params.change === 'number' && params.change > 0 ? `<div class="tot"><span>Cambio:</span><span>$${params.change.toFixed(2)}</span></div>` : ''}`
         }
         <div class="hr"></div>
-        <div class="ctr" style="font-size:9.5px;">¡Gracias por su preferencia!<br/>Representación impresa POS</div>`;
+        <div style="font-size:8.5px;word-break:break-all;line-height:1.3;">
+          <div><strong>Cód. Gen.:</strong> ${esc(codGen)}</div>
+          <div><strong>Control:</strong> ${esc(numControl)}</div>
+          <div><strong>Sello MH:</strong> ${esc(selloRec)}</div>
+        </div>
+        <div class="hr"></div>
+        <div class="ctr" style="font-size:9.5px;">¡Gracias por su preferencia!<br/>Representación impresa DTE Ver. 2 · NexWay ERP</div>`;
 
     const configuredCopies = Math.max(
       1,
@@ -679,22 +740,7 @@ export function buildInvoiceDocumentHtml(params: {
   };
 
   const accent = branding.accentColor || '#1e3a8a';
-  const buildFallbackUuid = (seed: string) => {
-    const clean = (seed || 'NEXWAY').replace(/[^A-Z0-9]/gi, '').toUpperCase().padEnd(32, 'A9F4E2C1B8D7');
-    let h = 2166136261;
-    let hex = '';
-    for (let i = 0; i < 32; i++) {
-      h ^= clean.charCodeAt(i % clean.length) + i * 31;
-      h = Math.imul(h, 16777619) >>> 0;
-      hex += (h % 16).toString(16).toUpperCase();
-    }
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-A${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-  };
-  const codGen = params.codigoGeneracion || buildFallbackUuid(params.correlative);
-  const numControl = params.numeroControl || `DTE-${isCcf ? '03' : '01'}-M001P001-${String(params.correlative || '000001').replace(/\D/g, '').padStart(15, '0').slice(-15)}`;
-  const ambienteCode = params.ambiente || '00';
-  const selloRec = params.selloRecepcion || `${new Date().getFullYear()}${codGen.replace(/-/g, '').slice(0, 36)}`.slice(0, 40).toUpperCase();
-  const qrPayload = encodeURIComponent(`https://admin.factura.gob.sv/consultaPublica?ambiente=${ambienteCode}&codGen=${codGen}&fechaEmi=${new Date().toISOString().slice(0, 10)}`);
+  const qrPayload = encodeURIComponent(officialQrUrl);
   const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=110x110&margin=2&data=${qrPayload}`;
 
   const rows = params.items
@@ -808,10 +854,10 @@ export function buildInvoiceDocumentHtml(params: {
           <div class="party-wrap">
             <div class="party-title">EMISOR</div>
             <div class="party-card">
-              <div class="party-row"><div class="lbl">Nombre / Razón:</div><div class="val">${esc((branding as any).legalName || branding.companyName)}</div></div>
+              <div class="party-row"><div class="lbl">Nombre / Razón:</div><div class="val">${esc(branding.razonSocial || branding.companyName)}</div></div>
               <div class="party-row"><div class="lbl">NIT:</div><div class="val mono">${esc(branding.nit || '—')}</div></div>
               <div class="party-row"><div class="lbl">NRC:</div><div class="val mono">${esc(branding.nrc || '—')}</div></div>
-              <div class="party-row"><div class="lbl">Actividad Económica:</div><div class="val">${esc((branding as any).giro || 'Comercio al por menor y mayor')}</div></div>
+              <div class="party-row"><div class="lbl">Actividad Económica:</div><div class="val">${esc(branding.actividadEconomica || (branding as any).giro || 'Comercio al por menor y mayor')}</div></div>
               <div class="party-row"><div class="lbl">Dirección:</div><div class="val">${esc(branding.address || 'San Salvador, El Salvador')}</div></div>
               <div class="party-row"><div class="lbl">Teléfono:</div><div class="val">${esc(branding.phone || '—')}</div></div>
               <div class="party-row"><div class="lbl">Correo Electrónico:</div><div class="val">${esc(branding.email || '—')}</div></div>
@@ -827,8 +873,9 @@ export function buildInvoiceDocumentHtml(params: {
               <div class="party-row"><div class="lbl">NRC:</div><div class="val mono">${esc(params.customerNrc || '—')}</div></div>
               <div class="party-row"><div class="lbl">Actividad Económica:</div><div class="val">${esc(params.customerGiro || '—')}</div></div>
               <div class="party-row"><div class="lbl">Dirección:</div><div class="val">${esc(params.customerAddress || '—')}</div></div>
-              <div class="party-row"><div class="lbl">Asesor / Vendedor:</div><div class="val">${esc(params.sellerName || 'Caja Principal')}</div></div>
-              <div class="party-row"><div class="lbl">Forma de Pago:</div><div class="val">${esc(params.paymentMethod || 'Efectivo')}</div></div>
+              <div class="party-row"><div class="lbl">Teléfono:</div><div class="val">${esc(params.customerPhone || '—')}</div></div>
+              <div class="party-row"><div class="lbl">Correo Electrónico:</div><div class="val">${esc(params.customerEmail || '—')}</div></div>
+              <div class="party-row"><div class="lbl">Asesor / Pago:</div><div class="val">${esc(params.sellerName || 'Caja Principal')} · ${esc(params.paymentMethod || 'Efectivo')}</div></div>
             </div>
           </div>
         </div>

@@ -1554,11 +1554,16 @@ export default function BillingPage() {
     customerNrc?: string;
     customerGiro?: string;
     customerAddress?: string;
+    customerPhone?: string;
     items: any[];
     dteEstado?: 'PROCESADO' | 'RECHAZADO' | 'ERROR';
     selloRecibido?: string | null;
     codigoGeneracion?: string | null;
     numeroControl?: string | null;
+    fecEmi?: string | null;
+    horEmi?: string | null;
+    ambiente?: '00' | '01';
+    dteJson?: any | null;
     dteObservaciones?: string[];
   } | null>(null);
 
@@ -3977,12 +3982,16 @@ export default function BillingPage() {
         console.warn('Error al registrar partida contable en journal:', jErr);
       }
 
-      // 5. Transmisión automática a Sandbox MH (DTE Studio) si está habilitada
+      // 5. Transmisión automática DTE MH v2.0 (Simulador Interno / MH Pruebas / MH Producción)
       let dteTransmitSummary: {
         dteEstado?: 'PROCESADO' | 'RECHAZADO' | 'ERROR';
         selloRecibido?: string | null;
         codigoGeneracion?: string | null;
         numeroControl?: string | null;
+        fecEmi?: string | null;
+        horEmi?: string | null;
+        ambiente?: '00' | '01';
+        dteJson?: any | null;
         dteObservaciones?: string[];
       } = {};
 
@@ -4044,16 +4053,27 @@ export default function BillingPage() {
               ? 'RECHAZADO'
               : 'ERROR';
 
+          const finalDteJson = txRes?.dteJson || dteJson;
+          const finalCodGen =
+            txRes?.codigoGeneracion ||
+            finalDteJson?.identificacion?.codigoGeneracion ||
+            dteJson.identificacion.codigoGeneracion;
+          const finalNumControl =
+            txRes?.numeroControl ||
+            finalDteJson?.identificacion?.numeroControl ||
+            dteJson.identificacion.numeroControl;
+          const finalSello = txRes?.selloRecibido || finalDteJson?.selloRecepcionMH || null;
+
           await appendDteTransmission({
             id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             saleId: insertedSale?.id || null,
             correlative,
             tipoDte: docType === 'CCF' ? '03' : '01',
             docTypeLabel: docType === 'CCF' ? 'CCF (03)' : 'Factura (01)',
-            numeroControl: txRes?.numeroControl || dteJson.identificacion.numeroControl,
-            codigoGeneracion: txRes?.codigoGeneracion || dteJson.identificacion.codigoGeneracion,
+            numeroControl: finalNumControl,
+            codigoGeneracion: finalCodGen,
             estado,
-            selloRecibido: txRes?.selloRecibido || null,
+            selloRecibido: finalSello,
             fhaRecibido: txRes?.fhaRecibido || null,
             codigoMsg: txRes?.codigoMsg || null,
             descripcionMsg: txRes?.descripcionMsg || null,
@@ -4062,15 +4082,19 @@ export default function BillingPage() {
             total: totalCart,
             ambiente: mhConfig.ambiente,
             signedJws: txRes?.signedJws || null,
-            dteJson,
+            dteJson: finalDteJson,
             createdAt: new Date().toISOString(),
           });
 
           dteTransmitSummary = {
             dteEstado: estado,
-            selloRecibido: txRes?.selloRecibido || null,
-            codigoGeneracion: txRes?.codigoGeneracion || dteJson.identificacion.codigoGeneracion,
-            numeroControl: txRes?.numeroControl || dteJson.identificacion.numeroControl,
+            selloRecibido: finalSello,
+            codigoGeneracion: finalCodGen,
+            numeroControl: finalNumControl,
+            fecEmi: finalDteJson?.identificacion?.fecEmi || dteJson.identificacion.fecEmi,
+            horEmi: finalDteJson?.identificacion?.horEmi || dteJson.identificacion.horEmi,
+            ambiente: mhConfig.ambiente,
+            dteJson: finalDteJson,
             dteObservaciones: Array.isArray(txRes?.observaciones) ? txRes.observaciones : [],
           };
 
@@ -4121,6 +4145,7 @@ export default function BillingPage() {
         customerNrc: selectedCustomer?.nrc,
         customerGiro: selectedCustomer?.giro,
         customerAddress: selectedCustomer?.address,
+        customerPhone: selectedCustomer?.phone,
         items: [...cart],
         ...dteTransmitSummary
       };
@@ -4142,6 +4167,14 @@ export default function BillingPage() {
                 customerNrc: completedPayload.customerNrc,
                 customerGiro: completedPayload.customerGiro,
                 customerAddress: completedPayload.customerAddress,
+                customerPhone: completedPayload.customerPhone,
+                customerEmail: completedPayload.customerEmail,
+                codigoGeneracion: completedPayload.codigoGeneracion || undefined,
+                numeroControl: completedPayload.numeroControl || undefined,
+                selloRecibido: completedPayload.selloRecibido || undefined,
+                fecEmi: completedPayload.fecEmi || undefined,
+                horEmi: completedPayload.horEmi || undefined,
+                ambiente: completedPayload.ambiente || '00',
                 paymentMethod: completedPayload.paymentMethod,
                 total: completedPayload.total,
                 cashReceived: completedPayload.cashReceived,
@@ -9702,6 +9735,14 @@ export default function BillingPage() {
                       customerNrc: completedSaleData.customerNrc,
                       customerGiro: completedSaleData.customerGiro,
                       customerAddress: completedSaleData.customerAddress,
+                      customerPhone: completedSaleData.customerPhone,
+                      customerEmail: completedSaleData.customerEmail,
+                      codigoGeneracion: completedSaleData.codigoGeneracion || undefined,
+                      numeroControl: completedSaleData.numeroControl || undefined,
+                      selloRecibido: completedSaleData.selloRecibido || undefined,
+                      fecEmi: completedSaleData.fecEmi || undefined,
+                      horEmi: completedSaleData.horEmi || undefined,
+                      ambiente: completedSaleData.ambiente || '00',
                       sellerName: appUsersList.find((u) => u.email === selectedSellerEmail)?.full_name || selectedSellerEmail,
                       paymentMethod: completedSaleData.paymentMethod || paymentMethod,
                       creditDays: completedSaleData.creditDays,
@@ -9734,6 +9775,14 @@ export default function BillingPage() {
                       customerNrc: completedSaleData.customerNrc,
                       customerGiro: completedSaleData.customerGiro,
                       customerAddress: completedSaleData.customerAddress,
+                      customerPhone: completedSaleData.customerPhone,
+                      customerEmail: completedSaleData.customerEmail,
+                      codigoGeneracion: completedSaleData.codigoGeneracion || undefined,
+                      numeroControl: completedSaleData.numeroControl || undefined,
+                      selloRecibido: completedSaleData.selloRecibido || undefined,
+                      fecEmi: completedSaleData.fecEmi || undefined,
+                      horEmi: completedSaleData.horEmi || undefined,
+                      ambiente: completedSaleData.ambiente || '00',
                       sellerName: appUsersList.find((u) => u.email === selectedSellerEmail)?.full_name || selectedSellerEmail,
                       paymentMethod: completedSaleData.paymentMethod || paymentMethod,
                       creditDays: completedSaleData.creditDays,
@@ -9761,8 +9810,20 @@ export default function BillingPage() {
                     docType: completedSaleData.docType,
                     customerName: completedSaleData.customerName,
                     customerEmail: completedSaleData.customerEmail || 'cliente@empresa.com.sv',
+                    customerNit: completedSaleData.customerNit,
+                    customerNrc: completedSaleData.customerNrc,
+                    customerGiro: completedSaleData.customerGiro,
+                    customerAddress: completedSaleData.customerAddress,
+                    customerPhone: completedSaleData.customerPhone,
+                    codigoGeneracion: completedSaleData.codigoGeneracion,
+                    numeroControl: completedSaleData.numeroControl,
+                    selloRecibido: completedSaleData.selloRecibido,
+                    fecEmi: completedSaleData.fecEmi,
+                    horEmi: completedSaleData.horEmi,
+                    ambiente: completedSaleData.ambiente || '00',
+                    dteJson: completedSaleData.dteJson,
                     total: completedSaleData.total,
-                    paymentMethod: paymentMethod,
+                    paymentMethod: completedSaleData.paymentMethod || paymentMethod,
                     timestamp: new Date().toISOString(),
                     items: completedSaleData.items.map((i: any) => ({
                       sku: i.sku || 'ITEM',

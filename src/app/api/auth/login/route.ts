@@ -51,14 +51,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const isProd = process.env.NODE_ENV === 'production';
+    const forwardedProto = (req.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+    const isHttps = forwardedProto === 'https' || req.nextUrl.protocol === 'https:';
     const pendingCookies: Array<{ name: string; value: string; options?: any }> = [];
 
     const supabaseSsr = createServerClient(supabaseUrl, supabaseAnonKey, {
       cookieOptions: {
         path: '/',
         sameSite: 'lax',
-        secure: isProd,
+        secure: isHttps,
         maxAge: SESSION_MAX_AGE_SECONDS,
       },
       cookies: {
@@ -123,23 +124,27 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Aplicar cookies SSR de Supabase (SameSite=Lax, Secure, expiración 12h)
+    // Aplicar cookies SSR de Supabase (SameSite=Lax, Secure en HTTPS, expiración 12h)
     pendingCookies.forEach(({ name, value, options }) => {
       res.cookies.set(name, value, {
         ...options,
         path: '/',
         sameSite: 'lax',
-        secure: isProd,
+        secure: isHttps,
         maxAge: options?.maxAge ?? SESSION_MAX_AGE_SECONDS,
       });
     });
 
     // Emitir cookie HttpOnly estricta firmada en servidor (Regla 3)
-    attachHttpOnlySessionCookie(res, {
-      uid: data.user.id,
-      email: cleanEmail,
-      role: resolvedRole,
-    });
+    attachHttpOnlySessionCookie(
+      res,
+      {
+        uid: data.user.id,
+        email: cleanEmail,
+        role: resolvedRole,
+      },
+      isHttps
+    );
 
     return res;
   } catch (err: any) {

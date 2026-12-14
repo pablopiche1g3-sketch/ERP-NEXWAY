@@ -80,8 +80,11 @@ const BLOCK_PALETTE: Array<{ type: VisualBlockType; label: string; icon: React.C
 const QUICK_VARS = [
   '{{empresa}}',
   '{{fecha}}',
-  '{{numero}}',
+  '{{numero_control}}',
+  '{{codigo_generacion}}',
+  '{{sello_mh}}',
   '{{cliente}}',
+  '{{cliente_nit}}',
   '{{forma_pago}}',
   '{{observaciones}}',
 ];

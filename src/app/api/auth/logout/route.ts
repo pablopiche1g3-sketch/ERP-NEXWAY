@@ -8,7 +8,8 @@ import {
 export async function POST(req: NextRequest) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-  const isProd = process.env.NODE_ENV === 'production';
+  const forwardedProto = (req.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+  const isHttps = forwardedProto === 'https' || req.nextUrl.protocol === 'https:';
   const pendingCookies: Array<{ name: string; value: string; options?: any }> = [];
 
   try {
@@ -54,7 +55,7 @@ export async function POST(req: NextRequest) {
       ...options,
       path: '/',
       sameSite: 'lax',
-      secure: isProd,
+      secure: isHttps,
       maxAge: 0,
     });
   });
@@ -65,14 +66,14 @@ export async function POST(req: NextRequest) {
       res.cookies.set(c.name, '', {
         path: '/',
         sameSite: 'lax',
-        secure: isProd,
+        secure: isHttps,
         maxAge: 0,
       });
     }
   });
 
   // Limpiar cookie HttpOnly firmada del servidor
-  clearHttpOnlySessionCookie(res);
+  clearHttpOnlySessionCookie(res, isHttps);
 
   return res;
 }

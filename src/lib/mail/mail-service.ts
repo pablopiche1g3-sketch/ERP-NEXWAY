@@ -1065,6 +1065,115 @@ export async function downloadResendAttachmentBuffer(
 }
 
 /**
+ * Descarga un adjunto recibido por Brevo Inbound Parsing usando su `DownloadToken`.
+ * Documentación Brevo: GET /v3/inbound/attachments/{downloadToken}
+ */
+export async function downloadBrevoInboundAttachmentBuffer(
+  downloadToken: string
+): Promise<Buffer | null> {
+  const env = getMailPlatformEnv();
+  const cleanToken = String(downloadToken || '').trim();
+  if (!env.brevoApiKey || !cleanToken) return null;
+
+  try {
+    const res = await fetch(
+      `https://api.brevo.com/v3/inbound/attachments/${encodeURIComponent(cleanToken)}`,
+      {
+        headers: {
+          'api-key': env.brevoApiKey,
+          Accept: '*/*',
+        },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(15000),
+      }
+    );
+    if (!res.ok) return null;
+    const arrBuf = await res.arrayBuffer();
+    return Buffer.from(arrBuf);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extrae archivos `.json` de un Buffer `.zip` en memoria sin dependencias externas
+ * (soporta métodos STORE=0 y DEFLATE=8 con límite anti-zip-bomb de 5 MB por archivo).
+ */
+export function extractJsonFilesFromZipBuffer(
+  zipBuf: Buffer
+): Array<{ filename: string; content: string }> {
+  const results: Array<{ filename: string; content: string }> = [];
+  if (!zipBuf || zipBuf.length < 30) return results;
+
+  const MAX_ENTRIES = 12;
+  const MAX_UNCOMPRESSED_BYTES = 5 * 1024 * 1024;
+
+  // Buscar firma End of Central Directory (0x06054b50) desde el final del archivo
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, zipBuf.length - 65557);
+  for (let i = zipBuf.length - 22; i >= minOffset; i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+
+  if (eocdOffset >= 0) {
+    const totalEntries = Math.min(zipBuf.readUInt16LE(eocdOffset + 10), MAX_ENTRIES);
+    const centralDirOffset = zipBuf.readUInt32LE(eocdOffset + 16);
+    let pos = centralDirOffset;
+
+    for (let idx = 0; idx < totalEntries && pos + 46 <= zipBuf.length; idx++) {
+      if (zipBuf.readUInt32LE(pos) !== 0x02014b50) break;
+      const compressionMethod = zipBuf.readUInt16LE(pos + 10);
+      const compressedSize = zipBuf.readUInt32LE(pos + 20);
+      const uncompressedSize = zipBuf.readUInt32LE(pos + 24);
+      const nameLen = zipBuf.readUInt16LE(pos + 28);
+      const extraLen = zipBuf.readUInt16LE(pos + 30);
+      const commentLen = zipBuf.readUInt16LE(pos + 32);
+      const localHeaderOffset = zipBuf.readUInt32LE(pos + 42);
+
+      const entryName = zipBuf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+      pos += 46 + nameLen + extraLen + commentLen;
+
+      if (
+        !entryName.toLowerCase().endsWith('.json') ||
+        entryName.includes('__MACOSX/') ||
+        uncompressedSize > MAX_UNCOMPRESSED_BYTES ||
+        localHeaderOffset + 30 > zipBuf.length
+      ) {
+        continue;
+      }
+
+      if (zipBuf.readUInt32LE(localHeaderOffset) !== 0x04034b50) continue;
+      const lNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26);
+      const lExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+      const dataEnd = dataStart + compressedSize;
+      if (dataEnd > zipBuf.length) continue;
+
+      const slice = zipBuf.subarray(dataStart, dataEnd);
+      try {
+        let raw: Buffer | null = null;
+        if (compressionMethod === 0) {
+          raw = slice;
+        } else if (compressionMethod === 8) {
+          raw = zlib.inflateRawSync(slice, { maxOutputLength: MAX_UNCOMPRESSED_BYTES });
+        }
+        if (raw && raw.length > 0) {
+          const cleanName = entryName.split('/').pop() || 'dte.json';
+          results.push({ filename: cleanName, content: raw.toString('utf8') });
+        }
+      } catch {
+        // Ignorar entrada dañada o método no soportado
+      }
+    }
+  }
+
+  return results;
+}
+
+/**
  * Resuelve a qué tenant_id pertenece un correo destinatario (ej. compras.ferreteria@inbound.dominio.com).
  */
 export async function resolveTenantByInboundRecipients(

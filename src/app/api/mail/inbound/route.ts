@@ -7,7 +7,9 @@ import {
   resolveTenantIdForUser,
 } from '@/lib/tenant-plan-server';
 import {
+  downloadBrevoInboundAttachmentBuffer,
   downloadResendAttachmentBuffer,
+  extractJsonFilesFromZipBuffer,
   fetchResendReceivedAttachments,
   getMailPlatformEnv,
   incrementTenantEmailUsageServer,
@@ -203,7 +205,15 @@ export async function POST(req: NextRequest) {
       let jsonFilename = String(body?.jsonFilename || 'DTE_PROVEEDOR_DEMO.json');
       if (typeof body?.jsonText === 'string' && body.jsonText.trim()) {
         jsonText = body.jsonText;
-      } else {
+      } else if (typeof body?.zipBase64 === 'string' && body.zipBase64.trim()) {
+        const extracted = extractJsonFilesFromZipBuffer(Buffer.from(body.zipBase64, 'base64'));
+        if (extracted.length > 0) {
+          jsonText = extracted[0].content;
+          jsonFilename = extracted[0].filename;
+        }
+      }
+
+      if (!jsonText) {
         const randNum = String(Math.floor(100000 + Math.random() * 900000));
         const codGen = `SIM-${Date.now().toString(16).toUpperCase()}-4A9B-8C7D-${randNum}ABCDEF`;
         const demoDte = {
@@ -289,7 +299,119 @@ export async function POST(req: NextRequest) {
     }
 
     // =========================================================================
-    // RUTA B: Webhook Real de Resend (`email.received`)
+    // RUTA B1: Webhook Real de Brevo Inbound Parsing (`{ items: [...] }`)
+    // Recibe .json directos, .zip con .json interno y .pdf del proveedor
+    // =========================================================================
+    if (Array.isArray(body?.items) && body.items.length > 0) {
+      const brevoSecret = (process.env.BREVO_INBOUND_WEBHOOK_SECRET || '').trim();
+      if (brevoSecret) {
+        const incomingSecret =
+          req.headers.get('x-brevo-webhook-secret') ||
+          req.nextUrl.searchParams.get('secret') ||
+          '';
+        if (incomingSecret !== brevoSecret) {
+          return NextResponse.json(
+            { ok: false, error: 'Secreto de webhook Brevo Inbound inválido.' },
+            { status: 401 }
+          );
+        }
+      }
+
+      const processedResults: any[] = [];
+      for (const item of body.items) {
+        const toAddrs: string[] = [
+          ...(Array.isArray(item?.To) ? item.To : []),
+          ...(Array.isArray(item?.Cc) ? item.Cc : []),
+        ]
+          .map((r: any) => String(r?.Address || r?.address || r || '').trim())
+          .filter(Boolean);
+
+        const tenantMatch = await resolveTenantByInboundRecipients(toAddrs);
+        if (!tenantMatch) continue;
+
+        const fromEmail = String(
+          item?.From?.Address || item?.From?.address || item?.From || 'proveedor@externo.com'
+        ).trim();
+        const subject = String(item?.Subject || '(Sin asunto)').trim();
+        const emailId = String(item?.MessageId || item?.Uuid?.[0] || `brevo-${Date.now()}`).trim();
+        const rawAttachments: any[] = Array.isArray(item?.Attachments) ? item.Attachments : [];
+
+        const jsonCandidates: Array<{ filename: string; content: string }> = [];
+        let pdfAttachmentMeta: { filename: string; token: string } | null = null;
+
+        for (const att of rawAttachments) {
+          const attName = String(att?.Name || att?.name || 'adjunto').trim();
+          const attLower = attName.toLowerCase();
+          const attType = String(att?.ContentType || att?.contentType || '').toLowerCase();
+          const token = String(att?.DownloadToken || att?.downloadToken || '').trim();
+          if (!token) continue;
+
+          if (!pdfAttachmentMeta && (attLower.endsWith('.pdf') || attType.includes('pdf'))) {
+            pdfAttachmentMeta = { filename: attName, token };
+            continue;
+          }
+
+          if (attLower.endsWith('.json') || attType.includes('json')) {
+            const buf = await downloadBrevoInboundAttachmentBuffer(token);
+            if (buf && buf.length > 0) {
+              jsonCandidates.push({ filename: attName, content: buf.toString('utf8') });
+            }
+            continue;
+          }
+
+          if (attLower.endsWith('.zip') || attType.includes('zip')) {
+            const zipBuf = await downloadBrevoInboundAttachmentBuffer(token);
+            if (zipBuf && zipBuf.length > 0) {
+              const extracted = extractJsonFilesFromZipBuffer(zipBuf);
+              jsonCandidates.push(...extracted);
+            }
+          }
+        }
+
+        if (jsonCandidates.length === 0) continue;
+
+        const { plan } = await getTenantPlanAndUsageServer(tenantMatch.tenantId);
+        let pdfBuffer: Buffer | null = null;
+        if (pdfAttachmentMeta && plan.cloud_storage_enabled && plan.storage_limit_mb > 0) {
+          pdfBuffer = await downloadBrevoInboundAttachmentBuffer(pdfAttachmentMeta.token);
+        }
+
+        for (const candidate of jsonCandidates) {
+          const saved = await persistInboundDteRecord({
+            tenantId: tenantMatch.tenantId,
+            inboundAlias: tenantMatch.alias,
+            providerEmailId: emailId,
+            fromEmail,
+            subject,
+            jsonText: candidate.content,
+            jsonFilename: candidate.filename,
+            pdfFilename: pdfAttachmentMeta?.filename,
+            pdfBuffer,
+          });
+          if (saved.valid) {
+            processedResults.push({
+              provider: 'brevo_inbound',
+              tenantId: tenantMatch.tenantId,
+              id: saved.id,
+              duplicate: saved.duplicate,
+              codigo_generacion: saved.dte.codigo_generacion,
+              pdfStoredInCloud: Boolean(saved.pdfStoragePath),
+            });
+          }
+        }
+      }
+
+      return NextResponse.json({
+        ok: true,
+        provider: 'brevo_inbound',
+        processedCount: processedResults.length,
+        ignored: processedResults.length === 0,
+        items: processedResults,
+      });
+    }
+
+    // =========================================================================
+    // RUTA B2: Webhook Real de Resend (`email.received`)
     // =========================================================================
     if (env.webhookSecret) {
       const validSig = verifyResendWebhookSignature(rawBody, req.headers, env.webhookSecret);
@@ -343,14 +465,18 @@ export async function POST(req: NextRequest) {
       a.filename.toLowerCase().endsWith('.json') ||
       String(a.content_type || '').toLowerCase().includes('json')
     );
+    const zipAttachments = attachments.filter((a) =>
+      a.filename.toLowerCase().endsWith('.zip') ||
+      String(a.content_type || '').toLowerCase().includes('zip')
+    );
 
-    // 3. Filtro anti-spam: descartar correos sin .json fiscal
-    if (jsonAttachments.length === 0) {
+    // 3. Filtro anti-spam: descartar correos sin .json ni .zip fiscal
+    if (jsonAttachments.length === 0 && zipAttachments.length === 0) {
       return NextResponse.json({
         ok: true,
         ignored: true,
         spamFiltered: true,
-        reason: 'Correo sin adjunto .json DTE (descartado como correo no fiscal / spam).',
+        reason: 'Correo sin adjunto .json o .zip DTE (descartado como correo no fiscal / spam).',
       });
     }
 
@@ -367,19 +493,30 @@ export async function POST(req: NextRequest) {
       pdfBuffer = await downloadResendAttachmentBuffer(emailId, pdfAttachment);
     }
 
-    const processedResults: any[] = [];
+    const jsonEntries: Array<{ filename: string; content: string }> = [];
     for (const jsonAtt of jsonAttachments) {
       const jsonBuf = await downloadResendAttachmentBuffer(emailId, jsonAtt);
-      if (!jsonBuf) continue;
-      const jsonText = jsonBuf.toString('utf8');
+      if (jsonBuf && jsonBuf.length > 0) {
+        jsonEntries.push({ filename: jsonAtt.filename, content: jsonBuf.toString('utf8') });
+      }
+    }
+    for (const zipAtt of zipAttachments) {
+      const zipBuf = await downloadResendAttachmentBuffer(emailId, zipAtt);
+      if (zipBuf && zipBuf.length > 0) {
+        jsonEntries.push(...extractJsonFilesFromZipBuffer(zipBuf));
+      }
+    }
+
+    const processedResults: any[] = [];
+    for (const entry of jsonEntries) {
       const saved = await persistInboundDteRecord({
         tenantId: tenantMatch.tenantId,
         inboundAlias: tenantMatch.alias,
         providerEmailId: emailId,
         fromEmail,
         subject,
-        jsonText,
-        jsonFilename: jsonAtt.filename,
+        jsonText: entry.content,
+        jsonFilename: entry.filename,
         pdfFilename: pdfAttachment?.filename,
         pdfBuffer,
       });

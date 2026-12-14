@@ -62,15 +62,13 @@ export default function LoginForm() {
         throw new Error(data?.error || "Credenciales inválidas.")
       }
 
-      // Sincronizar estado reactivo del cliente SSR desde las cookies establecidas por el servidor
-      await supabase.auth.getSession()
-
       toast({
         title: "Acceso Seguro Verificado",
-        description: "Sesión iniciada correctamente.",
+        description: "Ingresando a NexWay ERP...",
       })
-      router.refresh()
-      router.push("/")
+
+      // Navegación completa para que SupabaseAuthProvider y Middleware hidraten las nuevas cookies sin rebote
+      window.location.assign("/")
     } catch (error: any) {
       setAuthError(error?.message || "No se pudo iniciar sesión.")
     } finally {
@@ -339,7 +337,7 @@ export default function LoginForm() {
               <Input
                 type="password"
                 autoComplete="new-password"
-                placeholder="Mín. 8 (Operativos) / 12 (Admin o Encargado)"
+                placeholder="Mín. 6 caracteres"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 disabled={isLoading}
@@ -361,7 +359,7 @@ export default function LoginForm() {
                 className="h-10 rounded-xl text-xs"
               />
               <p className="text-[10.5px] text-muted-foreground leading-snug pt-0.5">
-                Política: 8+ caracteres para roles operativos y 12+ caracteres para Admin/Encargado (con letra, número y bloqueo de claves filtradas).
+                Mínimo 6 caracteres.
               </p>
             </div>
 
