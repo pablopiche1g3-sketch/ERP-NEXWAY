@@ -5,6 +5,8 @@ import { supabase } from '@/supabase/client';
 import { useUser } from '@/supabase/use-user';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { useToast } from '@/hooks/use-toast';
+import { ToastAction } from '@/components/ui/toast';
+import { getAuthHeadersClient } from '@/lib/mail/client-mail';
 import {
   canUserSeeThread,
   createInboxThread,
@@ -26,9 +28,17 @@ import {
 
 export type InboxDrawerTab = 'APROBACION' | 'BODEGA' | 'CONSULTA';
 
+export interface InboxDirectoryUser {
+  email: string;
+  name: string;
+  role: string;
+}
+
 interface InboxContextValue {
   threads: InboxThreadRecord[];
   visibleThreads: InboxThreadRecord[];
+  directoryUsers: InboxDirectoryUser[];
+  currentUserEmail: string;
   loading: boolean;
   tableMissing: boolean;
   isOpen: boolean;
@@ -56,6 +66,7 @@ interface InboxContextValue {
   setActiveTab: (tab: InboxDrawerTab) => void;
   selectThread: (threadId: string | null) => void;
   openEntityThread: (input: OpenEntityThreadInput) => void;
+  openDirectCompose: (preset?: Partial<OpenEntityThreadInput>) => void;
   clearComposeDraft: () => void;
   refreshInbox: () => Promise<void>;
 
@@ -96,6 +107,7 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
   }, [user, userEmail]);
 
   const [threads, setThreads] = useState<InboxThreadRecord[]>([]);
+  const [directoryUsers, setDirectoryUsers] = useState<InboxDirectoryUser[]>([]);
   const [readsMap, setReadsMap] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [tableMissing, setTableMissing] = useState(false);
@@ -152,6 +164,65 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
     if (!userEmail) return;
     refreshInbox();
   }, [userEmail, refreshInbox]);
+
+  // Cargar directorio liviano de usuarios activos para selección directa y menciones @usuario
+  useEffect(() => {
+    if (!userEmail) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const headers = await getAuthHeadersClient();
+        const res = await fetch('/api/users/create', { headers, cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          const rawList: any[] = Array.isArray(data?.users) ? data.users : [];
+          const mapped: InboxDirectoryUser[] = rawList
+            .filter((u) => {
+              const st = String(u?.status || u?.permissions?.status || 'ACTIVO').toUpperCase();
+              return Boolean(u?.email) && st !== 'INACTIVO' && st !== 'SUSPENDED';
+            })
+            .map((u) => ({
+              email: String(u.email).toLowerCase().trim(),
+              name:
+                String(u.full_name || u.name || '').trim() ||
+                String(u.email).split('@')[0].replace(/[._-]+/g, ' '),
+              role: String(u.role || 'operativo').toUpperCase(),
+            }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+          if (!cancelled && mapped.length > 0) {
+            setDirectoryUsers(mapped);
+            return;
+          }
+        }
+      } catch {
+        // fallback a system_config abajo
+      }
+
+      try {
+        const { data: cfg } = await supabase
+          .from('system_config')
+          .select('value')
+          .eq('key', 'app_users_registry')
+          .maybeSingle();
+        if (!cancelled && Array.isArray(cfg?.value)) {
+          const mapped: InboxDirectoryUser[] = (cfg.value as any[])
+            .filter((u) => u?.email && String(u?.status || 'ACTIVO').toUpperCase() !== 'INACTIVO')
+            .map((u) => ({
+              email: String(u.email).toLowerCase().trim(),
+              name: String(u.full_name || u.name || u.email.split('@')[0]).trim(),
+              role: String(u.role || 'operativo').toUpperCase(),
+            }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+          setDirectoryUsers(mapped);
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userEmail]);
 
   const selectedThreadIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -217,18 +288,37 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
             rec.created_by_email.toLowerCase().trim() !== userEmail &&
             canUserSeeThread({ thread: rec, userEmail, role, isAdmin, assignedWarehouseId })
           ) {
+            const isDirectToMe =
+              Boolean(rec.target_user_email) &&
+              rec.target_user_email?.toLowerCase().trim() === userEmail;
             const isUrgent = rec.priority === 'URGENTE' || rec.category === 'APROBACION';
-            if (isUrgent && !soundMutedRef.current) {
+            if ((isUrgent || isDirectToMe) && !soundMutedRef.current) {
               playUrgentInboxChime();
             }
             toast({
+              variant: isUrgent ? 'warning' : 'info',
               title:
                 rec.priority === 'URGENTE'
-                  ? `🚨 URGENTE en Mi Buzón · ${rec.entity_label}`
+                  ? `URGENTE en Mi Buzón · ${rec.entity_label}`
                   : rec.category === 'APROBACION'
-                  ? `🔐 Solicitud de Aprobación · ${rec.entity_label}`
-                  : `💬 Nuevo aviso · ${rec.entity_label}`,
+                  ? `Solicitud de Aprobación · ${rec.entity_label}`
+                  : isDirectToMe
+                  ? `Mensaje directo de ${rec.created_by_name}`
+                  : `Nuevo aviso · ${rec.entity_label}`,
               description: `${rec.created_by_name}: ${rec.last_message_preview || rec.subject}`,
+              action: (
+                <ToastAction
+                  altText="Abrir hilo"
+                  onClick={() => {
+                    setActiveTab(rec.category);
+                    setComposeDraft(null);
+                    setSelectedThreadId(rec.id);
+                    setIsOpen(true);
+                  }}
+                >
+                  Abrir hilo
+                </ToastAction>
+              ),
             });
           }
         }
@@ -387,6 +477,26 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
     [threads]
   );
 
+  const openDirectCompose = useCallback((preset?: Partial<OpenEntityThreadInput>) => {
+    const cat: InboxCategory = preset?.category || 'CONSULTA';
+    setActiveTab(cat);
+    setSelectedThreadId(null);
+    setComposeDraft({
+      entityType: preset?.entityType || 'MODULO_INICIO',
+      entityId: preset?.entityId || `consulta-${Date.now()}`,
+      entityLabel: preset?.entityLabel || 'Consulta Operativa Interna',
+      entityRoute: preset?.entityRoute || '/',
+      category: cat,
+      priority: preset?.priority || 'NORMAL',
+      targetArea: preset?.targetArea || (cat === 'BODEGA' ? 'BODEGA' : cat === 'APROBACION' ? 'GERENCIA' : 'LOGISTICA'),
+      targetUserEmail: preset?.targetUserEmail || null,
+      subject: preset?.subject || '',
+      initialMessage: preset?.initialMessage || '',
+      summaryPayload: preset?.summaryPayload || {},
+    });
+    setIsOpen(true);
+  }, []);
+
   const clearComposeDraft = useCallback(() => setComposeDraft(null), []);
 
   const submitNewThread = useCallback(
@@ -518,6 +628,8 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
       value={{
         threads,
         visibleThreads,
+        directoryUsers,
+        currentUserEmail: userEmail,
         loading,
         tableMissing,
         isOpen,
@@ -541,6 +653,7 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
         setActiveTab,
         selectThread,
         openEntityThread,
+        openDirectCompose,
         clearComposeDraft,
         refreshInbox,
         submitNewThread,

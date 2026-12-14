@@ -1,29 +1,33 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
   ArrowLeft,
+  AtSign,
   Check,
+  CheckCheck,
   CheckCircle2,
   Clock,
   ExternalLink,
   Inbox,
   KeyRound,
   MessageSquare,
-  Package,
+  MessageSquarePlus,
   RefreshCw,
   RotateCcw,
   Send,
   ShieldCheck,
   Truck,
+  User,
+  Users,
   Volume2,
   VolumeX,
   X,
   XCircle,
 } from 'lucide-react';
-import { useInbox, type InboxDrawerTab } from '@/contexts/InboxContext';
+import { useInbox, type InboxDirectoryUser, type InboxDrawerTab } from '@/contexts/InboxContext';
 import { useUser } from '@/supabase/use-user';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -47,7 +51,7 @@ import {
 } from '@/lib/contextual-inbox';
 
 const STORE_TO_WAREHOUSE_CHIPS = [
-  '🚨 Cliente esperando en mostrador (Urgente)',
+  'Cliente esperando en mostrador (Urgente)',
   '¿Confirmas existencia física disponible ahora?',
   '¿Ya viene en camino este traslado?',
   'Necesito confirmar presentación / alternativa',
@@ -71,11 +75,81 @@ const STATUS_BADGE_MAP: Record<InboxThreadStatus, { label: string; cls: string }
   RESUELTO: { label: 'Resuelto ✓', cls: 'bg-slate-500/20 text-slate-600 dark:text-slate-300 border-slate-500/30' },
 };
 
+function getInitials(name?: string | null): string {
+  const parts = String(name || 'U')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'U';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+function getRoleAvatarTone(role?: string | null): string {
+  const r = String(role || '').toLowerCase();
+  if (r.includes('admin') || r.includes('geren')) return 'bg-indigo-600 text-white';
+  if (r.includes('bodeg') || r.includes('moto')) return 'bg-amber-600 text-white';
+  if (r.includes('caj') || r.includes('vend')) return 'bg-sky-600 text-white';
+  if (r.includes('encarg') || r.includes('super')) return 'bg-violet-600 text-white';
+  return 'bg-slate-600 text-white';
+}
+
+function formatDayDivider(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+  if (sameDay(d, now)) return 'Hoy';
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (sameDay(d, yesterday)) return 'Ayer';
+  return d.toLocaleDateString('es-SV', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function renderMessageWithMentions(body: string, isOwn: boolean): React.ReactNode {
+  const tokens = String(body || '').split(/(@[A-Za-zÁÉÍÓÚÑáéíóúñ0-9._-]+)/g);
+  return tokens.map((tok, idx) => {
+    if (tok.startsWith('@') && tok.length > 1) {
+      return (
+        <span
+          key={idx}
+          className={`inline-block font-bold px-1 py-0.2 rounded ${
+            isOwn
+              ? 'bg-white/20 text-white'
+              : 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+          }`}
+        >
+          {tok}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{tok}</React.Fragment>;
+  });
+}
+
+function detectActiveMentionQuery(text: string): string | null {
+  const match = text.match(/(?:^|\s)@([^\s@]{0,24})$/);
+  return match ? match[1] : null;
+}
+
+function applyMentionReplacement(text: string, userName: string): string {
+  const cleanHandle = userName.trim().split(/\s+/).slice(0, 2).join('.');
+  if (/(?:^|\s)@([^\s@]{0,24})$/.test(text)) {
+    return text.replace(/@([^\s@]{0,24})$/, `@${cleanHandle} `);
+  }
+  const spacer = text.length > 0 && !text.endsWith(' ') ? ' ' : '';
+  return `${text}${spacer}@${cleanHandle} `;
+}
+
 export function GlobalInboxDrawer() {
   const router = useRouter();
   const { role, isAdmin } = useUser();
   const {
     visibleThreads,
+    directoryUsers,
+    currentUserEmail,
     loading,
     tableMissing,
     isOpen,
@@ -95,6 +169,7 @@ export function GlobalInboxDrawer() {
     closeInbox,
     setActiveTab,
     selectThread,
+    openDirectCompose,
     clearComposeDraft,
     refreshInbox,
     submitNewThread,
@@ -106,15 +181,19 @@ export function GlobalInboxDrawer() {
   const [historySearch, setHistorySearch] = useState('');
   const [viewAllHistory, setViewAllHistory] = useState(false);
 
-  // Estado del compositor contextual
+  // Estado del compositor contextual / directo
   const [draftArea, setDraftArea] = useState<InboxTargetArea>('BODEGA');
+  const [draftTargetUser, setDraftTargetUser] = useState<string>('__AREA_ALL__');
   const [draftPriority, setDraftPriority] = useState<InboxPriority>('NORMAL');
+  const [draftSubject, setDraftSubject] = useState('');
   const [draftText, setDraftText] = useState('');
   const [sendingDraft, setSendingDraft] = useState(false);
 
   // Estado de respuesta dentro del hilo abierto
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
+  const [showReplyMentionPicker, setShowReplyMentionPicker] = useState(false);
+  const [showDraftMentionPicker, setShowDraftMentionPicker] = useState(false);
 
   // Estado para tarjeta de aprobación con PIN
   const [approvalActionMode, setApprovalActionMode] = useState<'APPROVE' | 'REQUEST_FIX' | 'REJECT' | null>(null);
@@ -122,7 +201,24 @@ export function GlobalInboxDrawer() {
   const [approvalNote, setApprovalNote] = useState('');
   const [submittingApproval, setSubmittingApproval] = useState(false);
 
-  React.useEffect(() => {
+  const [compactFab, setCompactFab] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const userByEmailMap = useMemo(() => {
+    const map: Record<string, InboxDirectoryUser> = {};
+    directoryUsers.forEach((u) => {
+      map[u.email.toLowerCase().trim()] = u;
+    });
+    return map;
+  }, [directoryUsers]);
+
+  const selectableRecipients = useMemo(
+    () => directoryUsers.filter((u) => u.email.toLowerCase().trim() !== currentUserEmail),
+    [directoryUsers, currentUserEmail]
+  );
+
+  useEffect(() => {
     if (!composeDraft) return;
     setDraftArea(
       composeDraft.targetArea ||
@@ -132,16 +228,46 @@ export function GlobalInboxDrawer() {
           ? 'GERENCIA'
           : 'LOGISTICA')
     );
+    setDraftTargetUser(composeDraft.targetUserEmail || '__AREA_ALL__');
     setDraftPriority(composeDraft.priority || 'NORMAL');
+    setDraftSubject(composeDraft.subject || '');
     setDraftText(composeDraft.initialMessage || '');
+    setShowDraftMentionPicker(false);
   }, [composeDraft]);
 
-  React.useEffect(() => {
+  useEffect(() => {
     setApprovalActionMode(null);
     setApprovalPin('');
     setApprovalNote('');
     setReplyText('');
+    setShowReplyMentionPicker(false);
   }, [selectedThread?.id]);
+
+  // Auto-scroll suave al último mensaje del chat
+  useEffect(() => {
+    if (selectedThread && messagesEndRef.current) {
+      messagesEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [selectedThread?.id, messages.length]);
+
+  const replyMentionQuery = detectActiveMentionQuery(replyText);
+  const draftMentionQuery = detectActiveMentionQuery(draftText);
+
+  const replyMentionCandidates = useMemo(() => {
+    if (replyMentionQuery === null && !showReplyMentionPicker) return [];
+    const q = (replyMentionQuery || '').toLowerCase();
+    return directoryUsers
+      .filter((u) => !q || u.name.toLowerCase().includes(q) || u.role.toLowerCase().includes(q) || u.email.includes(q))
+      .slice(0, 6);
+  }, [directoryUsers, replyMentionQuery, showReplyMentionPicker]);
+
+  const draftMentionCandidates = useMemo(() => {
+    if (draftMentionQuery === null && !showDraftMentionPicker) return [];
+    const q = (draftMentionQuery || '').toLowerCase();
+    return directoryUsers
+      .filter((u) => !q || u.name.toLowerCase().includes(q) || u.role.toLowerCase().includes(q) || u.email.includes(q))
+      .slice(0, 6);
+  }, [directoryUsers, draftMentionQuery, showDraftMentionPicker]);
 
   const tabThreads = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
@@ -151,15 +277,19 @@ export function GlobalInboxDrawer() {
         if (!showResolved && isThreadClosed(t.status)) return false;
       }
       if (!q) return true;
+      const targetUserName = t.target_user_email
+        ? userByEmailMap[t.target_user_email.toLowerCase()]?.name || t.target_user_email
+        : '';
       return (
         String(t.entity_label || '').toLowerCase().includes(q) ||
         String(t.subject || '').toLowerCase().includes(q) ||
         String(t.last_message_preview || '').toLowerCase().includes(q) ||
         String(t.created_by_name || '').toLowerCase().includes(q) ||
-        String(t.target_area || '').toLowerCase().includes(q)
+        String(t.target_area || '').toLowerCase().includes(q) ||
+        targetUserName.toLowerCase().includes(q)
       );
     });
-  }, [visibleThreads, activeTab, showResolved, viewAllHistory, historySearch]);
+  }, [visibleThreads, activeTab, showResolved, viewAllHistory, historySearch, userByEmailMap]);
 
   const handleNavigateEntity = (route: string) => {
     if (!route) return;
@@ -173,14 +303,26 @@ export function GlobalInboxDrawer() {
     if (!cleanText) return;
     setSendingDraft(true);
     try {
+      const targetEmail =
+        draftTargetUser && draftTargetUser !== '__AREA_ALL__' ? draftTargetUser : null;
+      const finalLabel =
+        draftSubject.trim() ||
+        (composeDraft.entityLabel === 'Consulta Operativa Interna' && targetEmail
+          ? `Consulta directa · ${userByEmailMap[targetEmail]?.name || targetEmail.split('@')[0]}`
+          : composeDraft.entityLabel);
+
       await submitNewThread({
         ...composeDraft,
+        entityLabel: finalLabel,
         targetArea: draftArea,
+        targetUserEmail: targetEmail,
         priority: draftPriority,
-        subject: composeDraft.subject || `${composeDraft.entityLabel} — ${cleanText.slice(0, 60)}`,
+        subject: draftSubject.trim() || `${finalLabel} — ${cleanText.slice(0, 60)}`,
         initialMessage: cleanText,
       });
       setDraftText('');
+      setDraftSubject('');
+      setShowDraftMentionPicker(false);
     } finally {
       setSendingDraft(false);
     }
@@ -193,6 +335,7 @@ export function GlobalInboxDrawer() {
     try {
       await replyToThread(selectedThread, replyText.trim());
       setReplyText('');
+      setShowReplyMentionPicker(false);
     } finally {
       setSendingReply(false);
     }
@@ -236,8 +379,6 @@ export function GlobalInboxDrawer() {
     }
   };
 
-  const [compactFab, setCompactFab] = useState(false);
-
   const hasUrgentOpen = useMemo(
     () => visibleThreads.some((t) => !isThreadClosed(t.status) && t.priority === 'URGENTE'),
     [visibleThreads]
@@ -253,7 +394,7 @@ export function GlobalInboxDrawer() {
           <button
             type="button"
             onClick={() => openInbox()}
-            title="Abrir Mi Buzón (Operaciones, Aprobaciones y Notificaciones)"
+            title="Abrir Mi Buzón (Chat Operativo, Bodega y Aprobaciones)"
             className={`group relative flex items-center gap-2 rounded-full shadow-2xl border transition-all active:scale-95 ${
               compactFab ? 'h-12 w-12 justify-center p-0' : 'h-11 px-4'
             } ${
@@ -289,28 +430,44 @@ export function GlobalInboxDrawer() {
         </div>
       )}
 
-      {/* Overlay + Drawer Lateral Derecho */}
+      {/* Overlay + Drawer Lateral Derecho estilo Chat Corporativo */}
       {isOpen && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[2px] animate-in fade-in duration-150">
           <div className="flex-1" onClick={closeInbox} />
           <aside className="w-full max-w-xl h-full bg-card border-l border-border shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-right duration-200">
             {/* Header del Drawer */}
-            <div className="p-4 border-b border-border bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+            <div className="px-4 py-3.5 border-b border-border bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-primary/20 border border-primary/40 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center shrink-0">
                   <Inbox size={18} className="text-sky-400" />
                 </div>
                 <div className="min-w-0">
                   <h2 className="text-sm font-black tracking-tight truncate">
-                    Mi Buzón · Operaciones y Aprobaciones
+                    Mi Buzón · Chat Operativo
                   </h2>
                   <p className="text-[11px] text-slate-400 truncate">
-                    Avisos amarrados a documentos reales en tiempo real
+                    Comunicación por documentos, usuarios y aprobaciones PIN
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
+                {!composeDraft && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() =>
+                      openDirectCompose({
+                        category: activeTab === 'BODEGA' ? 'BODEGA' : 'CONSULTA',
+                      })
+                    }
+                    className="h-8 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold gap-1 mr-1"
+                    title="Nueva consulta a un área o usuario específico"
+                  >
+                    <MessageSquarePlus size={13} />
+                    <span className="hidden sm:inline">Consultar</span>
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="icon"
@@ -346,7 +503,7 @@ export function GlobalInboxDrawer() {
 
             {/* Aviso amigable si falta ejecutar la migración SQL */}
             {tableMissing && (
-              <div className="m-4 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/40 text-xs space-y-1.5">
+              <div className="m-4 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/40 text-xs space-y-1.5 shrink-0">
                 <p className="font-black text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
                   <AlertTriangle size={14} /> Activación de Base de Datos Pendiente
                 </p>
@@ -356,7 +513,7 @@ export function GlobalInboxDrawer() {
               </div>
             )}
 
-            {/* Pestañas Limpias + Historial Completo */}
+            {/* Pestañas Limpias + Historial Completo (cuando estamos en vista lista) */}
             {!selectedThread && !composeDraft && (
               <div className="px-4 pt-3 pb-2.5 border-b border-border bg-muted/20 space-y-2 shrink-0">
                 <div className="grid grid-cols-4 gap-1 bg-muted/60 p-1 rounded-xl border border-border">
@@ -415,7 +572,7 @@ export function GlobalInboxDrawer() {
                   <Input
                     value={historySearch}
                     onChange={(e) => setHistorySearch(e.target.value)}
-                    placeholder="Buscar por módulo, documento o mensaje..."
+                    placeholder="Buscar documento, usuario o mensaje..."
                     className="h-8 text-xs rounded-lg bg-background flex-1"
                   />
                   {!viewAllHistory && (
@@ -431,195 +588,265 @@ export function GlobalInboxDrawer() {
 
                 <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
                   <span>
-                    {tabThreads.length} conversación(es) {viewAllHistory ? 'en historial global' : showResolved ? '(incl. resueltos)' : 'activas'}
+                    {tabThreads.length} conversación(es){' '}
+                    {viewAllHistory ? 'en historial global' : showResolved ? '(incl. resueltos)' : 'activas'}
                   </span>
+                  {selectableRecipients.length > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[10px]">
+                      <Users size={10} /> {directoryUsers.length} usuarios en equipo
+                    </span>
+                  )}
                 </div>
               </div>
             )}
 
-            {/* CONTENIDO DEL DRAWER */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
-              {/* VISTA 1: COMPOSITOR CONTEXTUAL AMARRADO A UN DOCUMENTO */}
-              {composeDraft ? (
-                <div className="space-y-4">
-                  <button
-                    type="button"
-                    onClick={clearComposeDraft}
-                    className="inline-flex items-center gap-1.5 text-xs font-bold text-muted-foreground hover:text-foreground"
-                  >
-                    <ArrowLeft size={14} /> Volver al buzón
-                  </button>
+            {/* =================================================================== */}
+            {/* VISTA 1: COMPOSITOR CONTEXTUAL O CONSULTA DIRECTA A USUARIO / ÁREA  */}
+            {/* =================================================================== */}
+            {composeDraft ? (
+              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                <button
+                  type="button"
+                  onClick={clearComposeDraft}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-muted-foreground hover:text-foreground"
+                >
+                  <ArrowLeft size={14} /> Volver al buzón
+                </button>
 
-                  <div className="p-4 rounded-2xl bg-muted/40 border border-border space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <Badge className="text-[10px] font-black uppercase bg-primary/15 text-primary border-0">
-                        {composeDraft.category === 'APROBACION'
-                          ? '🔐 Solicitud de Verificación / PIN'
-                          : composeDraft.category === 'BODEGA'
-                          ? '🏭 Aviso a Bodega'
-                          : '💬 Consulta sobre Documento'}
-                      </Badge>
-                      <span className="text-[10px] font-mono font-bold text-muted-foreground">
-                        {composeDraft.entityType}
-                      </span>
+                <div className="p-3.5 rounded-2xl bg-muted/40 border border-border space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Badge className="text-[10px] font-black uppercase bg-primary/15 text-primary border-0">
+                      {composeDraft.category === 'APROBACION'
+                        ? 'Solicitud de Verificación / PIN'
+                        : composeDraft.category === 'BODEGA'
+                        ? 'Aviso Operativo a Bodega'
+                        : 'Consulta Operativa / Chat Directo'}
+                    </Badge>
+                    <span className="text-[10px] font-mono font-bold text-muted-foreground">
+                      {composeDraft.entityType}
+                    </span>
+                  </div>
+                  <p className="text-sm font-black text-foreground">{composeDraft.entityLabel}</p>
+                  {composeDraft.summaryPayload && Object.keys(composeDraft.summaryPayload).length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-muted-foreground">
+                      {composeDraft.summaryPayload.amount !== undefined && (
+                        <span className="px-2 py-0.5 rounded-md bg-background border border-border font-mono font-bold text-foreground">
+                          Monto: ${Number(composeDraft.summaryPayload.amount).toFixed(2)}
+                        </span>
+                      )}
+                      {composeDraft.summaryPayload.supplier && (
+                        <span className="px-2 py-0.5 rounded-md bg-background border border-border font-semibold">
+                          Proveedor: {composeDraft.summaryPayload.supplier}
+                        </span>
+                      )}
+                      {composeDraft.summaryPayload.customer && (
+                        <span className="px-2 py-0.5 rounded-md bg-background border border-border font-semibold">
+                          Cliente: {composeDraft.summaryPayload.customer}
+                        </span>
+                      )}
+                      {composeDraft.summaryPayload.sku && (
+                        <span className="px-2 py-0.5 rounded-md bg-background border border-border font-mono font-semibold">
+                          SKU: {composeDraft.summaryPayload.sku}
+                        </span>
+                      )}
                     </div>
-                    <p className="text-sm font-black text-foreground">{composeDraft.entityLabel}</p>
-                    {composeDraft.summaryPayload && Object.keys(composeDraft.summaryPayload).length > 0 && (
-                      <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-muted-foreground">
-                        {composeDraft.summaryPayload.amount !== undefined && (
-                          <span className="px-2 py-0.5 rounded-md bg-background border border-border font-mono font-bold text-foreground">
-                            Monto: ${Number(composeDraft.summaryPayload.amount).toFixed(2)}
-                          </span>
-                        )}
-                        {composeDraft.summaryPayload.supplier && (
-                          <span className="px-2 py-0.5 rounded-md bg-background border border-border font-semibold">
-                            Proveedor: {composeDraft.summaryPayload.supplier}
-                          </span>
-                        )}
-                        {composeDraft.summaryPayload.customer && (
-                          <span className="px-2 py-0.5 rounded-md bg-background border border-border font-semibold">
-                            Cliente: {composeDraft.summaryPayload.customer}
-                          </span>
-                        )}
-                        {composeDraft.summaryPayload.sku && (
-                          <span className="px-2 py-0.5 rounded-md bg-background border border-border font-mono font-semibold">
-                            SKU: {composeDraft.summaryPayload.sku}
-                          </span>
-                        )}
-                      </div>
+                  )}
+                </div>
+
+                {composeDraft.entityLabel === 'Consulta Operativa Interna' && (
+                  <div className="space-y-1">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground">
+                      Asunto / Referencia (Opcional)
+                    </Label>
+                    <Input
+                      value={draftSubject}
+                      onChange={(e) => setDraftSubject(e.target.value)}
+                      placeholder="Ej. Confirmar entrega de pedido #104 o duda de factura"
+                      className="h-9 rounded-xl text-xs"
+                    />
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground">Área Destino</Label>
+                    <Select value={draftArea} onValueChange={(v) => setDraftArea(v as InboxTargetArea)}>
+                      <SelectTrigger className="h-9 rounded-xl text-xs font-bold">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="BODEGA" className="text-xs">@Bodega (Picking / Stock)</SelectItem>
+                        <SelectItem value="LOGISTICA" className="text-xs">@Logística</SelectItem>
+                        <SelectItem value="COMPRAS" className="text-xs">@Compras</SelectItem>
+                        <SelectItem value="CONTABILIDAD" className="text-xs">@Contabilidad</SelectItem>
+                        <SelectItem value="TESORERIA" className="text-xs">@Tesorería (CXP / CXC)</SelectItem>
+                        <SelectItem value="GERENCIA" className="text-xs">@Gerencia (Aprobaciones)</SelectItem>
+                        <SelectItem value="CAJA" className="text-xs">@Caja / Mostrador</SelectItem>
+                        <SelectItem value="CRM" className="text-xs">@CRM / Comercial</SelectItem>
+                        <SelectItem value="VENTAS" className="text-xs">@Ventas / Cotizaciones</SelectItem>
+                        <SelectItem value="RRHH" className="text-xs">@RRHH / Nómina</SelectItem>
+                        <SelectItem value="ADMINISTRACION" className="text-xs">@Administración / Directorio</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground">Prioridad</Label>
+                    <Select value={draftPriority} onValueChange={(v) => setDraftPriority(v as InboxPriority)}>
+                      <SelectTrigger className="h-9 rounded-xl text-xs font-bold">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="NORMAL" className="text-xs">Normal</SelectItem>
+                        <SelectItem value="ALTA" className="text-xs font-bold text-amber-600">Alta</SelectItem>
+                        <SelectItem value="URGENTE" className="text-xs font-black text-rose-600">Urgente (Sonido)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                {/* Selector Directo de Usuario Destinatario */}
+                <div className="space-y-1">
+                  <Label className="text-[10px] font-black uppercase text-muted-foreground flex items-center gap-1">
+                    <User size={11} /> Preguntar / Dirigir a Usuario Específico (Opcional)
+                  </Label>
+                  <Select value={draftTargetUser} onValueChange={setDraftTargetUser}>
+                    <SelectTrigger className="h-9 rounded-xl text-xs font-semibold">
+                      <SelectValue placeholder="Todo el equipo del área seleccionada" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__AREA_ALL__" className="text-xs font-semibold">
+                        Todo el equipo de @{draftArea}
+                      </SelectItem>
+                      {selectableRecipients.map((u) => (
+                        <SelectItem key={u.email} value={u.email} className="text-xs">
+                          {u.name} · <span className="text-muted-foreground uppercase">{u.role}</span>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {/* Chips rápidos en 1 clic */}
+                {composeDraft.category !== 'APROBACION' && (
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-black uppercase text-muted-foreground block">
+                      Mensaje rápido (1 toque):
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(composeDraft.category === 'BODEGA' ? STORE_TO_WAREHOUSE_CHIPS : GENERAL_QUERY_CHIPS).map(
+                        (chip) => (
+                          <button
+                            key={chip}
+                            type="button"
+                            onClick={() => {
+                              setDraftText(chip);
+                              if (chip.includes('Urgente')) setDraftPriority('URGENTE');
+                            }}
+                            className="text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-border bg-muted/40 hover:bg-primary/10 hover:border-primary/40 transition-colors text-left"
+                          >
+                            {chip}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1 relative">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground">
+                      {composeDraft.category === 'APROBACION'
+                        ? 'Motivo / Justificación para Gerencia *'
+                        : 'Mensaje o Consulta * (usa @ para mencionar)'}
+                    </Label>
+                    {directoryUsers.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowDraftMentionPicker((v) => !v)}
+                        className="text-[10px] font-bold text-indigo-500 hover:underline inline-flex items-center gap-0.5"
+                      >
+                        <AtSign size={10} /> Mencionar
+                      </button>
                     )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <Label className="text-[10px] font-black uppercase text-muted-foreground">Área Destino</Label>
-                      <Select value={draftArea} onValueChange={(v) => setDraftArea(v as InboxTargetArea)}>
-                        <SelectTrigger className="h-9 rounded-xl text-xs font-bold">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="BODEGA" className="text-xs">@Bodega (Picking / Stock)</SelectItem>
-                          <SelectItem value="LOGISTICA" className="text-xs">@Logística</SelectItem>
-                          <SelectItem value="COMPRAS" className="text-xs">@Compras</SelectItem>
-                          <SelectItem value="CONTABILIDAD" className="text-xs">@Contabilidad</SelectItem>
-                          <SelectItem value="TESORERIA" className="text-xs">@Tesorería (CXP / CXC)</SelectItem>
-                          <SelectItem value="GERENCIA" className="text-xs">@Gerencia (Aprobaciones)</SelectItem>
-                          <SelectItem value="CAJA" className="text-xs">@Caja / Mostrador</SelectItem>
-                          <SelectItem value="CRM" className="text-xs">@CRM / Comercial</SelectItem>
-                          <SelectItem value="VENTAS" className="text-xs">@Ventas / Cotizaciones</SelectItem>
-                          <SelectItem value="RRHH" className="text-xs">@RRHH / Nómina</SelectItem>
-                          <SelectItem value="ADMINISTRACION" className="text-xs">@Administración / Directorio</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="space-y-1">
-                      <Label className="text-[10px] font-black uppercase text-muted-foreground">Prioridad</Label>
-                      <Select value={draftPriority} onValueChange={(v) => setDraftPriority(v as InboxPriority)}>
-                        <SelectTrigger className="h-9 rounded-xl text-xs font-bold">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="NORMAL" className="text-xs">Normal</SelectItem>
-                          <SelectItem value="ALTA" className="text-xs font-bold text-amber-600">Alta</SelectItem>
-                          <SelectItem value="URGENTE" className="text-xs font-black text-rose-600">🚨 Urgente (Sonido)</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-
-                  {/* Chips rápidos en 1 clic */}
-                  {composeDraft.category !== 'APROBACION' && (
-                    <div className="space-y-1.5">
-                      <span className="text-[10px] font-black uppercase text-muted-foreground block">
-                        Mensaje rápido (1 toque):
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {(composeDraft.category === 'BODEGA' ? STORE_TO_WAREHOUSE_CHIPS : GENERAL_QUERY_CHIPS).map(
-                          (chip) => (
-                            <button
-                              key={chip}
-                              type="button"
-                              onClick={() => {
-                                setDraftText(chip);
-                                if (chip.includes('Urgente')) setDraftPriority('URGENTE');
-                              }}
-                              className="text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-border bg-muted/40 hover:bg-primary/10 hover:border-primary/40 transition-colors text-left"
+                  {draftMentionCandidates.length > 0 && (
+                    <div className="rounded-xl border border-border bg-popover shadow-lg p-1 space-y-0.5 max-h-40 overflow-y-auto">
+                      {draftMentionCandidates.map((u) => (
+                        <button
+                          key={u.email}
+                          type="button"
+                          onClick={() => {
+                            setDraftText((prev) => applyMentionReplacement(prev, u.name));
+                            if (draftTargetUser === '__AREA_ALL__' && u.email !== currentUserEmail) {
+                              setDraftTargetUser(u.email);
+                            }
+                            setShowDraftMentionPicker(false);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-muted transition-colors"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-5 h-5 rounded-full text-[9px] font-black flex items-center justify-center shrink-0 ${getRoleAvatarTone(u.role)}`}
                             >
-                              {chip}
-                            </button>
-                          )
-                        )}
-                      </div>
+                              {getInitials(u.name)}
+                            </span>
+                            <span className="font-bold truncate">{u.name}</span>
+                          </div>
+                          <span className="text-[9.5px] font-mono uppercase text-muted-foreground shrink-0">
+                            {u.role}
+                          </span>
+                        </button>
+                      ))}
                     </div>
                   )}
 
-                  <div className="space-y-1">
-                    <Label className="text-[10px] font-black uppercase text-muted-foreground">
-                      {composeDraft.category === 'APROBACION' ? 'Motivo / Justificación para Gerencia *' : 'Mensaje o Consulta *'}
-                    </Label>
-                    <textarea
-                      rows={3}
-                      value={draftText}
-                      onChange={(e) => setDraftText(e.target.value)}
-                      placeholder="Escribe el detalle breve y claro..."
-                      className="w-full rounded-xl border border-input bg-background p-3 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary"
-                    />
-                  </div>
-
-                  <Button
-                    type="button"
-                    disabled={sendingDraft || !draftText.trim()}
-                    onClick={handleSendDraft}
-                    className={`w-full h-11 rounded-xl text-xs font-black text-white gap-2 ${
-                      draftPriority === 'URGENTE'
-                        ? 'bg-rose-600 hover:bg-rose-700'
-                        : composeDraft.category === 'APROBACION'
-                        ? 'bg-violet-600 hover:bg-violet-700'
-                        : 'bg-primary hover:bg-primary/90'
-                    }`}
-                  >
-                    <Send size={15} />
-                    {sendingDraft
-                      ? 'Enviando...'
-                      : composeDraft.category === 'APROBACION'
-                      ? 'Enviar Tarjeta de Verificación a Gerencia'
-                      : 'Enviar Aviso en Tiempo Real'}
-                  </Button>
+                  <textarea
+                    rows={3}
+                    value={draftText}
+                    onChange={(e) => setDraftText(e.target.value)}
+                    placeholder="Escribe el detalle claro... Puedes usar @nombre para etiquetar a alguien."
+                    className="w-full rounded-xl border border-input bg-background p-3 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary"
+                  />
                 </div>
-              ) : selectedThread ? (
-                /* VISTA 2: DETALLE DE HILO + RESPUESTAS 1 CLIC / TARJETA DE APROBACIÓN PIN */
-                <div className="flex flex-col h-full space-y-4">
+
+                <Button
+                  type="button"
+                  disabled={sendingDraft || !draftText.trim()}
+                  onClick={handleSendDraft}
+                  className={`w-full h-11 rounded-xl text-xs font-black text-white gap-2 ${
+                    draftPriority === 'URGENTE'
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : composeDraft.category === 'APROBACION'
+                      ? 'bg-violet-600 hover:bg-violet-700'
+                      : 'bg-indigo-600 hover:bg-indigo-700'
+                  }`}
+                >
+                  <Send size={15} />
+                  {sendingDraft
+                    ? 'Enviando...'
+                    : composeDraft.category === 'APROBACION'
+                    ? 'Enviar Tarjeta de Verificación a Gerencia'
+                    : 'Enviar Mensaje en Tiempo Real'}
+                </Button>
+              </div>
+            ) : selectedThread ? (
+              /* =================================================================== */
+              /* VISTA 2: CHAT CORPORATIVO PROFESIONAL + CONTROLES OPERATIVOS        */
+              /* =================================================================== */
+              <div className="flex-1 flex flex-col min-h-0">
+                {/* Barra fija superior de la conversación */}
+                <div className="px-4 py-3 border-b border-border bg-muted/25 space-y-2.5 shrink-0">
                   <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => selectThread(null)}
                       className="inline-flex items-center gap-1.5 text-xs font-bold text-muted-foreground hover:text-foreground"
                     >
-                      <ArrowLeft size={14} /> Volver
+                      <ArrowLeft size={14} /> Conversaciones
                     </button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => handleNavigateEntity(selectedThread.entity_route)}
-                      className="h-7 px-2.5 text-[11px] font-bold rounded-lg gap-1"
-                    >
-                      <ExternalLink size={12} /> Ir al Documento
-                    </Button>
-                  </div>
-
-                  {/* Tarjeta Estructurada del Documento */}
-                  <div className="p-4 rounded-2xl bg-muted/35 border border-border space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <Badge variant="outline" className={`text-[10px] font-black ${STATUS_BADGE_MAP[selectedThread.status]?.cls}`}>
-                          {STATUS_BADGE_MAP[selectedThread.status]?.label || selectedThread.status}
-                        </Badge>
-                        {selectedThread.priority === 'URGENTE' && (
-                          <Badge className="bg-rose-600 text-white text-[9px] font-black px-1.5">🚨 URGENTE</Badge>
-                        )}
-                      </div>
+                    <div className="flex items-center gap-1.5">
                       {(() => {
                         const sla = computeSlaBadge(selectedThread);
                         return (
@@ -629,73 +856,73 @@ export function GlobalInboxDrawer() {
                                 ? 'bg-rose-500/20 text-rose-600 dark:text-rose-400'
                                 : sla.tone === 'amber'
                                 ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
-                                : sla.tone === 'done'
-                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
                             }`}
                           >
-                            <Clock size={11} /> {sla.label}
+                            <Clock size={10} /> {sla.label}
                           </span>
                         );
                       })()}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleNavigateEntity(selectedThread.entity_route)}
+                        className="h-7 px-2.5 text-[11px] font-bold rounded-lg gap-1"
+                      >
+                        <ExternalLink size={11} /> Ir al Doc
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Tarjeta compacta del documento / destinatarios */}
+                  <div className="rounded-xl bg-background/80 border border-border p-3 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="outline" className={`text-[9.5px] font-black ${STATUS_BADGE_MAP[selectedThread.status]?.cls}`}>
+                        {STATUS_BADGE_MAP[selectedThread.status]?.label || selectedThread.status}
+                      </Badge>
+                      {selectedThread.priority === 'URGENTE' && (
+                        <Badge className="bg-rose-600 text-white text-[9px] font-black px-1.5">URGENTE</Badge>
+                      )}
+                      <span className="text-[10px] font-mono text-muted-foreground">@{selectedThread.target_area}</span>
+                      {selectedThread.target_user_email && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                          <User size={9} />
+                          Para: {userByEmailMap[selectedThread.target_user_email.toLowerCase()]?.name || selectedThread.target_user_email.split('@')[0]}
+                        </span>
+                      )}
                     </div>
 
-                    <div>
-                      <p className="text-sm font-black text-foreground">{selectedThread.entity_label}</p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5">
-                        De: <strong>{selectedThread.created_by_name}</strong> → Área: <strong>@{selectedThread.target_area}</strong> ·{' '}
-                        {new Date(selectedThread.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p className="text-xs font-black text-foreground truncate">{selectedThread.entity_label}</p>
+                      {selectedThread.summary_payload?.amount !== undefined && (
+                        <span className="font-mono font-black text-xs text-foreground shrink-0">
+                          ${Number(selectedThread.summary_payload.amount).toFixed(2)}
+                        </span>
+                      )}
+                    </div>
+
+                    {(selectedThread.summary_payload?.supplier || selectedThread.summary_payload?.customer) && (
+                      <p className="text-[10.5px] text-muted-foreground truncate">
+                        {selectedThread.summary_payload.supplier
+                          ? `Proveedor: ${selectedThread.summary_payload.supplier}`
+                          : `Cliente: ${selectedThread.summary_payload.customer}`}
                       </p>
-                    </div>
-
-                    {selectedThread.summary_payload && Object.keys(selectedThread.summary_payload).length > 0 && (
-                      <div className="grid grid-cols-2 gap-2 pt-2 border-t border-border/60 text-[11px]">
-                        {selectedThread.summary_payload.amount !== undefined && (
-                          <div>
-                            <span className="text-[9px] uppercase font-bold text-muted-foreground block">Monto</span>
-                            <span className="font-mono font-black text-sm text-foreground">
-                              ${Number(selectedThread.summary_payload.amount).toFixed(2)}
-                            </span>
-                          </div>
-                        )}
-                        {selectedThread.summary_payload.supplier && (
-                          <div>
-                            <span className="text-[9px] uppercase font-bold text-muted-foreground block">Proveedor</span>
-                            <span className="font-bold text-foreground">{selectedThread.summary_payload.supplier}</span>
-                          </div>
-                        )}
-                        {selectedThread.summary_payload.customer && (
-                          <div>
-                            <span className="text-[9px] uppercase font-bold text-muted-foreground block">Cliente</span>
-                            <span className="font-bold text-foreground">{selectedThread.summary_payload.customer}</span>
-                          </div>
-                        )}
-                        {selectedThread.summary_payload.requestedLimit !== undefined && (
-                          <div>
-                            <span className="text-[9px] uppercase font-bold text-muted-foreground block">Nuevo Límite</span>
-                            <span className="font-mono font-black text-emerald-600">
-                              ${Number(selectedThread.summary_payload.requestedLimit).toFixed(2)}
-                            </span>
-                          </div>
-                        )}
-                      </div>
                     )}
 
-                    {/* Firma de aprobación si ya fue aprobado con PIN */}
                     {selectedThread.pin_verified && selectedThread.resolved_by_name && (
-                      <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-[11px] text-emerald-700 dark:text-emerald-300 font-bold flex items-center gap-2">
-                        <ShieldCheck size={15} />
-                        Firmado con PIN por {selectedThread.resolved_by_name} ·{' '}
-                        {selectedThread.resolved_at ? new Date(selectedThread.resolved_at).toLocaleString('es-SV') : ''}
+                      <div className="p-2 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-[10.5px] text-emerald-700 dark:text-emerald-300 font-bold flex items-center gap-1.5">
+                        <ShieldCheck size={14} className="shrink-0" />
+                        Firmado con PIN por {selectedThread.resolved_by_name}
                       </div>
                     )}
                   </div>
 
                   {/* RESPUESTAS RÁPIDAS 1 CLIC PARA BODEGA */}
                   {selectedThread.category === 'BODEGA' && !isThreadClosed(selectedThread.status) && (
-                    <div className="p-3 rounded-xl bg-amber-500/[0.06] border border-amber-500/30 space-y-2">
-                      <span className="text-[10px] font-black uppercase text-amber-700 dark:text-amber-300 block">
-                        Respuesta Rápida de Bodega (1 Clic):
+                    <div className="p-2.5 rounded-xl bg-amber-500/[0.07] border border-amber-500/30 space-y-1.5">
+                      <span className="text-[9.5px] font-black uppercase text-amber-700 dark:text-amber-300 block">
+                        Acción Rápida Bodega (1 Clic):
                       </span>
                       <div className="grid grid-cols-3 gap-1.5">
                         <Button
@@ -706,11 +933,11 @@ export function GlobalInboxDrawer() {
                             handleQuickWarehouseStatus(
                               selectedThread,
                               'EN_PREPARACION',
-                              '📦 Recibido en bodega — En preparación ahora mismo.',
+                              'Recibido en bodega — En preparación ahora mismo.',
                               'EN_PREPARACION'
                             )
                           }
-                          className="h-8 text-[10px] font-black bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg px-2"
+                          className="h-7 text-[10px] font-black bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg px-2"
                         >
                           En preparación
                         </Button>
@@ -722,11 +949,11 @@ export function GlobalInboxDrawer() {
                             handleQuickWarehouseStatus(
                               selectedThread,
                               'LISTO_DESPACHO',
-                              '🚚 Listo para despacho / entrega a tienda.',
+                              'Listo para despacho / entrega a tienda.',
                               'LISTO_DESPACHO'
                             )
                           }
-                          className="h-8 text-[10px] font-black bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg px-2"
+                          className="h-7 text-[10px] font-black bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg px-2"
                         >
                           Listo despacho
                         </Button>
@@ -739,11 +966,11 @@ export function GlobalInboxDrawer() {
                             handleQuickWarehouseStatus(
                               selectedThread,
                               'SIN_STOCK',
-                              '⚠️ Sin existencia física en bodega — verificar alternativa.',
+                              'Sin existencia física en bodega — verificar alternativa.',
                               'SIN_STOCK'
                             )
                           }
-                          className="h-8 text-[10px] font-black border-rose-500/40 text-rose-600 dark:text-rose-400 rounded-lg px-2"
+                          className="h-7 text-[10px] font-black border-rose-500/40 text-rose-600 dark:text-rose-400 rounded-lg px-2"
                         >
                           Sin stock
                         </Button>
@@ -751,99 +978,86 @@ export function GlobalInboxDrawer() {
                     </div>
                   )}
 
-                  {/* ACCIONES ESTRUCTURADAS DE TARJETA DE VERIFICACIÓN / APROBACIÓN CON PIN */}
+                  {/* TARJETA DE VERIFICACIÓN / APROBACIÓN CON PIN */}
                   {selectedThread.category === 'APROBACION' &&
                     !isThreadClosed(selectedThread.status) &&
                     canApprove && (
-                      <div className="p-3.5 rounded-2xl bg-violet-500/[0.08] border border-violet-500/35 space-y-3">
+                      <div className="p-3 rounded-xl bg-violet-500/[0.08] border border-violet-500/35 space-y-2.5">
                         <span className="text-[10px] font-black uppercase text-violet-700 dark:text-violet-300 flex items-center gap-1.5">
-                          <KeyRound size={13} /> Decisión de Verificación (Requiere PIN para aprobar)
+                          <KeyRound size={12} /> Decisión de Verificación (Requiere PIN para aprobar)
                         </span>
-
                         <div className="grid grid-cols-3 gap-1.5">
                           <Button
                             type="button"
                             size="sm"
                             variant={approvalActionMode === 'APPROVE' ? 'default' : 'outline'}
                             onClick={() => setApprovalActionMode('APPROVE')}
-                            className={`h-9 text-[11px] font-black rounded-xl gap-1 ${
+                            className={`h-8 text-[10.5px] font-black rounded-lg gap-1 ${
                               approvalActionMode === 'APPROVE'
                                 ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                                 : 'border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                             }`}
                           >
-                            <CheckCircle2 size={13} /> Aprobar
+                            <CheckCircle2 size={12} /> Aprobar
                           </Button>
                           <Button
                             type="button"
                             size="sm"
                             variant={approvalActionMode === 'REQUEST_FIX' ? 'default' : 'outline'}
                             onClick={() => setApprovalActionMode('REQUEST_FIX')}
-                            className={`h-9 text-[11px] font-black rounded-xl gap-1 ${
+                            className={`h-8 text-[10.5px] font-black rounded-lg gap-1 ${
                               approvalActionMode === 'REQUEST_FIX'
                                 ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
                                 : 'border-amber-500/40 text-amber-700 dark:text-amber-300'
                             }`}
                           >
-                            <RotateCcw size={13} /> Corregir
+                            <RotateCcw size={12} /> Corregir
                           </Button>
                           <Button
                             type="button"
                             size="sm"
                             variant={approvalActionMode === 'REJECT' ? 'default' : 'outline'}
                             onClick={() => setApprovalActionMode('REJECT')}
-                            className={`h-9 text-[11px] font-black rounded-xl gap-1 ${
+                            className={`h-8 text-[10.5px] font-black rounded-lg gap-1 ${
                               approvalActionMode === 'REJECT'
                                 ? 'bg-rose-600 hover:bg-rose-700 text-white'
                                 : 'border-rose-500/40 text-rose-600 dark:text-rose-400'
                             }`}
                           >
-                            <XCircle size={13} /> Rechazar
+                            <XCircle size={12} /> Rechazar
                           </Button>
                         </div>
 
                         {approvalActionMode && (
-                          <div className="space-y-2.5 pt-1 animate-in fade-in">
+                          <div className="space-y-2 pt-1 animate-in fade-in">
                             {approvalActionMode === 'APPROVE' && (
-                              <div className="space-y-1">
-                                <Label className="text-[10px] font-black uppercase text-muted-foreground">
-                                  PIN de Seguridad Interno *
-                                </Label>
-                                <Input
-                                  type="password"
-                                  inputMode="numeric"
-                                  maxLength={6}
-                                  placeholder="Ingresa tu PIN (4-6 dígitos)"
-                                  value={approvalPin}
-                                  onChange={(e) => setApprovalPin(e.target.value)}
-                                  className="h-9 text-sm font-mono font-black tracking-widest rounded-xl"
-                                />
-                              </div>
-                            )}
-                            <div className="space-y-1">
-                              <Label className="text-[10px] font-black uppercase text-muted-foreground">
-                                {approvalActionMode === 'APPROVE'
-                                  ? 'Nota de aprobación (Opcional)'
-                                  : approvalActionMode === 'REQUEST_FIX'
-                                  ? 'Qué corrección solicitas *'
-                                  : 'Motivo del rechazo *'}
-                              </Label>
                               <Input
-                                value={approvalNote}
-                                onChange={(e) => setApprovalNote(e.target.value)}
-                                placeholder={
-                                  approvalActionMode === 'APPROVE'
-                                    ? 'Ej. Verificado con factura original'
-                                    : 'Escribe el detalle...'
-                                }
-                                className="h-9 text-xs rounded-xl"
+                                type="password"
+                                inputMode="numeric"
+                                maxLength={6}
+                                placeholder="PIN de Seguridad Interno (4-6 dígitos)"
+                                value={approvalPin}
+                                onChange={(e) => setApprovalPin(e.target.value)}
+                                className="h-8 text-xs font-mono font-black tracking-widest rounded-lg"
                               />
-                            </div>
+                            )}
+                            <Input
+                              value={approvalNote}
+                              onChange={(e) => setApprovalNote(e.target.value)}
+                              placeholder={
+                                approvalActionMode === 'APPROVE'
+                                  ? 'Nota de aprobación (opcional)'
+                                  : approvalActionMode === 'REQUEST_FIX'
+                                  ? 'Describe qué corrección se solicita *'
+                                  : 'Motivo del rechazo *'
+                              }
+                              className="h-8 text-xs rounded-lg"
+                            />
                             <Button
                               type="button"
                               disabled={submittingApproval}
                               onClick={handleSubmitApproval}
-                              className={`w-full h-9 text-xs font-black text-white rounded-xl ${
+                              className={`w-full h-8 text-xs font-black text-white rounded-lg ${
                                 approvalActionMode === 'APPROVE'
                                   ? 'bg-emerald-600 hover:bg-emerald-700'
                                   : approvalActionMode === 'REQUEST_FIX'
@@ -863,164 +1077,328 @@ export function GlobalInboxDrawer() {
                         )}
                       </div>
                     )}
+                </div>
 
-                  {/* Conversación Auditable del Hilo */}
-                  <div className="flex-1 space-y-2.5 min-h-[160px]">
-                    {loadingMessages ? (
-                      <p className="text-center text-xs text-muted-foreground py-6">Cargando hilo...</p>
-                    ) : (
-                      messages.map((m) => (
-                        <div
-                          key={m.id}
-                          className={`p-3 rounded-xl border text-xs space-y-1 ${
-                            m.message_type === 'APPROVAL_ACTION'
-                              ? 'bg-emerald-500/10 border-emerald-500/35'
-                              : m.message_type === 'QUICK_STATUS'
-                              ? 'bg-amber-500/10 border-amber-500/35'
-                              : 'bg-background border-border'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[10px]">
-                            <span className="font-black text-foreground">
-                              {m.sender_name}{' '}
-                              {m.sender_role && (
-                                <span className="font-normal text-muted-foreground uppercase">({m.sender_role})</span>
-                              )}
-                            </span>
-                            <span className="font-mono text-muted-foreground">
-                              {new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                            </span>
-                          </div>
-                          <p className="text-foreground/90 leading-relaxed whitespace-pre-wrap">{m.body}</p>
+                {/* FEED DE CHAT CON BURBUJAS PROFESIONALES Y AUTO-SCROLL */}
+                <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 bg-slate-50/60 dark:bg-[#0d0f1a]/80">
+                  {loadingMessages ? (
+                    <p className="text-center text-xs text-muted-foreground py-8">Cargando conversación...</p>
+                  ) : messages.length === 0 ? (
+                    <p className="text-center text-xs text-muted-foreground py-8">Sin mensajes todavía.</p>
+                  ) : (
+                    messages.map((m, idx) => {
+                      const prev = idx > 0 ? messages[idx - 1] : null;
+                      const dayLabel = formatDayDivider(m.created_at);
+                      const prevDayLabel = prev ? formatDayDivider(prev.created_at) : null;
+                      const showDayDivider = dayLabel !== prevDayLabel;
+                      const timeStr = new Date(m.created_at).toLocaleTimeString('es-SV', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+
+                      const isSystemEvent =
+                        m.message_type === 'APPROVAL_ACTION' ||
+                        m.message_type === 'QUICK_STATUS' ||
+                        m.message_type === 'SYSTEM_EVENT';
+                      const isOwn =
+                        Boolean(currentUserEmail) &&
+                        String(m.sender_email || '').toLowerCase().trim() === currentUserEmail;
+
+                      return (
+                        <React.Fragment key={m.id}>
+                          {showDayDivider && (
+                            <div className="flex items-center justify-center my-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-muted text-muted-foreground border border-border/70">
+                                {dayLabel}
+                              </span>
+                            </div>
+                          )}
+
+                          {isSystemEvent ? (
+                            <div className="flex justify-center">
+                              <div
+                                className={`max-w-[92%] px-3 py-2 rounded-xl border text-[11px] text-center space-y-0.5 ${
+                                  m.message_type === 'APPROVAL_ACTION'
+                                    ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-800 dark:text-emerald-200'
+                                    : m.message_type === 'QUICK_STATUS'
+                                    ? 'bg-amber-500/12 border-amber-500/35 text-amber-800 dark:text-amber-200'
+                                    : 'bg-muted/80 border-border text-muted-foreground'
+                                }`}
+                              >
+                                <p className="font-bold leading-snug">{m.body}</p>
+                                <p className="text-[9.5px] opacity-75">
+                                  {m.sender_name} · {timeStr}
+                                </p>
+                              </div>
+                            </div>
+                          ) : isOwn ? (
+                            <div className="flex justify-end">
+                              <div className="max-w-[82%] space-y-1">
+                                <div className="rounded-2xl rounded-br-sm bg-indigo-600 text-white px-3.5 py-2.5 shadow-sm text-xs leading-relaxed whitespace-pre-wrap break-words">
+                                  {renderMessageWithMentions(m.body, true)}
+                                </div>
+                                <div className="flex items-center justify-end gap-1 text-[9.5px] text-muted-foreground pr-1">
+                                  <span>{timeStr}</span>
+                                  <CheckCheck size={11} className="text-indigo-500" />
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-end gap-2">
+                              <div
+                                className={`w-7 h-7 rounded-full text-[10px] font-black flex items-center justify-center shrink-0 shadow-xs ${getRoleAvatarTone(
+                                  m.sender_role
+                                )}`}
+                                title={`${m.sender_name}${m.sender_role ? ` (${m.sender_role})` : ''}`}
+                              >
+                                {getInitials(m.sender_name)}
+                              </div>
+                              <div className="max-w-[82%] space-y-1">
+                                <div className="flex items-center gap-1.5 pl-1">
+                                  <span className="text-[10.5px] font-bold text-foreground">
+                                    {m.sender_name}
+                                  </span>
+                                  {m.sender_role && (
+                                    <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-muted text-muted-foreground">
+                                      {m.sender_role}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="rounded-2xl rounded-bl-sm bg-card dark:bg-[#181b2e] border border-border px-3.5 py-2.5 shadow-xs text-xs text-foreground leading-relaxed whitespace-pre-wrap break-words">
+                                  {renderMessageWithMentions(m.body, false)}
+                                </div>
+                                <span className="block text-[9.5px] text-muted-foreground pl-1">
+                                  {timeStr}
+                                </span>
+                              </div>
+                            </div>
+                          )}
+                        </React.Fragment>
+                      );
+                    })
+                  )}
+                  <div ref={messagesEndRef} />
+                </div>
+
+                {/* BARRA FIJA INFERIOR DE RESPUESTA CON @MENCIONES */}
+                {!isThreadClosed(selectedThread.status) && (
+                  <div className="p-3 border-t border-border bg-card space-y-2 shrink-0 relative">
+                    {replyMentionCandidates.length > 0 && (
+                      <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-xl border border-border bg-popover shadow-xl p-1 space-y-0.5 max-h-44 overflow-y-auto z-20">
+                        <div className="px-2 py-1 text-[9.5px] font-black uppercase text-muted-foreground">
+                          Mencionar usuario del equipo
                         </div>
-                      ))
+                        {replyMentionCandidates.map((u) => (
+                          <button
+                            key={u.email}
+                            type="button"
+                            onClick={() => {
+                              setReplyText((prev) => applyMentionReplacement(prev, u.name));
+                              setShowReplyMentionPicker(false);
+                              replyInputRef.current?.focus();
+                            }}
+                            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-muted transition-colors"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`w-5 h-5 rounded-full text-[9px] font-black flex items-center justify-center shrink-0 ${getRoleAvatarTone(
+                                  u.role
+                                )}`}
+                              >
+                                {getInitials(u.name)}
+                              </span>
+                              <span className="font-bold truncate">{u.name}</span>
+                            </div>
+                            <span className="text-[9.5px] font-mono uppercase text-muted-foreground shrink-0">
+                              {u.role}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
                     )}
-                  </div>
 
-                  {/* Caja de respuesta + Botón Cerrar / Marcar Resuelto */}
-                  {!isThreadClosed(selectedThread.status) && (
-                    <div className="pt-3 border-t border-border space-y-2 shrink-0">
-                      <form onSubmit={handleSendReply} className="flex gap-2">
-                        <Input
-                          value={replyText}
-                          onChange={(e) => setReplyText(e.target.value)}
-                          placeholder="Responder en este documento..."
-                          className="h-9 text-xs rounded-xl flex-1"
-                        />
-                        <Button
-                          type="submit"
-                          size="sm"
-                          disabled={sendingReply || !replyText.trim()}
-                          className="h-9 px-3 rounded-xl font-bold bg-primary text-primary-foreground"
-                        >
-                          <Send size={14} />
-                        </Button>
-                      </form>
-                      {selectedThread.category !== 'APROBACION' && (
+                    <form onSubmit={handleSendReply} className="flex items-end gap-1.5">
+                      {directoryUsers.length > 0 && (
                         <Button
                           type="button"
-                          size="sm"
+                          size="icon"
                           variant="outline"
-                          disabled={sendingReply}
-                          onClick={() =>
-                            replyToThread(selectedThread, '✅ Caso verificado y cerrado como resuelto.', {
-                              nextStatus: 'RESUELTO',
-                              messageType: 'SYSTEM_EVENT',
-                              actionCode: 'RESOLVED',
-                            })
-                          }
-                          className="w-full h-8 text-[11px] font-bold rounded-xl text-emerald-600 dark:text-emerald-400 border-emerald-500/40"
+                          onClick={() => setShowReplyMentionPicker((v) => !v)}
+                          title="Mencionar compañero (@)"
+                          className="h-9 w-9 rounded-xl shrink-0"
                         >
-                          <Check size={13} className="mr-1" /> Marcar Hilo como Resuelto y Cerrar
+                          <AtSign size={14} />
                         </Button>
                       )}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                /* VISTA 3: LISTADO DE HILOS DE LA PESTAÑA ACTIVA */
-                <>
-                  {tabThreads.length === 0 ? (
-                    <div className="py-16 text-center space-y-2 border border-dashed border-border rounded-2xl">
-                      <CheckCircle2 className="mx-auto h-9 w-9 text-emerald-500/70" />
+                      <textarea
+                        ref={replyInputRef}
+                        rows={1}
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            handleSendReply();
+                          }
+                        }}
+                        placeholder="Escribe un mensaje... (Enter para enviar, @ para mencionar)"
+                        className="flex-1 min-h-[36px] max-h-24 resize-none rounded-xl border border-input bg-background px-3 py-2 text-xs leading-snug focus:outline-none focus:ring-2 focus:ring-primary"
+                      />
+                      <Button
+                        type="submit"
+                        size="icon"
+                        disabled={sendingReply || !replyText.trim()}
+                        className="h-9 w-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shrink-0"
+                      >
+                        <Send size={14} />
+                      </Button>
+                    </form>
+
+                    {selectedThread.category !== 'APROBACION' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={sendingReply}
+                        onClick={() =>
+                          replyToThread(selectedThread, 'Caso verificado y cerrado como resuelto.', {
+                            nextStatus: 'RESUELTO',
+                            messageType: 'SYSTEM_EVENT',
+                            actionCode: 'RESOLVED',
+                          })
+                        }
+                        className="w-full h-7 text-[10.5px] font-bold rounded-lg text-emerald-600 dark:text-emerald-400 border-emerald-500/35 hover:bg-emerald-500/10"
+                      >
+                        <Check size={12} className="mr-1" /> Marcar Conversación como Resuelta
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* =================================================================== */
+              /* VISTA 3: BANDEJA DE CONVERSACIONES ESTILO CHAT MODERNO              */
+              /* =================================================================== */
+              <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+                {tabThreads.length === 0 ? (
+                  <div className="py-14 px-4 text-center space-y-3 border border-dashed border-border rounded-2xl">
+                    <CheckCircle2 className="mx-auto h-9 w-9 text-emerald-500/70" />
+                    <div>
                       <p className="text-sm font-black text-foreground">Bandeja al día</p>
-                      <p className="text-xs text-muted-foreground max-w-xs mx-auto">
+                      <p className="text-xs text-muted-foreground max-w-xs mx-auto mt-1">
                         {activeTab === 'APROBACION'
                           ? 'No tienes solicitudes pendientes por verificar con PIN.'
                           : activeTab === 'BODEGA'
                           ? 'No hay consultas activas entre tiendas y bodega en este momento.'
-                          : 'No hay consultas internas abiertas sobre documentos.'}
+                          : 'No hay consultas internas abiertas. Puedes iniciar una conversación directa con cualquier usuario.'}
                       </p>
                     </div>
-                  ) : (
-                    tabThreads.map((t) => {
-                      const sla = computeSlaBadge(t);
-                      const unread = isThreadUnread(t);
-                      const statusMeta = STATUS_BADGE_MAP[t.status] || STATUS_BADGE_MAP.ABIERTO;
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() =>
+                        openDirectCompose({
+                          category: activeTab === 'BODEGA' ? 'BODEGA' : 'CONSULTA',
+                        })
+                      }
+                      className="h-8 px-3 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
+                    >
+                      <MessageSquarePlus size={13} /> Nueva Consulta a Usuario o Área
+                    </Button>
+                  </div>
+                ) : (
+                  tabThreads.map((t) => {
+                    const sla = computeSlaBadge(t);
+                    const unread = isThreadUnread(t);
+                    const statusMeta = STATUS_BADGE_MAP[t.status] || STATUS_BADGE_MAP.ABIERTO;
+                    const targetPerson = t.target_user_email
+                      ? userByEmailMap[t.target_user_email.toLowerCase()]?.name ||
+                        t.target_user_email.split('@')[0]
+                      : null;
 
-                      return (
-                        <div
-                          key={t.id}
-                          onClick={() => selectThread(t.id)}
-                          className={`p-3.5 rounded-2xl border transition-all cursor-pointer space-y-2 ${
-                            t.priority === 'URGENTE' && !isThreadClosed(t.status)
-                              ? 'bg-rose-500/[0.08] border-rose-500/50 hover:border-rose-500 shadow-sm'
-                              : unread
-                              ? 'bg-primary/[0.05] border-primary/40 hover:border-primary'
-                              : 'bg-background border-border hover:border-primary/40'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                              {unread && <span className="w-2 h-2 rounded-full bg-primary shrink-0" />}
-                              {t.priority === 'URGENTE' && !isThreadClosed(t.status) && (
-                                <Badge className="bg-rose-600 text-white text-[9px] font-black px-1.5 h-4">
-                                  🚨 URGENTE
-                                </Badge>
-                              )}
-                              <Badge variant="outline" className={`text-[9px] font-black px-1.5 h-4 ${statusMeta.cls}`}>
-                                {statusMeta.label}
-                              </Badge>
-                              <span className="text-[10px] font-mono text-muted-foreground">@{t.target_area}</span>
-                            </div>
+                    return (
+                      <div
+                        key={t.id}
+                        onClick={() => selectThread(t.id)}
+                        className={`p-3 rounded-2xl border transition-all cursor-pointer flex items-start gap-3 ${
+                          t.priority === 'URGENTE' && !isThreadClosed(t.status)
+                            ? 'bg-rose-500/[0.08] border-rose-500/50 hover:border-rose-500 shadow-sm'
+                            : unread
+                            ? 'bg-indigo-500/[0.06] border-indigo-500/40 hover:border-indigo-500'
+                            : 'bg-background border-border hover:border-primary/40'
+                        }`}
+                      >
+                        {/* Avatar del remitente */}
+                        <div className="relative shrink-0 mt-0.5">
+                          <div
+                            className={`w-9 h-9 rounded-full text-xs font-black flex items-center justify-center ${
+                              t.category === 'APROBACION'
+                                ? 'bg-violet-600 text-white'
+                                : t.category === 'BODEGA'
+                                ? 'bg-amber-600 text-white'
+                                : 'bg-indigo-600 text-white'
+                            }`}
+                          >
+                            {getInitials(t.created_by_name)}
+                          </div>
+                          {unread && (
+                            <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-background" />
+                          )}
+                        </div>
 
+                        {/* Contenido de conversación */}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-black text-foreground truncate">{t.entity_label}</p>
                             <span
-                              className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 inline-flex items-center gap-1 ${
+                              className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded-full shrink-0 inline-flex items-center gap-0.5 ${
                                 sla.tone === 'red'
                                   ? 'bg-rose-500/20 text-rose-600 dark:text-rose-400'
                                   : sla.tone === 'amber'
                                   ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
-                                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
                               }`}
                             >
-                              <Clock size={10} /> {sla.label}
+                              <Clock size={9} /> {sla.label}
                             </span>
                           </div>
 
-                          <div>
-                            <p className="text-xs font-black text-foreground truncate">{t.entity_label}</p>
-                            <p className="text-[11px] text-muted-foreground line-clamp-2 mt-0.5">
-                              <strong>{t.created_by_name}:</strong> {t.last_message_preview || t.subject}
-                            </p>
-                          </div>
+                          <p className="text-[11px] text-muted-foreground line-clamp-2 leading-snug">
+                            <strong className="text-foreground/90">{t.created_by_name}:</strong>{' '}
+                            {t.last_message_preview || t.subject}
+                          </p>
 
-                          {t.summary_payload?.amount !== undefined && (
-                            <div className="flex items-center justify-between pt-1.5 border-t border-border/50 text-[11px]">
-                              <span className="text-muted-foreground truncate">
-                                {t.summary_payload.supplier || t.summary_payload.customer || t.entity_type}
-                              </span>
-                              <span className="font-mono font-black text-foreground">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {t.priority === 'URGENTE' && !isThreadClosed(t.status) && (
+                                <Badge className="bg-rose-600 text-white text-[8.5px] font-black px-1.5 h-4">
+                                  URGENTE
+                                </Badge>
+                              )}
+                              <Badge variant="outline" className={`text-[8.5px] font-black px-1.5 h-4 ${statusMeta.cls}`}>
+                                {statusMeta.label}
+                              </Badge>
+                              <span className="text-[9.5px] font-mono text-muted-foreground">@{t.target_area}</span>
+                              {targetPerson && (
+                                <span className="inline-flex items-center gap-0.5 text-[9.5px] font-bold text-indigo-600 dark:text-indigo-300">
+                                  <User size={9} /> {targetPerson}
+                                </span>
+                              )}
+                            </div>
+
+                            {t.summary_payload?.amount !== undefined && (
+                              <span className="font-mono text-[10.5px] font-black text-foreground">
                                 ${Number(t.summary_payload.amount).toFixed(2)}
                               </span>
-                            </div>
-                          )}
+                            )}
+                          </div>
                         </div>
-                      );
-                    })
-                  )}
-                </>
-              )}
-            </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
           </aside>
         </div>
       )}
