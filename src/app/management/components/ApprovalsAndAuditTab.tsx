@@ -10,6 +10,7 @@ import {
   ClipboardCheck,
   FileSpreadsheet,
   History,
+  Landmark,
   Loader2,
   Receipt,
   RefreshCw,
@@ -42,6 +43,11 @@ import {
   loadPendingCreditNoteAlerts,
   type PendingCreditNoteAlert,
 } from '@/lib/credit-note-alerts';
+import {
+  loadBankRemittances,
+  mapRemittanceByClosingDate,
+} from '@/lib/cash-remittances';
+import ExecutiveRemittanceReportTab from './ExecutiveRemittanceReportTab';
 
 interface PaymentAuthEntry {
   authorized: boolean;
@@ -56,8 +62,9 @@ export default function ApprovalsAndAuditTab() {
   const { toast } = useToast();
 
   const [loading, setLoading] = useState(true);
-  const [subView, setSubView] = useState<'approvals' | 'audit'>('approvals');
+  const [subView, setSubView] = useState<'approvals' | 'remittances' | 'audit'>('approvals');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [remittanceAlertCount, setRemittanceAlertCount] = useState(0);
 
   // Bandeja de Aprobaciones
   const [pendingTransfers, setPendingTransfers] = useState<any[]>([]);
@@ -82,6 +89,7 @@ export default function ApprovalsAndAuditTab() {
         voidSalesRes,
         customTrail,
         ncAlerts,
+        bankRemittancesList,
       ] = await Promise.all([
         supabase
           .from('transfers')
@@ -111,6 +119,7 @@ export default function ApprovalsAndAuditTab() {
           .limit(60),
         loadAuditTrail(),
         loadPendingCreditNoteAlerts().catch(() => [] as PendingCreditNoteAlert[]),
+        loadBankRemittances().catch(() => []),
       ]);
 
       const cfgRows = cfgRes.data || [];
@@ -125,6 +134,13 @@ export default function ApprovalsAndAuditTab() {
       setCxpAuthMap(authMapObj);
       setCreditOverrides(creditList);
       setPendingNcAlerts((ncAlerts || []).filter((a) => a.status === 'PENDIENTE'));
+
+      // Calcular indicador ejecutivo de días sin remesa + lotes pendientes de visto bueno
+      const remList = Array.isArray(bankRemittancesList) ? bankRemittancesList : [];
+      const remMap = mapRemittanceByClosingDate(remList);
+      const pendingRemDays = (closingsRes.data || []).filter((c: any) => c?.date && !remMap[String(c.date).slice(0, 10)]).length;
+      const pendingRemReviews = remList.filter((r: any) => r.reviewStatus === 'PENDIENTE_REVISION').length;
+      setRemittanceAlertCount(pendingRemDays + pendingRemReviews);
 
       // Compras CxP pendientes que aún no han sido autorizadas para pago
       const openCxp = (purchasesRes.data || []).filter((p: any) => {
@@ -344,6 +360,28 @@ export default function ApprovalsAndAuditTab() {
             </button>
             <button
               type="button"
+              onClick={() => setSubView('remittances')}
+              className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition-all flex items-center gap-1.5 ${
+                subView === 'remittances'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Landmark size={13} /> Corte y Remesas
+              {remittanceAlertCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                    subView === 'remittances'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {remittanceAlertCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setSubView('audit')}
               className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition-all flex items-center gap-1.5 ${
                 subView === 'audit'
@@ -373,6 +411,8 @@ export default function ApprovalsAndAuditTab() {
         <div className="py-16 flex items-center justify-center">
           <Loader2 className="animate-spin text-indigo-500" size={30} />
         </div>
+      ) : subView === 'remittances' ? (
+        <ExecutiveRemittanceReportTab onPendingCountChange={setRemittanceAlertCount} />
       ) : subView === 'approvals' ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {/* 1. Pagos CxP por Autorizar */}

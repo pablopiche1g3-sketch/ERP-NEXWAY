@@ -347,6 +347,217 @@ export default function PrintDesignerTab() {
     });
   };
 
+  const brandLogoInputRef = useRef<HTMLInputElement | null>(null);
+  const [applyingBrandAll, setApplyingBrandAll] = useState(false);
+
+  const BRAND_COLOR_SWATCHES = [
+    { name: 'Azul NexWay', hex: '#1e3a8a' },
+    { name: 'Índigo Pro', hex: '#4338ca' },
+    { name: 'Esmeralda', hex: '#047857' },
+    { name: 'Petróleo', hex: '#0f766e' },
+    { name: 'Cielo', hex: '#0369a1' },
+    { name: 'Borgoña', hex: '#9f1239' },
+    { name: 'Ámbar', hex: '#b45309' },
+    { name: 'Grafito', hex: '#0f172a' },
+  ];
+
+  const activeBrandLogo =
+    currentTemplate.blocks.find((b) => b.type === 'logo' && b.imageUrl)?.imageUrl ||
+    rawPrintConfig?.[activeArea]?.logoUrl ||
+    rawPrintConfig?.brandLogoUrl ||
+    branding?.logoUrl ||
+    '';
+
+  const compressImageToDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('No se pudo leer el archivo.'));
+      reader.onload = () => {
+        const rawUrl = String(reader.result || '');
+        if (file.type === 'image/svg+xml' || file.size <= 120_000) {
+          resolve(rawUrl);
+          return;
+        }
+        const img = new window.Image();
+        img.onerror = () => resolve(rawUrl);
+        img.onload = () => {
+          const maxW = 460;
+          const maxH = 200;
+          const ratio = Math.min(1, maxW / img.width, maxH / img.height);
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * ratio));
+          canvas.height = Math.max(1, Math.round(img.height * ratio));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(rawUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/png', 0.9));
+        };
+        img.src = rawUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+
+  const applyBrandColorToCurrent = (hex: string) => {
+    const clean = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#1e3a8a';
+    commitTemplateChange(
+      (tpl) => ({
+        ...tpl,
+        accentColor: clean,
+        blocks: tpl.blocks.map((b) => ({
+          ...b,
+          color: b.type === 'title_banner' ? '#ffffff' : b.type === 'logo' ? clean : b.color,
+          bgColor:
+            b.type === 'title_banner' || b.type === 'items_table' || b.type === 'totals'
+              ? clean
+              : b.bgColor,
+        })),
+      }),
+      true
+    );
+  };
+
+  const handleGlobalBrandLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 2_500_000) {
+      toast({
+        variant: 'destructive',
+        title: 'Imagen muy pesada',
+        description: 'Usa un logo PNG/JPG menor a 2.5 MB.',
+      });
+      return;
+    }
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      commitTemplateChange(
+        (tpl) => ({
+          ...tpl,
+          blocks: tpl.blocks.map((b) => (b.type === 'logo' ? { ...b, imageUrl: dataUrl } : b)),
+        }),
+        true
+      );
+      setBranding((prev) => (prev ? { ...prev, logoUrl: dataUrl, showLogo: true } : prev));
+      toast({
+        title: 'Logo cargado',
+        description: 'Pulsa "Aplicar a todos los documentos" o "Guardar plantilla" para fijarlo en impresiones y PDF.',
+      });
+    } catch (err: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Error al cargar logo',
+        description: err?.message || 'Formato de imagen no compatible.',
+      });
+    }
+  };
+
+  const handleRemoveGlobalLogo = () => {
+    commitTemplateChange(
+      (tpl) => ({
+        ...tpl,
+        blocks: tpl.blocks.map((b) => (b.type === 'logo' ? { ...b, imageUrl: '' } : b)),
+      }),
+      true
+    );
+    setBranding((prev) => (prev ? { ...prev, logoUrl: '', showLogo: false } : prev));
+  };
+
+  const handleApplyBrandToAllDocuments = async () => {
+    setApplyingBrandAll(true);
+    try {
+      const chosenColor = currentTemplate.accentColor || '#1e3a8a';
+      const chosenLogo = activeBrandLogo || '';
+      const allAreas = Object.keys(AREA_LABELS) as VisualDocArea[];
+      const nextTemplatesMap = { ...templatesByArea };
+      const nextAreaConfigs: Record<string, any> = { ...rawPrintConfig };
+
+      for (const areaKey of allAreas) {
+        const baseTpl = nextTemplatesMap[areaKey] || getDefaultVisualTemplate(areaKey, branding || undefined);
+        nextTemplatesMap[areaKey] = {
+          ...baseTpl,
+          accentColor: chosenColor,
+          blocks: baseTpl.blocks.map((b) => ({
+            ...b,
+            ...(b.type === 'logo' ? { imageUrl: chosenLogo } : {}),
+            color: b.type === 'title_banner' ? '#ffffff' : b.type === 'logo' ? chosenColor : b.color,
+            bgColor:
+              b.type === 'title_banner' || b.type === 'items_table' || b.type === 'totals'
+                ? chosenColor
+                : b.bgColor,
+          })),
+        };
+        nextAreaConfigs[areaKey] = {
+          ...(rawPrintConfig[areaKey] || {}),
+          accentColor: chosenColor,
+          logoUrl: chosenLogo,
+          showLogo: Boolean(chosenLogo),
+        };
+      }
+
+      const nextPrintConfig = {
+        ...nextAreaConfigs,
+        brandAccentColor: chosenColor,
+        brandLogoUrl: chosenLogo,
+        visualTemplates: {
+          ...(rawPrintConfig.visualTemplates || {}),
+          ...nextTemplatesMap,
+        },
+      };
+
+      const { error } = await supabase.from('system_config').upsert(
+        { key: 'print_config', value: nextPrintConfig },
+        { onConflict: 'key' }
+      );
+      if (error) throw error;
+
+      // Sincronizar también en company_profile para PDFs y correo unificado
+      try {
+        const { data: compRow } = await supabase
+          .from('system_config')
+          .select('value')
+          .eq('key', 'company_profile')
+          .maybeSingle();
+        if (compRow?.value && typeof compRow.value === 'object') {
+          await supabase.from('system_config').upsert(
+            {
+              key: 'company_profile',
+              value: {
+                ...(compRow.value as Record<string, any>),
+                accentColor: chosenColor,
+                logoUrl: chosenLogo,
+              },
+            },
+            { onConflict: 'key' }
+          );
+        }
+      } catch {
+        // ignore optional mirror error
+      }
+
+      setTemplatesByArea(nextTemplatesMap);
+      setRawPrintConfig(nextPrintConfig);
+      setBranding((prev) =>
+        prev ? { ...prev, accentColor: chosenColor, logoUrl: chosenLogo, showLogo: Boolean(chosenLogo) } : prev
+      );
+
+      toast({
+        title: 'Marca aplicada a todos los documentos',
+        description: 'Logo y color corporativo sincronizados en Facturas, CCF, Cotizaciones, Notas y PDF de correo.',
+      });
+    } catch (err: any) {
+      toast({
+        variant: 'destructive',
+        title: 'No se pudo guardar identidad de marca',
+        description: err?.message || 'Error al actualizar print_config.',
+      });
+    } finally {
+      setApplyingBrandAll(false);
+    }
+  };
+
   const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -738,6 +949,138 @@ export default function PrintDesignerTab() {
               checked={printerSettings.silentPrintViaLocalAgent}
               onCheckedChange={checked => setPrinterSettings(prev => ({ ...prev, silentPrintViaLocalAgent: checked }))}
             />
+          </div>
+        </div>
+      </div>
+
+      {/* IDENTIDAD DE MARCA: LOGO DE EMPRESA Y COLORES CORPORATIVOS */}
+      <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="text-xs font-black text-foreground uppercase tracking-wide block">
+              Identidad de Marca (Logo de Empresa y Color Corporativo)
+            </span>
+            <span className="text-[10.5px] text-muted-foreground">
+              Personaliza el logo y color de tus facturas, cotizaciones y PDFs enviados por correo.
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            disabled={applyingBrandAll}
+            onClick={handleApplyBrandToAllDocuments}
+            className="h-8 px-3 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
+          >
+            {applyingBrandAll ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+            Aplicar Logo y Color a TODOS los documentos
+          </Button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-1 items-center">
+          {/* Bloque Logo de Empresa */}
+          <div className="lg:col-span-5 flex items-center gap-3 p-3 rounded-xl bg-muted/35 border border-border/80">
+            <div className="w-16 h-12 rounded-lg border border-border bg-white flex items-center justify-center overflow-hidden shrink-0 p-1">
+              {activeBrandLogo ? (
+                <img
+                  src={activeBrandLogo}
+                  alt="Logo empresa"
+                  className="max-h-full max-w-full object-contain"
+                />
+              ) : (
+                <ImageIcon size={20} className="text-slate-400" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <span className="text-[11px] font-bold text-foreground block">
+                {activeBrandLogo ? 'Logo corporativo cargado' : 'Sin logo de empresa'}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  ref={brandLogoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  onChange={handleGlobalBrandLogoUpload}
+                  className="hidden"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => brandLogoInputRef.current?.click()}
+                  className="h-7 px-2.5 text-[11px] font-bold rounded-lg gap-1"
+                >
+                  <Upload size={12} />
+                  {activeBrandLogo ? 'Cambiar Logo' : 'Subir Logo'}
+                </Button>
+                {activeBrandLogo && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={handleRemoveGlobalLogo}
+                    className="h-7 px-2 text-[11px] font-bold text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 rounded-lg"
+                  >
+                    <Trash2 size={12} />
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Bloque Paleta + Selector de Color Libre */}
+          <div className="lg:col-span-7 flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-muted/35 border border-border/80">
+            <div className="space-y-1.5">
+              <span className="text-[10px] font-black uppercase text-muted-foreground block">
+                Paleta rápida
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {BRAND_COLOR_SWATCHES.map((sw) => {
+                  const isActive = (currentTemplate.accentColor || '').toLowerCase() === sw.hex.toLowerCase();
+                  return (
+                    <button
+                      key={sw.hex}
+                      type="button"
+                      onClick={() => applyBrandColorToCurrent(sw.hex)}
+                      title={`${sw.name} (${sw.hex})`}
+                      className={`w-7 h-7 rounded-full border-2 transition-transform hover:scale-110 ${
+                        isActive ? 'border-foreground scale-110 ring-2 ring-primary/40' : 'border-white/70 dark:border-slate-700'
+                      }`}
+                      style={{ backgroundColor: sw.hex }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="space-y-1">
+                <span className="text-[10px] font-black uppercase text-muted-foreground block">
+                  Color personalizado
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="color"
+                    value={/^#[0-9a-fA-F]{6}$/.test(currentTemplate.accentColor || '') ? currentTemplate.accentColor : '#1e3a8a'}
+                    onChange={(e) => applyBrandColorToCurrent(e.target.value)}
+                    className="h-8 w-10 rounded-lg border border-border bg-background cursor-pointer p-0.5"
+                    title="Elegir color corporativo exacto"
+                  />
+                  <Input
+                    value={currentTemplate.accentColor || '#1e3a8a'}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (/^#[0-9a-fA-F]{6}$/.test(val)) {
+                        applyBrandColorToCurrent(val);
+                      } else {
+                        commitTemplateChange((tpl) => ({ ...tpl, accentColor: val }), false);
+                      }
+                    }}
+                    className="h-8 w-24 text-xs font-mono uppercase rounded-lg"
+                    placeholder="#1E3A8A"
+                  />
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>

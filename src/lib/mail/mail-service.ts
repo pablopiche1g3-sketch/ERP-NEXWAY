@@ -259,9 +259,10 @@ export async function loadTenantMailConfigServer(
   const env = getMailPlatformEnv();
   const tid = tenantId || DEFAULT_TENANT_ID;
 
-  const [{ tenant, plan, usage }, compRes, fallbackCfg, tenantMailRow] = await Promise.all([
+  const [{ tenant, plan, usage }, compRes, printRes, fallbackCfg, tenantMailRow] = await Promise.all([
     getTenantPlanAndUsageServer(tid),
     sb.from('system_config').select('value').eq('key', 'company_profile').maybeSingle(),
+    sb.from('system_config').select('value').eq('key', 'print_config').maybeSingle(),
     loadFallbackMailSettings(sb, tid),
     sb
       .from('tenants')
@@ -272,6 +273,7 @@ export async function loadTenantMailConfigServer(
   ]);
 
   const comp = (compRes.data?.value && typeof compRes.data.value === 'object' ? compRes.data.value : {}) as any;
+  const printCfg = (printRes.data?.value && typeof printRes.data.value === 'object' ? printRes.data.value : {}) as any;
 
   // Leer cuota real de correo desde tenant_plans/tenant_usage si las columnas existen
   let mailMonthlyLimit =
@@ -356,8 +358,20 @@ export async function loadTenantMailConfigServer(
     nrc: String(comp.nrc || ''),
     address: locationParts.join(', ') || 'San Salvador, El Salvador',
     phone: String(comp.phone || ''),
-    logo_url: String(comp.logoUrl || ''),
-    accent_color: String(comp.accentColor || '#1e1b4b'),
+    logo_url: String(
+      printCfg?.billing?.logoUrl ||
+        printCfg?.brandLogoUrl ||
+        printCfg?.quotations?.logoUrl ||
+        comp.logoUrl ||
+        ''
+    ),
+    accent_color: String(
+      printCfg?.billing?.accentColor ||
+        printCfg?.brandAccentColor ||
+        printCfg?.quotations?.accentColor ||
+        comp.accentColor ||
+        '#1e3a8a'
+    ),
     inbound_alias: inboundAlias,
     inbound_address: buildInboundEmailAddress(inboundAlias),
     reply_to_email: replyToEmail,

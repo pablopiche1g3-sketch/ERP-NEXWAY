@@ -14,6 +14,7 @@ import CreditScoringTab from './components/CreditScoringTab';
 import BulkPaymentsTab from './components/BulkPaymentsTab';
 import InvoiceCrossTab from './components/InvoiceCrossTab';
 import BankReconciliationTab from './components/BankReconciliationTab';
+import CashRemittancesTab from './components/CashRemittancesTab';
 import {
   CalendarClock,
   TrendingUp,
@@ -27,6 +28,7 @@ import {
   ArrowLeftRight,
   Scale,
   Wallet,
+  Landmark,
 } from 'lucide-react';
 import { ModeToggle } from '@/components/mode-toggle';
 import { supabase } from '@/supabase/client';
@@ -40,7 +42,7 @@ function FinanzasContent() {
   const [activeTab, setActiveTab] = useState(queryTab || 'cxc');
   const [cxcSubView, setCxcSubView] = useState<'cartera' | 'scoring'>('cartera');
   const [cxpSubView, setCxpSubView] = useState<'facturas' | 'cruce'>('facturas');
-  const [bankingSubView, setBankingSubView] = useState<'cuentas' | 'conciliacion' | 'txt'>('cuentas');
+  const [bankingSubView, setBankingSubView] = useState<'cuentas' | 'remesas' | 'conciliacion' | 'txt'>('cuentas');
   const [treasuryBar, setTreasuryBar] = useState({
     banksTotal: 0,
     expectedIn7d: 0,
@@ -121,6 +123,7 @@ function FinanzasContent() {
 
   useEffect(() => {
     const paramTab = searchParams?.get('tab');
+    const paramSub = searchParams?.get('sub');
     if (!paramTab) return;
     if (paramTab === 'scoring') {
       setActiveTab('cxc');
@@ -128,10 +131,16 @@ function FinanzasContent() {
     } else if (paramTab === 'bulk') {
       setActiveTab('banking');
       setBankingSubView('txt');
+    } else if (paramTab === 'remesas') {
+      setActiveTab('banking');
+      setBankingSubView('remesas');
     } else if (paramTab === 'advances') {
       setActiveTab('payroll');
     } else {
       setActiveTab(paramTab);
+      if (paramTab === 'banking' && (paramSub === 'remesas' || paramSub === 'conciliacion' || paramSub === 'txt' || paramSub === 'cuentas')) {
+        setBankingSubView(paramSub);
+      }
     }
   }, [searchParams]);
 
@@ -310,6 +319,14 @@ function FinanzasContent() {
             </Button>
             <Button
               size="sm"
+              variant={bankingSubView === 'remesas' ? 'default' : 'ghost'}
+              onClick={() => setBankingSubView('remesas')}
+              className="rounded-xl text-xs h-8 font-bold gap-1.5"
+            >
+              <Landmark size={14} /> Remesas de Caja
+            </Button>
+            <Button
+              size="sm"
               variant={bankingSubView === 'conciliacion' ? 'default' : 'ghost'}
               onClick={() => setBankingSubView('conciliacion')}
               className="rounded-xl text-xs h-8 font-bold gap-1.5"
@@ -327,6 +344,8 @@ function FinanzasContent() {
           </div>
           {bankingSubView === 'cuentas' ? (
             <BankingTab />
+          ) : bankingSubView === 'remesas' ? (
+            <CashRemittancesTab />
           ) : bankingSubView === 'conciliacion' ? (
             <BankReconciliationTab />
           ) : (

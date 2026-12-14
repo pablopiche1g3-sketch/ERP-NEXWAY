@@ -224,8 +224,16 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
           supabase.from('system_config').select('*').eq('key', 'print_config').maybeSingle(),
           supabase.from('customers').select('id, name, email, nit, nrc').order('name').limit(200)
         ]);
-        if (printRes.data?.value?.quotations) {
-          setPrintConfig(printRes.data.value.quotations);
+        if (printRes.data?.value) {
+          const val = printRes.data.value;
+          const qCfg = val.quotations || {};
+          setPrintConfig((prev: any) => ({
+            ...prev,
+            ...qCfg,
+            logoUrl: qCfg.logoUrl || val.brandLogoUrl || prev.logoUrl,
+            showLogo: Boolean(qCfg.logoUrl || val.brandLogoUrl) ? (qCfg.showLogo ?? true) : prev.showLogo,
+            accentColor: qCfg.accentColor || val.brandAccentColor || prev.accentColor,
+          }));
         }
         if (custRes.data) {
           setCustomers(custRes.data);
@@ -724,886 +732,920 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
 
   return (
     <>
-      {/* VISTA EN PANTALLA — MISMO DISEÑO POS QUE FACTURACIÓN */}
-      <div className="space-y-5 print:hidden animate-in fade-in duration-300">
-        {/* SUBPESTAÑAS: COTIZADOR vs CATÁLOGO BAJO PEDIDO */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white/50 dark:bg-white/5 border border-slate-200 dark:border-white/10">
-            <button
-              type="button"
-              onClick={() => setQuoteSubTab('cotizador')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                quoteSubTab === 'cotizador'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-foreground'
-              }`}
-            >
-              <FileText size={13} /> Armar Cotización
-            </button>
-            <button
-              type="button"
-              onClick={() => setQuoteSubTab('catalogo')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                quoteSubTab === 'catalogo'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-foreground'
-              }`}
-            >
-              <Layers size={13} /> Catálogo Bajo Pedido (Pre-cargado)
-              {standbyEnEsperaCount > 0 && (
-                <span
-                  className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                    quoteSubTab === 'catalogo'
-                      ? 'bg-white/20 text-white'
-                      : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+      {/* VISTA EN PANTALLA — SUPERFICIE ÚNICA UNIFICADA (MISMO LENGUAJE VISUAL QUE FACTURACIÓN POS) */}
+      <div className="print:hidden animate-in fade-in duration-300">
+        <div className="rounded-2xl border border-border bg-card shadow-sm overflow-visible">
+
+          {/* FRANJA 1: MODO COTIZADOR / CATÁLOGO STANDBY + FOLIO + ACCIONES RÁPIDAS */}
+          <div className="px-4 py-2.5 border-b border-border bg-muted/20 flex flex-wrap items-center justify-between gap-2.5 rounded-t-2xl">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-muted/80 border border-border">
+                <button
+                  type="button"
+                  onClick={() => setQuoteSubTab('cotizador')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    quoteSubTab === 'cotizador'
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  {standbyEnEsperaCount}
-                </span>
-              )}
-            </button>
-          </div>
-          <span className="text-[11px] text-muted-foreground font-medium">
-            {quoteSubTab === 'catalogo'
-              ? 'Cotizar productos En Espera no activa rotación de inventario hasta que se pidan en Compras.'
-              : 'El buscador de productos incluye inventario actual y listas Bajo Pedido.'}
-          </span>
-        </div>
+                  <FileText size={13} /> Armar Cotización
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuoteSubTab('catalogo')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    quoteSubTab === 'catalogo'
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <Layers size={13} /> Catálogo Bajo Pedido
+                  {standbyEnEsperaCount > 0 && (
+                    <span
+                      className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                        quoteSubTab === 'catalogo'
+                          ? 'bg-white/20 text-white'
+                          : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {standbyEnEsperaCount}
+                    </span>
+                  )}
+                </button>
+              </div>
 
-        {quoteSubTab === 'catalogo' ? (
-          <StandbyCatalogPanel
-            mode="quotations"
-            onSelectForQuotation={handleAddStandbyItemsToQuote}
-          />
-        ) : (
-        <>
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-
-          {/* COLUMNA IZQUIERDA (5/12): RESUMEN DE PRE-FACTURA / CARRITO (IDÉNTICO A FACTURACIÓN) */}
-          <div className="lg:col-span-5 space-y-3.5">
-            <div className="bg-white/40 dark:bg-white/5 backdrop-blur-xl border border-white/50 dark:border-white/10 rounded-[13px] p-5 flex flex-col gap-3 shadow-sm dark:shadow-none">
-              <div className="flex flex-wrap justify-between items-center gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-white/30">
-                    Resumen de Pre-Factura / Cotización
+              {quoteSubTab === 'cotizador' && (
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="font-mono font-bold px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/25">
+                    {quoteNumber}
                   </span>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 border border-indigo-500/25 text-indigo-700 dark:text-indigo-300">
-                    <Calendar size={10} />
+                  <span className="hidden sm:inline-flex items-center gap-1 text-muted-foreground font-medium">
+                    <Calendar size={12} />
                     {new Date().toLocaleDateString('es-SV', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
                   </span>
+                  <span className="hidden md:inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
+                    <ShieldCheck size={12} /> Sin alterar inventario
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-muted text-muted-foreground font-mono font-semibold">
+                    {quoteItems.length} {quoteItems.length === 1 ? 'ítem' : 'ítems'}
+                  </span>
                 </div>
-                <span className="bg-blue-500/10 dark:bg-[#5b5ef4]/20 text-blue-700 dark:text-[#7c7fff] border border-blue-200 dark:border-[#5b5ef4]/30 text-[10px] font-bold px-2.5 py-0.5 rounded-full">
-                  {quoteNumber}
-                </span>
-              </div>
-
-              <div className="flex items-end justify-between">
-                <div className="text-3xl font-bold text-slate-900 dark:text-white tracking-tight">
-                  <span className="text-lg text-slate-400 dark:text-white/50">$</span>
-                  {total.toFixed(2)}
-                </div>
-                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                  <ShieldCheck size={13} /> Sin alterar inventario
-                </span>
-              </div>
-
-              <div className="h-[1px] bg-slate-200 dark:bg-white/10 my-1" />
-
-              {/* Lista del Carrito */}
-              <ScrollArea className="h-[260px]">
-                <div className="space-y-2.5 pr-2">
-                  {quoteItems.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-10 gap-2">
-                      <ShoppingCart className="text-slate-300 dark:text-white/10" size={32} />
-                      <p className="text-[11px] text-slate-400 dark:text-white/20 text-center leading-relaxed">
-                        Busque productos en el catálogo<br />para armar la pre-factura
-                      </p>
-                    </div>
-                  ) : (
-                    quoteItems.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-black/20 border border-slate-100 dark:border-white/5 gap-2"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">{item.name}</h4>
-                          <p className="text-[9.5px] text-muted-foreground font-mono mt-0.5">
-                            {item.sku} • ${item.price.toFixed(2)} c/u
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="text-xs font-bold text-slate-800 dark:text-white/70 bg-slate-200 dark:bg-white/10 px-2 py-1 rounded-lg">
-                            {item.quantity}x
-                          </span>
-                          <span className="text-xs font-bold text-blue-600 dark:text-[#7c7fff] min-w-[54px] text-right font-mono">
-                            ${(item.price * item.quantity).toFixed(2)}
-                          </span>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => removeFromQuote(item.id)}
-                            className="text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 rounded-xl h-7 w-7"
-                          >
-                            <Trash2 size={12} />
-                          </Button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </ScrollArea>
-
-              <div className="h-[1px] bg-slate-200 dark:bg-white/10 my-1" />
-
-              {/* Impuesto IVA y Totales */}
-              <div className="space-y-2">
-                <div className="flex justify-between items-center">
-                  <span className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/30 tracking-wider">Impuesto IVA</span>
-                  <div className="flex gap-1 bg-slate-100 dark:bg-white/5 p-0.5 rounded-lg border border-slate-200 dark:border-white/10">
-                    <button
-                      type="button"
-                      onClick={() => setTaxMode('con-iva')}
-                      className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase transition-all ${
-                        taxMode === 'con-iva'
-                          ? 'bg-blue-500/15 dark:bg-[#5b5ef4]/30 text-blue-700 dark:text-[#7c7fff]'
-                          : 'text-slate-400 hover:text-slate-600 dark:hover:text-white/70'
-                      }`}
-                    >
-                      Con IVA (13%)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTaxMode('sin-iva')}
-                      className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase transition-all ${
-                        taxMode === 'sin-iva'
-                          ? 'bg-blue-500/15 dark:bg-[#5b5ef4]/30 text-blue-700 dark:text-[#7c7fff]'
-                          : 'text-slate-400 hover:text-slate-600 dark:hover:text-white/70'
-                      }`}
-                    >
-                      Sin IVA
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex justify-between text-xs text-slate-500 dark:text-white/50">
-                  <span>Subtotal Gravado:</span>
-                  <span className="font-mono font-bold text-slate-800 dark:text-white">${subtotal.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between text-xs text-slate-500 dark:text-white/50">
-                  <span>IVA (13%):</span>
-                  <span className="font-mono font-bold text-slate-800 dark:text-white">${iva.toFixed(2)}</span>
-                </div>
-              </div>
+              )}
             </div>
 
-            {/* Botones de Acción (mismo estilo que Facturación) */}
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                onClick={() => handleSavePreInvoice(false)}
-                disabled={quoteItems.length === 0 || isSaving}
-                className="w-full rounded-[11px] p-[15px] text-[13px] font-bold text-white text-center cursor-pointer bg-blue-600/90 hover:bg-blue-600 dark:bg-[#5b5ef4]/35 dark:border dark:border-[#5b5ef4]/50 hover:dark:bg-[#5b5ef4]/50 tracking-[0.3px] transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-              >
-                {isSaving ? <Loader2 className="animate-spin" size={16} /> : <Send size={16} />}
-                {isSaving ? 'GUARDANDO PRE-FACTURA...' : 'GUARDAR PRE-FACTURA (ENVIAR A CAJA)'}
-              </button>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleSavePreInvoice(true)}
-                  disabled={quoteItems.length === 0 || isSaving}
-                  className="w-full rounded-[11px] p-[11px] text-[12px] font-bold text-slate-700 dark:text-white/80 bg-white/60 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                >
-                  <Printer size={14} /> Guardar e Imprimir
-                </button>
-                <button
-                  type="button"
-                  onClick={handlePrintCurrentQuote}
-                  disabled={quoteItems.length === 0}
-                  className="w-full rounded-[11px] p-[11px] text-[12px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/25 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                >
-                  <Printer size={14} /> Solo Imprimir
-                </button>
-              </div>
-
-              {standbyQuoteItems.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleSendStandbyItemsToPurchaseOrder}
-                  className="w-full rounded-[11px] p-[11px] text-[12px] font-bold text-amber-800 dark:text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 transition-colors flex items-center justify-center gap-2"
-                >
-                  <Truck size={14} /> Pedir {standbyQuoteItems.length} ítem(s) Bajo Pedido en Orden de Compra
-                </button>
+            <div className="flex items-center gap-2">
+              {quoteSubTab === 'cotizador' ? (
+                <>
+                  <Button
+                    type="button"
+                    variant={showCustomProductForm ? 'secondary' : 'outline'}
+                    size="sm"
+                    onClick={() => setShowCustomProductForm(prev => !prev)}
+                    className="h-8 text-xs font-semibold rounded-lg gap-1.5"
+                  >
+                    <Calculator size={13} className="text-primary" />
+                    Producto Especial
+                    {showCustomProductForm ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                  </Button>
+                  {(quoteItems.length > 0 || customerName.trim() !== '') && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setQuoteItems([]);
+                        setSelectedQuoteCustomer(null);
+                        setCustomerName('');
+                        setCustomerNit('');
+                        setCustomerNrc('');
+                        setQuoteSeq(Math.floor(100000 + Math.random() * 900000));
+                      }}
+                      className="h-8 text-xs font-semibold text-muted-foreground hover:text-rose-500 rounded-lg"
+                    >
+                      Limpiar
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <span className="text-[11px] text-muted-foreground font-medium">
+                  Cotizar productos En Espera no activa rotación hasta que se pidan en Compras.
+                </span>
               )}
             </div>
           </div>
 
-          {/* COLUMNA DERECHA (7/12): CLIENTE, BUSCADOR Y DETALLE (IDÉNTICO A FACTURACIÓN) */}
-          <div className="lg:col-span-7 space-y-5">
-            <div className="flex justify-between items-center flex-wrap gap-2">
-              <h2 className="text-sm font-bold text-slate-700 dark:text-slate-200">
-                Pre-Facturación y Cotizaciones
-              </h2>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setShowCustomProductForm(prev => !prev)}
-                  className="h-9 text-xs font-bold bg-white/50 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-white/70 hover:bg-slate-100 dark:hover:bg-white/10 rounded-xl gap-1.5"
-                >
-                  <Calculator size={14} className="text-indigo-500" />
-                  Producto Especial
-                  {showCustomProductForm ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                </Button>
-              </div>
+          {quoteSubTab === 'catalogo' ? (
+            <div className="p-4">
+              <StandbyCatalogPanel
+                mode="quotations"
+                onSelectForQuotation={handleAddStandbyItemsToQuote}
+              />
             </div>
-
-            {/* Tarjeta Cliente Receptor (Diseño amplio en 2 filas para máxima legibilidad) */}
-            <div className="bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 p-4 rounded-[13px] space-y-3.5 shadow-sm dark:shadow-none">
-              {/* Fila 1: Cliente Receptor (protagonista) + Vendedor / Asesor */}
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-                <div className="md:col-span-8 space-y-1.5">
-                  <Label className="text-[11px] font-bold uppercase text-slate-600 dark:text-white/60 tracking-wider flex items-center justify-between">
-                    <span>Cliente Receptor</span>
-                    {selectedQuoteCustomer && (
-                      <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 normal-case">
-                        ✓ Cliente registrado
-                      </span>
-                    )}
-                  </Label>
-                  <div className="flex gap-2">
-                    <div className="relative flex-1">
-                      {(() => {
-                        const normalizeDisplayName = (raw?: string | null) => {
-                          const s = String(raw || '').trim();
-                          return /cliente\s*(de\s*)?mostrador/i.test(s) ? 'Cliente Consumidor Final' : s;
-                        };
-                        const qCust = customerName.trim().toLowerCase();
-                        const liveMatches =
-                          qCust.length >= 1 && !selectedQuoteCustomer
-                            ? (customers || [])
-                                .filter((c: any) => {
-                                  const display = normalizeDisplayName(c.name).toLowerCase();
-                                  return (
-                                    display.includes(qCust) ||
-                                    String(c.name || '').toLowerCase().includes(qCust) ||
-                                    String(c.nit || '').toLowerCase().includes(qCust) ||
-                                    String(c.nrc || '').toLowerCase().includes(qCust)
-                                  );
-                                })
-                                .slice(0, 6)
-                            : [];
-
-                        const selectQuoteCustomer = (c: any) => {
-                          const cleanName = normalizeDisplayName(c.name);
-                          setSelectedQuoteCustomer({ ...c, name: cleanName });
-                          setCustomerName(cleanName);
-                          setCustomerNit(c.nit || '');
-                          setCustomerNrc(c.nrc || '');
-                        };
-
-                        return (
-                          <>
-                            <Input
-                              placeholder="Escribe nombre, NIT o NRC del cliente y presiona Enter..."
-                              value={customerName}
-                              onChange={e => {
-                                setCustomerName(e.target.value);
-                                if (selectedQuoteCustomer && e.target.value !== selectedQuoteCustomer.name) {
-                                  setSelectedQuoteCustomer(null);
-                                }
-                              }}
-                              onKeyDown={e => {
-                                if (e.key === 'Enter' && liveMatches.length > 0) {
-                                  e.preventDefault();
-                                  selectQuoteCustomer(liveMatches[0]);
-                                }
-                              }}
-                              className="h-11 w-full bg-white/70 dark:bg-black/25 border-slate-200 dark:border-white/15 rounded-xl text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-400"
-                            />
-                            {liveMatches.length > 0 && (
-                              <div className="absolute left-0 right-0 top-12 z-40 rounded-xl border border-indigo-500/30 bg-card shadow-xl overflow-hidden divide-y divide-border/60">
-                                {liveMatches.map((c: any, idx: number) => {
-                                  const displayName = normalizeDisplayName(c.name);
-                                  return (
-                                    <button
-                                      key={c.id}
-                                      type="button"
-                                      onClick={() => selectQuoteCustomer(c)}
-                                      className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 hover:bg-indigo-500/10 transition-colors ${
-                                        idx === 0 ? 'bg-indigo-500/5' : ''
-                                      }`}
-                                    >
-                                      <div className="min-w-0">
-                                        <div className="text-xs font-bold text-foreground truncate">{displayName}</div>
-                                        <div className="text-[10px] text-muted-foreground truncate">
-                                          {[c.nrc ? `NRC: ${c.nrc}` : '', c.nit ? `NIT: ${c.nit}` : '', c.email || '']
-                                            .filter(Boolean)
-                                            .join(' · ') || 'Cliente Consumidor Final'}
-                                        </div>
-                                      </div>
-                                      {idx === 0 && (
-                                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-600 text-white shrink-0">
-                                          Enter ↵
-                                        </span>
-                                      )}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </>
-                        );
-                      })()}
+          ) : (
+            <>
+              {/* FRANJA 2: CLIENTE, NIT/NRC Y ASESOR EN LÍNEA (SIN TARJETAS SEPARADAS) */}
+              <div className="px-4 py-3 border-b border-border bg-card space-y-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                  {/* Cliente Receptor con búsqueda escrita instantánea */}
+                  <div className="md:col-span-5 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                        Cliente / Solicitante
+                      </Label>
+                      {selectedQuoteCustomer && (
+                        <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          ✓ Registrado
+                        </span>
+                      )}
                     </div>
-                    <Popover>
-                      <PopoverTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="h-11 px-3.5 shrink-0 border-slate-200 dark:border-white/15 bg-white/70 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 rounded-xl flex items-center gap-1.5 text-xs font-bold"
-                          title="Seleccionar cliente registrado"
-                        >
-                          <Users size={16} className="text-indigo-500" />
-                          <span className="hidden sm:inline">Directorio</span>
-                        </Button>
-                      </PopoverTrigger>
-                      <PopoverContent
-                        className="w-96 p-0 rounded-2xl overflow-hidden bg-white dark:bg-[#0a0a14] border-slate-200 dark:border-white/10 shadow-xl"
-                        align="end"
-                      >
-                        <div className="p-3 border-b border-slate-100 dark:border-white/5">
-                          <Input
-                            placeholder="Buscar por nombre, NIT o NRC..."
-                            value={customerSearch}
-                            onChange={e => setCustomerSearch(e.target.value)}
-                            className="h-9 text-xs bg-slate-50 dark:bg-white/5 border-none rounded-lg"
-                          />
-                        </div>
-                        <ScrollArea className="h-60">
-                          {filteredCustomers.length === 0 ? (
-                            <div className="p-4 text-center text-xs text-muted-foreground">Sin coincidencias</div>
-                          ) : (
-                            filteredCustomers.map(c => {
-                              const cleanName = /cliente\s*(de\s*)?mostrador/i.test(String(c.name || ''))
-                                ? 'Cliente Consumidor Final'
-                                : (c.name || '');
-                              return (
-                                <div
-                                  key={c.id}
-                                  onClick={() => {
-                                    setSelectedQuoteCustomer({ ...c, name: cleanName });
-                                    setCustomerName(cleanName);
-                                    setCustomerNit(c.nit || '');
-                                    setCustomerNrc(c.nrc || '');
-                                  }}
-                                  className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer border-b border-slate-100 dark:border-white/5 transition-colors"
-                                >
-                                  <p className="text-xs font-bold text-slate-800 dark:text-white/90">{cleanName}</p>
-                                  <p className="text-[10px] text-slate-400 mt-0.5">
-                                    {[c.nit ? `NIT: ${c.nit}` : '', c.nrc ? `NRC: ${c.nrc}` : '', c.email || ''].filter(Boolean).join(' · ') || 'Cliente Consumidor Final'}
-                                  </p>
+                    <div className="flex gap-1.5">
+                      <div className="relative flex-1">
+                        {(() => {
+                          const normalizeDisplayName = (raw?: string | null) => {
+                            const s = String(raw || '').trim();
+                            return /cliente\s*(de\s*)?mostrador/i.test(s) ? 'Cliente Consumidor Final' : s;
+                          };
+                          const qCust = customerName.trim().toLowerCase();
+                          const liveMatches =
+                            qCust.length >= 1 && !selectedQuoteCustomer
+                              ? (customers || [])
+                                  .filter((c: any) => {
+                                    const display = normalizeDisplayName(c.name).toLowerCase();
+                                    return (
+                                      display.includes(qCust) ||
+                                      String(c.name || '').toLowerCase().includes(qCust) ||
+                                      String(c.nit || '').toLowerCase().includes(qCust) ||
+                                      String(c.nrc || '').toLowerCase().includes(qCust)
+                                    );
+                                  })
+                                  .slice(0, 6)
+                              : [];
+
+                          const selectQuoteCustomer = (c: any) => {
+                            const cleanName = normalizeDisplayName(c.name);
+                            setSelectedQuoteCustomer({ ...c, name: cleanName });
+                            setCustomerName(cleanName);
+                            setCustomerNit(c.nit || '');
+                            setCustomerNrc(c.nrc || '');
+                          };
+
+                          return (
+                            <>
+                              <Input
+                                placeholder="Escribe nombre, NIT o NRC y presiona Enter..."
+                                value={customerName}
+                                onChange={e => {
+                                  setCustomerName(e.target.value);
+                                  if (selectedQuoteCustomer && e.target.value !== selectedQuoteCustomer.name) {
+                                    setSelectedQuoteCustomer(null);
+                                  }
+                                }}
+                                onKeyDown={e => {
+                                  if (e.key === 'Enter' && liveMatches.length > 0) {
+                                    e.preventDefault();
+                                    selectQuoteCustomer(liveMatches[0]);
+                                  }
+                                }}
+                                className="h-9 w-full bg-background border-border rounded-lg text-xs font-semibold text-foreground placeholder:text-muted-foreground/70"
+                              />
+                              {liveMatches.length > 0 && (
+                                <div className="absolute left-0 right-0 top-10 z-50 rounded-xl border border-primary/30 bg-popover shadow-xl overflow-hidden divide-y divide-border/60">
+                                  {liveMatches.map((c: any, idx: number) => {
+                                    const displayName = normalizeDisplayName(c.name);
+                                    return (
+                                      <button
+                                        key={c.id}
+                                        type="button"
+                                        onClick={() => selectQuoteCustomer(c)}
+                                        className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 hover:bg-primary/10 transition-colors ${
+                                          idx === 0 ? 'bg-primary/5' : ''
+                                        }`}
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-bold text-foreground truncate">{displayName}</div>
+                                          <div className="text-[10px] text-muted-foreground truncate">
+                                            {[c.nrc ? `NRC: ${c.nrc}` : '', c.nit ? `NIT: ${c.nit}` : '', c.email || '']
+                                              .filter(Boolean)
+                                              .join(' · ') || 'Cliente Consumidor Final'}
+                                          </div>
+                                        </div>
+                                        {idx === 0 && (
+                                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-primary text-primary-foreground shrink-0">
+                                            Enter ↵
+                                          </span>
+                                        )}
+                                      </button>
+                                    );
+                                  })}
                                 </div>
-                              );
-                            })
-                          )}
-                        </ScrollArea>
-                      </PopoverContent>
-                    </Popover>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </div>
+                      <Popover>
+                        <PopoverTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-9 px-2.5 shrink-0 rounded-lg gap-1.5 text-xs font-semibold"
+                            title="Seleccionar cliente del directorio"
+                          >
+                            <Users size={14} className="text-primary" />
+                            <span className="hidden sm:inline">Directorio</span>
+                          </Button>
+                        </PopoverTrigger>
+                        <PopoverContent
+                          className="w-96 p-0 rounded-xl overflow-hidden bg-popover border-border shadow-xl"
+                          align="end"
+                        >
+                          <div className="p-2.5 border-b border-border">
+                            <Input
+                              placeholder="Buscar por nombre, NIT o NRC..."
+                              value={customerSearch}
+                              onChange={e => setCustomerSearch(e.target.value)}
+                              className="h-8 text-xs bg-muted/50 border-border rounded-lg"
+                            />
+                          </div>
+                          <ScrollArea className="h-60">
+                            {filteredCustomers.length === 0 ? (
+                              <div className="p-4 text-center text-xs text-muted-foreground">Sin coincidencias</div>
+                            ) : (
+                              filteredCustomers.map(c => {
+                                const cleanName = /cliente\s*(de\s*)?mostrador/i.test(String(c.name || ''))
+                                  ? 'Cliente Consumidor Final'
+                                  : (c.name || '');
+                                return (
+                                  <div
+                                    key={c.id}
+                                    onClick={() => {
+                                      setSelectedQuoteCustomer({ ...c, name: cleanName });
+                                      setCustomerName(cleanName);
+                                      setCustomerNit(c.nit || '');
+                                      setCustomerNrc(c.nrc || '');
+                                    }}
+                                    className="px-3 py-2.5 hover:bg-muted/60 cursor-pointer border-b border-border/60 transition-colors"
+                                  >
+                                    <p className="text-xs font-bold text-foreground">{cleanName}</p>
+                                    <p className="text-[10px] text-muted-foreground mt-0.5">
+                                      {[c.nit ? `NIT: ${c.nit}` : '', c.nrc ? `NRC: ${c.nrc}` : '', c.email || ''].filter(Boolean).join(' · ') || 'Cliente Consumidor Final'}
+                                    </p>
+                                  </div>
+                                );
+                              })
+                            )}
+                          </ScrollArea>
+                        </PopoverContent>
+                      </Popover>
+                    </div>
+                  </div>
+
+                  {/* NIT / DUI */}
+                  <div className="md:col-span-2 space-y-1">
+                    <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                      NIT / DUI
+                    </Label>
+                    <Input
+                      placeholder="Opcional"
+                      value={customerNit}
+                      onChange={e => setCustomerNit(e.target.value)}
+                      className="h-9 bg-background border-border rounded-lg text-xs font-mono"
+                    />
+                  </div>
+
+                  {/* NRC */}
+                  <div className="md:col-span-2 space-y-1">
+                    <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                      NRC
+                    </Label>
+                    <Input
+                      placeholder="Opcional"
+                      value={customerNrc}
+                      onChange={e => setCustomerNrc(e.target.value)}
+                      className="h-9 bg-background border-border rounded-lg text-xs font-mono"
+                    />
+                  </div>
+
+                  {/* Vendedor / Asesor */}
+                  <div className="md:col-span-3 space-y-1">
+                    <Label className="text-[10px] font-bold uppercase tracking-wider text-primary flex items-center gap-1">
+                      <UserCheck size={11} /> Asesor Comercial
+                    </Label>
+                    <Select value={selectedSellerEmail} onValueChange={setSelectedSellerEmail}>
+                      <SelectTrigger className="h-9 rounded-lg bg-background border-border text-xs font-semibold">
+                        <SelectValue placeholder="Seleccionar Vendedor" />
+                      </SelectTrigger>
+                      <SelectContent className="rounded-xl">
+                        {appUsersList.map((u) => (
+                          <SelectItem key={u.id} value={u.email} className="text-xs">
+                            {u.full_name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
                 </div>
 
-                <div className="md:col-span-4 space-y-1.5">
-                  <Label className="text-[11px] font-bold uppercase text-indigo-600 dark:text-indigo-400 tracking-wider flex items-center gap-1">
-                    <UserCheck size={12} /> Vendedor / Asesor
-                  </Label>
-                  <Select value={selectedSellerEmail} onValueChange={setSelectedSellerEmail}>
-                    <SelectTrigger className="h-11 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800 text-xs font-bold text-slate-800 dark:text-white">
-                      <SelectValue placeholder="Seleccionar Vendedor" />
-                    </SelectTrigger>
-                    <SelectContent className="rounded-xl dark:bg-[#0a0a14] dark:border-white/10">
-                      {appUsersList.map((u) => (
-                        <SelectItem key={u.id} value={u.email} className="text-xs">
-                          {u.full_name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                {/* SEMÁFORO DE LÍMITE DE CRÉDITO EN LÍNEA */}
+                {quoteCreditStatus && (
+                  <div
+                    className={`px-3 py-2 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                      quoteCreditStatus.statusLevel === 'ok'
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                        : quoteCreditStatus.statusLevel === 'warning'
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-800 dark:text-amber-200'
+                        : 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-200'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="font-black uppercase text-[11px]">
+                        {quoteCreditStatus.statusLevel === 'ok'
+                          ? '✓ Crédito Disponible'
+                          : quoteCreditStatus.isExceeded
+                          ? `⚠ Límite Excedido (+$${quoteCreditStatus.exceededAmount.toFixed(2)})`
+                          : '⚠ Requiere Autorización en Caja'}
+                      </span>
+                      <span className="text-[11px] opacity-90">{quoteCreditStatus.message}</span>
+                    </div>
+                    {quoteCreditStatus.needsManagerOverride && (
+                      <Badge className="bg-amber-600 text-white border-0 text-[10px] font-bold shrink-0">
+                        PIN Requerido en Caja
+                      </Badge>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {/* Fila 2: NIT / DUI, NRC, Forma de Pago y Plazo */}
-              <div className="grid grid-cols-2 sm:grid-cols-12 gap-3 pt-1 border-t border-slate-200/50 dark:border-white/5">
-                <div className="col-span-1 sm:col-span-4 space-y-1">
-                  <Label className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/40 tracking-wider">
-                    NIT / DUI
-                  </Label>
-                  <Input
-                    placeholder="Opcional"
-                    value={customerNit}
-                    onChange={e => setCustomerNit(e.target.value)}
-                    className="h-9 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-xl text-xs font-mono"
-                  />
-                </div>
-
-                <div className="col-span-1 sm:col-span-3 space-y-1">
-                  <Label className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/40 tracking-wider">
-                    NRC
-                  </Label>
-                  <Input
-                    placeholder="Opcional"
-                    value={customerNrc}
-                    onChange={e => setCustomerNrc(e.target.value)}
-                    className="h-9 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-xl text-xs font-mono"
-                  />
-                </div>
-
-                <div className={`col-span-2 ${quotePaymentMethod === 'Credito' ? 'sm:col-span-3' : 'sm:col-span-5'} space-y-1`}>
-                  <Label className="text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-400 tracking-wider">
-                    Forma de Pago
-                  </Label>
-                  <Select value={quotePaymentMethod} onValueChange={setQuotePaymentMethod}>
-                    <SelectTrigger className="h-9 rounded-xl bg-white/60 dark:bg-black/25 border-slate-200 dark:border-white/10 text-xs font-bold">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="rounded-xl dark:bg-[#0a0a14] dark:border-white/10">
-                      <SelectItem value="Efectivo" className="text-xs">Efectivo</SelectItem>
-                      <SelectItem value="Tarjeta" className="text-xs">Tarjeta POS</SelectItem>
-                      <SelectItem value="Transferencia" className="text-xs">Transferencia</SelectItem>
-                      <SelectItem value="Cheque" className="text-xs">Cheque</SelectItem>
-                      <SelectItem value="Credito" className="text-xs font-bold text-amber-600 dark:text-amber-400">Crédito (CXC)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {quotePaymentMethod === 'Credito' && (
-                  <div className="col-span-2 sm:col-span-2 space-y-1">
-                    <Label className="text-[10px] font-bold uppercase text-amber-600 dark:text-amber-400 tracking-wider">
-                      Plazo (Días)
-                    </Label>
+              {/* FRANJA OPCIONAL: PRODUCTO ESPECIAL / SIN EXISTENCIA (INTEGRADA) */}
+              {showCustomProductForm && (
+                <div className="px-4 py-3 border-b border-border bg-primary/[0.04] grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="sm:col-span-4 space-y-1">
+                    <Label className="text-[10px] font-bold uppercase text-muted-foreground">Nombre Producto Especial</Label>
+                    <Input
+                      placeholder="Ej. Pedido especial o servicio..."
+                      value={customName}
+                      onChange={e => setCustomName(e.target.value)}
+                      className="h-9 bg-background border-border rounded-lg text-xs"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 space-y-1">
+                    <Label className="text-[10px] font-bold uppercase text-muted-foreground">SKU (Opcional)</Label>
+                    <Input
+                      placeholder="TEMP-001"
+                      value={customSku}
+                      onChange={e => setCustomSku(e.target.value)}
+                      className="h-9 bg-background border-border rounded-lg text-xs font-mono"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 space-y-1">
+                    <Label className="text-[10px] font-bold uppercase text-muted-foreground">Cantidad</Label>
                     <Input
                       type="number"
                       min={1}
-                      value={quoteCreditDays}
-                      onChange={e => setQuoteCreditDays(e.target.value)}
-                      className="h-9 bg-amber-500/10 border-amber-500/30 rounded-xl text-xs font-mono font-bold text-center text-amber-700 dark:text-amber-300"
-                      placeholder="30"
+                      value={customQty}
+                      onChange={e => setCustomQty(e.target.value)}
+                      className="h-9 bg-background border-border rounded-lg text-xs font-bold text-center"
                     />
                   </div>
-                )}
-              </div>
-            </div>
-
-            {/* SEMÁFORO DE LÍMITE DE CRÉDITO EN COTIZACIÓN */}
-            {quoteCreditStatus && (
-              <div
-                className={`p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                  quoteCreditStatus.statusLevel === 'ok'
-                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                    : quoteCreditStatus.statusLevel === 'warning'
-                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-800 dark:text-amber-200'
-                    : 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-200'
-                }`}
-              >
-                <div className="space-y-0.5">
-                  <div className="font-black uppercase text-[11px]">
-                    {quoteCreditStatus.statusLevel === 'ok'
-                      ? '✓ Línea de Crédito Dentro del Límite'
-                      : quoteCreditStatus.isExceeded
-                      ? `⚠️ LÍMITE DE CRÉDITO EXCEDIDO POR $${quoteCreditStatus.exceededAmount.toFixed(2)}`
-                      : '⚠️ CRÉDITO REQUIERE AUTORIZACIÓN DE ENCARGADO / ADMIN'}
+                  <div className="sm:col-span-2 space-y-1">
+                    <Label className="text-[10px] font-bold uppercase text-muted-foreground">Precio ($)</Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      placeholder="0.00"
+                      value={customPrice}
+                      onChange={e => setCustomPrice(e.target.value)}
+                      className="h-9 bg-background border-border rounded-lg text-xs font-mono font-bold"
+                    />
                   </div>
-                  <p className="text-[11px] opacity-90">{quoteCreditStatus.message}</p>
+                  <div className="sm:col-span-2">
+                    <Button
+                      type="button"
+                      onClick={addCustomProduct}
+                      className="w-full h-9 rounded-lg text-xs font-bold gap-1"
+                    >
+                      <Plus size={14} /> Agregar
+                    </Button>
+                  </div>
                 </div>
-                {quoteCreditStatus.needsManagerOverride && (
-                  <Badge className="bg-amber-600 text-white border-0 text-[10px] font-black shrink-0 self-start sm:self-center">
-                    Requiere Autorización en Caja
-                  </Badge>
-                )}
-              </div>
-            )}
+              )}
 
-            {/* Producto Especial / Sin Existencia (Colapsable para no saturar) */}
-            {showCustomProductForm && (
-              <div className="bg-white/40 dark:bg-white/5 backdrop-blur-md border border-indigo-500/30 p-4 rounded-[13px] grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                <div className="sm:col-span-5 space-y-1">
-                  <Label className="text-[10px] font-bold uppercase text-slate-500 dark:text-white/40">Nombre del Producto Especial</Label>
-                  <Input
-                    placeholder="Ej. Pedido especial..."
-                    value={customName}
-                    onChange={e => setCustomName(e.target.value)}
-                    className="h-9 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-xl text-xs"
-                  />
+              {/* CUERPO UNIFICADO EN 2 COLUMNAS CON DIVISOR FINO (SIN TARJETAS SUELTAS) */}
+              <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-border">
+
+                {/* COLUMNA PRINCIPAL IZQUIERDA (8/12): BUSCADOR ESCRITO/SKU + TABLA VIVA ÚNICA */}
+                <div className="xl:col-span-8 flex flex-col min-w-0">
+                  {/* Buscador Escrito / Código / SKU directo sobre la tabla */}
+                  <div className="p-3 border-b border-border bg-muted/10">
+                    <form onSubmit={handleSearchInventory} className="flex gap-2 relative">
+                      <div className="relative flex-1">
+                        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" size={16} />
+                        <Input
+                          placeholder="Buscar por código, SKU o nombre (incluye Bajo Pedido) y presiona Enter..."
+                          value={searchTerm}
+                          onChange={e => {
+                            setSearchTerm(e.target.value);
+                            if (!e.target.value) setInventory([]);
+                          }}
+                          className="pl-10 h-11 bg-background border-border rounded-xl text-sm font-medium focus-visible:ring-primary"
+                        />
+
+                        {/* Dropdown instantáneo de resultados con stock y fracciones */}
+                        {inventory.length > 0 && searchTerm.trim() !== '' && (
+                          <div className="absolute left-0 right-0 mt-1.5 bg-popover border border-border shadow-2xl z-50 max-h-80 overflow-y-auto rounded-xl divide-y divide-border/60">
+                            {inventory.map(p => {
+                              const fracRule = productFractionRules[p.sku];
+                              const enabledFracs =
+                                fracRule && fracRule.enabledForSale !== false && Array.isArray(fracRule.enabledFractions)
+                                  ? fracRule.enabledFractions
+                                  : [];
+                              return (
+                                <div
+                                  key={p.id}
+                                  onClick={() => addToQuote(p)}
+                                  className="px-3.5 py-2.5 hover:bg-muted/60 space-y-1.5 cursor-pointer transition-colors"
+                                >
+                                  <div className="flex justify-between items-center gap-3">
+                                    <div className="flex flex-col gap-0.5 flex-1 min-w-0">
+                                      <span className="text-xs font-bold text-foreground truncate">{p.name}</span>
+                                      <div className="flex items-center gap-2 flex-wrap">
+                                        <span className="text-[10px] text-muted-foreground font-mono">
+                                          {p.sku} {p.category ? `· ${p.category}` : ''}
+                                        </span>
+                                        {p.isStandby ? (
+                                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                                            Bajo Pedido · Sin Rotación ({p.standbySupplier || 'Catálogo'})
+                                          </span>
+                                        ) : p.stock > 0 ? (
+                                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
+                                            Stock: {p.stock}
+                                          </span>
+                                        ) : (
+                                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/25">
+                                            Sin stock (0)
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span className="text-xs font-bold text-primary font-mono">
+                                        ${p.price.toFixed(2)}
+                                      </span>
+                                      <span className="h-6 w-6 rounded-md bg-primary/10 text-primary flex items-center justify-center">
+                                        <Plus size={13} />
+                                      </span>
+                                    </div>
+                                  </div>
+                                  {enabledFracs.length > 0 && (
+                                    <div
+                                      className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/50"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <span className="text-[9px] font-bold uppercase text-primary mr-1">
+                                        Fracciones:
+                                      </span>
+                                      {enabledFracs.map((frac) => {
+                                        const fracPrice =
+                                          typeof frac.customSalePrice === 'number' && frac.customSalePrice > 0
+                                            ? frac.customSalePrice
+                                            : Number((Number(p.price || 0) * frac.factor + Number(frac.suppliesTotalCost || 0)).toFixed(2));
+                                        return (
+                                          <button
+                                            key={frac.fractionText}
+                                            type="button"
+                                            onClick={() => addFractionToQuote(p, frac)}
+                                            className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-primary/10 hover:bg-primary hover:text-primary-foreground text-primary border border-primary/25 transition-colors"
+                                          >
+                                            {frac.fractionText} · ${fracPrice.toFixed(2)}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                      <Button
+                        type="submit"
+                        disabled={loadingInv}
+                        variant="secondary"
+                        className="h-11 px-4 rounded-xl font-bold text-xs gap-1.5 shrink-0"
+                      >
+                        {loadingInv ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
+                        Buscar
+                      </Button>
+                    </form>
+                  </div>
+
+                  {/* Tabla Viva Única de Detalle de Cotización */}
+                  <div className="flex-1 overflow-x-auto min-h-[340px]">
+                    <Table>
+                      <TableHeader className="bg-muted/20 border-b border-border">
+                        <TableRow className="hover:bg-transparent">
+                          <TableHead className="text-[10px] uppercase font-bold text-muted-foreground w-10 text-center">#</TableHead>
+                          <TableHead className="text-[10px] uppercase font-bold text-muted-foreground w-28">Código</TableHead>
+                          <TableHead className="text-[10px] uppercase font-bold text-muted-foreground">Descripción</TableHead>
+                          <TableHead className="text-[10px] uppercase font-bold text-muted-foreground w-28 text-center">Cantidad</TableHead>
+                          <TableHead className="text-[10px] uppercase font-bold text-muted-foreground text-right w-28">Precio Unit.</TableHead>
+                          <TableHead className="text-[10px] uppercase font-bold text-muted-foreground text-right w-24">Subtotal</TableHead>
+                          <TableHead className="w-10"></TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {quoteItems.length === 0 ? (
+                          <TableRow className="hover:bg-transparent">
+                            <TableCell colSpan={7} className="text-center py-16 text-xs text-muted-foreground">
+                              <Package className="mx-auto mb-2.5 opacity-30" size={28} />
+                              <p className="font-semibold text-foreground/70">Cotización lista para llenar</p>
+                              <p className="text-[11px] mt-0.5">
+                                Escribe un código, SKU o nombre arriba y presiona Enter para agregar productos.
+                              </p>
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          quoteItems.map((item, idx) => (
+                            <TableRow key={item.id} className="border-b border-border/60 hover:bg-muted/30">
+                              <TableCell className="text-center font-mono text-[11px] text-muted-foreground py-2">
+                                {idx + 1}
+                              </TableCell>
+                              <TableCell className="font-mono text-[11px] text-muted-foreground py-2">
+                                {item.sku}
+                              </TableCell>
+                              <TableCell className="py-2">
+                                <div className="font-semibold text-xs text-foreground leading-snug">{item.name}</div>
+                                <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                                  {item.fractionText && (
+                                    <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-primary/10 text-primary border border-primary/25">
+                                      Fracc: {item.fractionText}
+                                    </span>
+                                  )}
+                                  {item.isStandby ? (
+                                    <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                                      Bajo Pedido
+                                    </span>
+                                  ) : item.availableStock === null || item.availableStock === undefined ? (
+                                    <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-muted text-muted-foreground">
+                                      Especial
+                                    </span>
+                                  ) : item.availableStock <= 0 ? (
+                                    <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                                      Sin stock (0)
+                                    </span>
+                                  ) : item.availableStock < item.quantity ? (
+                                    <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                                      Stock: {item.availableStock}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[9px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                      ✓ Stock: {item.availableStock}
+                                    </span>
+                                  )}
+                                </div>
+                              </TableCell>
+                              <TableCell className="text-center py-2">
+                                <div className="inline-flex items-center rounded-lg border border-border bg-background overflow-hidden">
+                                  <button
+                                    type="button"
+                                    onClick={() => updateQuantity(item.id, item.quantity - 1)}
+                                    className="w-6 h-7 text-xs font-bold hover:bg-muted transition-colors"
+                                  >
+                                    −
+                                  </button>
+                                  <input
+                                    type="number"
+                                    value={item.quantity}
+                                    onFocus={e => e.target.select()}
+                                    onChange={e => updateQuantity(item.id, parseInt(e.target.value) || 1)}
+                                    className="w-10 h-7 text-center text-xs font-bold bg-transparent focus:outline-none font-mono"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => updateQuantity(item.id, item.quantity + 1)}
+                                    className="w-6 h-7 text-xs font-bold hover:bg-muted transition-colors"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              </TableCell>
+                              <TableCell className="text-right py-2">
+                                <div className="inline-flex items-center gap-1">
+                                  <span className="text-[10px] text-muted-foreground">$</span>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    value={item.price}
+                                    onFocus={e => e.target.select()}
+                                    onChange={e => updatePrice(item.id, parseFloat(e.target.value) || 0)}
+                                    className="w-20 h-7 px-2 text-right font-mono font-bold text-xs bg-background border border-border rounded-lg focus:outline-none focus:border-primary"
+                                  />
+                                </div>
+                              </TableCell>
+                              <TableCell className="text-right font-mono font-bold text-xs text-foreground py-2">
+                                ${(item.price * item.quantity).toFixed(2)}
+                              </TableCell>
+                              <TableCell className="text-center py-2">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  onClick={() => removeFromQuote(item.id)}
+                                  className="h-7 w-7 text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10 rounded-lg"
+                                >
+                                  <Trash2 size={13} />
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                          ))
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
                 </div>
-                <div className="sm:col-span-3 space-y-1">
-                  <Label className="text-[10px] font-bold uppercase text-slate-500 dark:text-white/40">SKU (Opcional)</Label>
-                  <Input
-                    placeholder="TEMP-001"
-                    value={customSku}
-                    onChange={e => setCustomSku(e.target.value)}
-                    className="h-9 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-xl text-xs font-mono"
-                  />
+
+                {/* COLUMNA DERECHA INTEGRADA (4/12): RESUMEN FISCAL, CONDICIÓN DE PAGO Y ACCIONES */}
+                <div className="xl:col-span-4 bg-muted/[0.12] p-4 flex flex-col justify-between gap-5">
+                  <div className="space-y-4">
+                    {/* Régimen de IVA */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                        Cálculo IVA
+                      </span>
+                      <div className="inline-flex p-0.5 rounded-lg bg-muted/80 border border-border">
+                        <button
+                          type="button"
+                          onClick={() => setTaxMode('con-iva')}
+                          className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-all ${
+                            taxMode === 'con-iva'
+                              ? 'bg-primary text-primary-foreground shadow-sm'
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          Con IVA (13%)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTaxMode('sin-iva')}
+                          className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-all ${
+                            taxMode === 'sin-iva'
+                              ? 'bg-primary text-primary-foreground shadow-sm'
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          Sin IVA
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Desglose Fiscal Limpio */}
+                    <div className="space-y-2 pt-2 border-t border-border">
+                      <div className="flex justify-between text-xs text-muted-foreground">
+                        <span>Subtotal Gravado</span>
+                        <span className="font-mono font-semibold text-foreground">${subtotal.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between text-xs text-muted-foreground">
+                        <span>IVA (13%)</span>
+                        <span className="font-mono font-semibold text-foreground">${iva.toFixed(2)}</span>
+                      </div>
+                      <div className="pt-2.5 mt-1 border-t border-border flex items-baseline justify-between">
+                        <span className="text-xs font-bold uppercase tracking-wider text-foreground">
+                          Total Cotizado
+                        </span>
+                        <span className="text-3xl font-black font-mono tracking-tight text-foreground">
+                          <span className="text-lg text-muted-foreground mr-0.5">$</span>
+                          {total.toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Forma de Pago en botones rápidos de 1 clic */}
+                    <div className="space-y-2 pt-3 border-t border-border">
+                      <Label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                        Condición / Forma de Pago
+                      </Label>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {[
+                          { value: 'Efectivo', label: 'Efectivo' },
+                          { value: 'Tarjeta', label: 'Tarjeta' },
+                          { value: 'Transferencia', label: 'Transf.' },
+                          { value: 'Cheque', label: 'Cheque' },
+                          { value: 'Credito', label: 'Crédito' },
+                        ].map((pm) => {
+                          const active = quotePaymentMethod === pm.value;
+                          return (
+                            <button
+                              key={pm.value}
+                              type="button"
+                              onClick={() => setQuotePaymentMethod(pm.value)}
+                              className={`h-8 rounded-lg text-[11px] font-bold border transition-all ${
+                                active
+                                  ? pm.value === 'Credito'
+                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/50 shadow-sm'
+                                    : 'bg-primary text-primary-foreground border-primary shadow-sm'
+                                  : 'bg-background text-muted-foreground border-border hover:text-foreground hover:bg-muted/60'
+                              }`}
+                            >
+                              {pm.label}
+                            </button>
+                          );
+                        })}
+                        {quotePaymentMethod === 'Credito' && (
+                          <div className="flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-1.5 h-8">
+                            <input
+                              type="number"
+                              min={1}
+                              value={quoteCreditDays}
+                              onChange={e => setQuoteCreditDays(e.target.value)}
+                              className="w-full bg-transparent text-center text-[11px] font-mono font-bold text-amber-700 dark:text-amber-300 focus:outline-none"
+                              title="Plazo en días"
+                            />
+                            <span className="text-[9px] font-bold text-amber-700/80 dark:text-amber-300/80 shrink-0">d</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Acciones Principales */}
+                  <div className="space-y-2 pt-3 border-t border-border">
+                    <Button
+                      type="button"
+                      onClick={() => handleSavePreInvoice(false)}
+                      disabled={quoteItems.length === 0 || isSaving}
+                      className="w-full h-11 rounded-xl text-xs font-black tracking-wide gap-2 shadow-sm"
+                    >
+                      {isSaving ? <Loader2 className="animate-spin" size={16} /> : <Send size={15} />}
+                      {isSaving ? 'GUARDANDO PRE-FACTURA...' : 'GUARDAR Y ENVIAR A CAJA'}
+                    </Button>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => handleSavePreInvoice(true)}
+                        disabled={quoteItems.length === 0 || isSaving}
+                        className="h-9 rounded-xl text-xs font-bold gap-1.5"
+                      >
+                        <Printer size={13} /> Guardar e Imprimir
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={handlePrintCurrentQuote}
+                        disabled={quoteItems.length === 0}
+                        className="h-9 rounded-xl text-xs font-bold gap-1.5"
+                      >
+                        <Printer size={13} /> Solo Imprimir
+                      </Button>
+                    </div>
+
+                    {standbyQuoteItems.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleSendStandbyItemsToPurchaseOrder}
+                        className="w-full rounded-xl py-2.5 px-3 text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 transition-colors flex items-center justify-center gap-2"
+                      >
+                        <Truck size={14} /> Pedir {standbyQuoteItems.length} ítem(s) Bajo Pedido en OC
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="sm:col-span-2 space-y-1">
-                  <Label className="text-[10px] font-bold uppercase text-slate-500 dark:text-white/40">Precio ($)</Label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    placeholder="0.00"
-                    value={customPrice}
-                    onChange={e => setCustomPrice(e.target.value)}
-                    className="h-9 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-xl text-xs font-bold"
-                  />
-                </div>
-                <div className="sm:col-span-2">
+              </div>
+
+              {/* SECCIÓN INFERIOR INTEGRADA: PRE-FACTURAS PENDIENTES EN CAJA */}
+              <div className="border-t border-border bg-muted/[0.06] rounded-b-2xl overflow-hidden">
+                <div className="px-4 py-2.5 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-muted/20">
+                  <div className="flex items-center gap-2">
+                    <FileText size={14} className="text-primary" />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
+                      Pre-Facturas Pendientes en Caja ({savedQuotes.length})
+                    </h3>
+                    <span className="hidden md:inline text-[11px] text-muted-foreground">
+                      · Listas para cargar y cobrar en Facturación
+                    </span>
+                  </div>
                   <Button
                     type="button"
-                    onClick={addCustomProduct}
-                    className="w-full h-9 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold gap-1"
+                    size="sm"
+                    variant="outline"
+                    onClick={fetchSavedQuotes}
+                    disabled={loadingSavedQuotes}
+                    className="h-7 text-[11px] font-semibold rounded-lg gap-1.5"
                   >
-                    <Plus size={14} /> Agregar
+                    <RefreshCw size={11} className={loadingSavedQuotes ? 'animate-spin' : ''} />
+                    Actualizar
                   </Button>
                 </div>
-              </div>
-            )}
 
-            {/* Buscador de Productos (IDÉNTICO A FACTURACIÓN) */}
-            <form onSubmit={handleSearchInventory} className="flex gap-3 relative">
-              <div className="relative flex-1">
-                <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 dark:text-white/30" size={16} />
-                <Input
-                  placeholder="Buscar por SKU, código o nombre (Presione Enter)..."
-                  value={searchTerm}
-                  onChange={e => {
-                    setSearchTerm(e.target.value);
-                    if (!e.target.value) setInventory([]);
-                  }}
-                  className="pl-11 h-[48px] bg-white/40 dark:bg-white/5 backdrop-blur-md border-slate-200 dark:border-white/10 shadow-sm dark:shadow-none rounded-[10px] text-xs md:text-sm font-medium focus-visible:ring-blue-500 text-slate-800 dark:text-white/70"
-                />
-
-                {/* Dropdown de resultados igual a Facturación (con fracciones rápidas si aplica) */}
-                {inventory.length > 0 && searchTerm.trim() !== '' && (
-                  <Card className="absolute left-0 right-0 mt-2 bg-white dark:bg-[#0a0a14] border border-slate-200 dark:border-white/10 shadow-2xl z-50 max-h-72 overflow-y-auto no-scrollbar rounded-2xl p-1">
-                    {inventory.map(p => {
-                      const fracRule = productFractionRules[p.sku];
-                      const enabledFracs =
-                        fracRule && fracRule.enabledForSale !== false && Array.isArray(fracRule.enabledFractions)
-                          ? fracRule.enabledFractions
-                          : [];
+                {savedQuotes.length === 0 ? (
+                  <div className="px-4 py-6 text-center text-xs text-muted-foreground">
+                    No hay pre-facturas pendientes enviadas a caja todavía.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-border/60">
+                    {savedQuotes.map(q => {
+                      const refCode = `PRE-${String(q.id).slice(0, 6).toUpperCase()}`;
+                      const itemsArr = Array.isArray(q.items) ? q.items : [];
+                      const sellerInfo = quoteSellerMeta[q.id];
                       return (
                         <div
-                          key={p.id}
-                          onClick={() => addToQuote(p)}
-                          className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 rounded-xl border-b last:border-none border-slate-100 dark:border-white/5 space-y-2 cursor-pointer transition-colors"
+                          key={q.id}
+                          className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 hover:bg-muted/30 transition-colors"
                         >
-                          <div className="flex justify-between items-center gap-3">
-                            <div className="flex flex-col gap-0.5 flex-1 min-w-0">
-                              <span className="text-xs font-bold text-slate-800 dark:text-white/80 truncate">{p.name}</span>
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="text-[9.5px] text-slate-500 dark:text-white/40 font-mono">
-                                  SKU: {p.sku} {p.category ? `• ${p.category}` : ''}
-                                </span>
-                                {p.isStandby ? (
-                                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
-                                    📋 Bajo Pedido · Sin Rotación ({p.standbySupplier || 'Catálogo'})
-                                  </span>
-                                ) : p.stock > 0 ? (
-                                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
-                                    ✓ En existencia ({p.stock})
-                                  </span>
-                                ) : (
-                                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/25">
-                                    ✕ Sin existencia (0)
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                            <span className="text-xs font-bold text-blue-600 dark:text-[#7c7fff] font-mono shrink-0">
-                              ${p.price.toFixed(2)}
-                            </span>
-                          </div>
-                          {enabledFracs.length > 0 && (
-                            <div
-                              className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 dark:border-white/5"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <span className="text-[9px] font-bold uppercase text-indigo-600 dark:text-indigo-400 mr-1">
-                                Fracciones:
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-mono font-bold text-[11px] px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
+                                {refCode}
                               </span>
-                              {enabledFracs.map((frac) => {
-                                const fracPrice =
-                                  typeof frac.customSalePrice === 'number' && frac.customSalePrice > 0
-                                    ? frac.customSalePrice
-                                    : Number((Number(p.price || 0) * frac.factor + Number(frac.suppliesTotalCost || 0)).toFixed(2));
-                                return (
-                                  <button
-                                    key={frac.fractionText}
-                                    type="button"
-                                    onClick={() => addFractionToQuote(p, frac)}
-                                    className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 hover:bg-indigo-600 hover:text-white text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition-colors"
-                                  >
-                                    {frac.fractionText} · ${fracPrice.toFixed(2)}
-                                  </button>
-                                );
-                              })}
+                              <span className="font-bold text-xs text-foreground">
+                                {q.customer_name || 'Cliente Consumidor Final'}
+                              </span>
+                              {sellerInfo?.sellerName && (
+                                <Badge variant="outline" className="text-[9px] font-semibold gap-1">
+                                  <UserCheck size={10} /> {sellerInfo.sellerName}
+                                </Badge>
+                              )}
+                              {sellerInfo?.paymentMethod && (
+                                <Badge
+                                  variant="outline"
+                                  className={`text-[9px] font-bold uppercase ${
+                                    sellerInfo.paymentMethod === 'Credito'
+                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40'
+                                      : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                                  }`}
+                                >
+                                  {sellerInfo.paymentMethod === 'Credito'
+                                    ? `CRÉDITO (${sellerInfo.creditDays || 30}d)`
+                                    : sellerInfo.paymentMethod}
+                                </Badge>
+                              )}
+                              <span className="text-[10px] text-muted-foreground font-medium">
+                                {itemsArr.length} {itemsArr.length === 1 ? 'producto' : 'productos'}
+                              </span>
                             </div>
-                          )}
+                            <p className="text-[10px] text-muted-foreground">
+                              {new Date(q.created_at).toLocaleString()}
+                              {itemsArr.length > 0 ? ` · ${itemsArr.slice(0, 2).map((i: any) => `${i.quantity}x ${i.name}`).join(', ')}${itemsArr.length > 2 ? '...' : ''}` : ''}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="font-mono font-black text-sm text-foreground mr-2">
+                              ${Number(q.total || 0).toFixed(2)}
+                            </span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handlePrintSavedQuote(q)}
+                              className="h-8 px-2.5 text-xs font-semibold rounded-lg gap-1.5"
+                              title="Imprimir cotización / pre-factura"
+                            >
+                              <Printer size={13} /> Imprimir
+                            </Button>
+                            {onLoadQuoteToCart && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={() =>
+                                  onLoadQuoteToCart({
+                                    ...q,
+                                    quote_number: refCode,
+                                    sellerEmail: sellerInfo?.sellerEmail || '',
+                                    sellerName: sellerInfo?.sellerName || '',
+                                    paymentMethod: sellerInfo?.paymentMethod || 'Efectivo',
+                                    creditDays: sellerInfo?.creditDays || 30,
+                                    isPreFacturaSale: false
+                                  })
+                                }
+                                className="h-8 text-xs font-bold rounded-lg gap-1.5 px-3"
+                              >
+                                <ShoppingCart size={13} /> Cobrar en Caja
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => handleDeleteSavedQuote(q.id)}
+                              className="h-8 w-8 p-0 text-muted-foreground hover:text-rose-500 rounded-lg"
+                              title="Eliminar pre-factura"
+                            >
+                              <Trash2 size={14} />
+                            </Button>
+                          </div>
                         </div>
                       );
                     })}
-                  </Card>
+                  </div>
                 )}
               </div>
-              <button
-                type="submit"
-                disabled={loadingInv}
-                className="h-[48px] bg-blue-500/10 dark:bg-[#5b5ef4]/35 hover:bg-blue-500/20 dark:hover:bg-[#5b5ef4]/50 border border-blue-500/30 dark:border-[#5b5ef4]/50 text-blue-700 dark:text-[#a5a8ff] font-semibold rounded-[10px] shadow-none px-6 transition-colors flex items-center gap-2 whitespace-nowrap text-[13px]"
-              >
-                {loadingInv ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
-                Buscar
-              </button>
-            </form>
-
-            {/* Tabla Detalle de Productos en Pre-Factura (mismo formato que Facturación) */}
-            <div className="bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 rounded-[13px] flex flex-col overflow-hidden shadow-sm dark:shadow-none">
-              <div className="overflow-x-auto no-scrollbar">
-                <Table>
-                  <TableHeader className="bg-slate-50/50 dark:bg-transparent border-b border-slate-200 dark:border-white/5">
-                    <TableRow className="hover:bg-transparent border-none">
-                      <TableHead className="text-[10px] uppercase font-bold text-slate-500 dark:text-white/40 w-24 text-center">Cant.</TableHead>
-                      <TableHead className="text-[10px] uppercase font-bold text-slate-500 dark:text-white/40">Producto / SKU</TableHead>
-                      <TableHead className="text-[10px] uppercase font-bold text-slate-500 dark:text-white/40 text-right w-28">Precio Unit.</TableHead>
-                      <TableHead className="text-[10px] uppercase font-bold text-slate-500 dark:text-white/40 text-right w-24">Subtotal</TableHead>
-                      <TableHead className="w-10"></TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {quoteItems.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={5} className="text-center py-12 text-xs text-slate-400 dark:text-white/30">
-                          <Package className="mx-auto mb-2 opacity-40" size={24} />
-                          No hay productos en la pre-factura. Busca arriba por SKU o nombre para agregar.
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      quoteItems.map(item => (
-                        <TableRow key={item.id} className="border-b border-slate-100 dark:border-white/5 hover:bg-slate-50/60 dark:hover:bg-white/5">
-                          <TableCell className="text-center py-2.5">
-                            <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-white/10 rounded-lg px-1 py-0.5">
-                              <button
-                                type="button"
-                                onClick={() => updateQuantity(item.id, item.quantity - 1)}
-                                className="w-5 h-5 text-xs font-bold hover:text-blue-500"
-                              >
-                                -
-                              </button>
-                              <input
-                                type="number"
-                                value={item.quantity}
-                                onFocus={e => e.target.select()}
-                                onChange={e => updateQuantity(item.id, parseInt(e.target.value) || 1)}
-                                className="w-9 text-center text-xs font-black bg-transparent focus:outline-none"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => updateQuantity(item.id, item.quantity + 1)}
-                                className="w-5 h-5 text-xs font-bold hover:text-blue-500"
-                              >
-                                +
-                              </button>
-                            </div>
-                          </TableCell>
-                          <TableCell className="py-2.5">
-                            <div className="font-bold text-xs text-slate-800 dark:text-white/90">{item.name}</div>
-                            <div className="flex items-center gap-2 flex-wrap mt-0.5">
-                              <span className="text-[10px] font-mono text-slate-400">{item.sku}</span>
-                              {item.availableStock === null || item.availableStock === undefined ? (
-                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-500/10 text-slate-500 dark:text-slate-400">
-                                  Especial
-                                </span>
-                              ) : item.availableStock <= 0 ? (
-                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/25">
-                                  ✕ Sin existencia (0)
-                                </span>
-                              ) : item.availableStock < item.quantity ? (
-                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25">
-                                  ⚠ Hay {item.availableStock} en stock
-                                </span>
-                              ) : (
-                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
-                                  ✓ En existencia ({item.availableStock})
-                                </span>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-right py-2.5">
-                            <div className="inline-flex items-center gap-1">
-                              <span className="text-[10px] text-slate-400">$</span>
-                              <input
-                                type="number"
-                                step="0.01"
-                                value={item.price}
-                                onFocus={e => e.target.select()}
-                                onChange={e => updatePrice(item.id, parseFloat(e.target.value) || 0)}
-                                className="w-20 h-7 px-2 text-right font-mono font-bold text-xs bg-white/60 dark:bg-black/30 border border-slate-200 dark:border-white/10 rounded-lg focus:outline-none focus:border-blue-500"
-                              />
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-right font-mono font-bold text-xs text-blue-600 dark:text-[#7c7fff] py-2.5">
-                            ${(item.price * item.quantity).toFixed(2)}
-                          </TableCell>
-                          <TableCell className="text-center py-2.5">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => removeFromQuote(item.id)}
-                              className="h-7 w-7 text-slate-400 hover:text-rose-500 rounded-lg"
-                            >
-                              <Trash2 size={13} />
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* LISTADO DE PRE-FACTURAS / COTIZACIONES ENVIADAS A CAJA */}
-        <div className="bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 rounded-[13px] overflow-hidden shadow-sm dark:shadow-none">
-          <div className="px-5 py-3.5 border-b border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-white/80 flex items-center gap-2">
-                <FileText size={15} className="text-blue-500 dark:text-[#7c7fff]" />
-                Pre-Facturas Pendientes en Caja ({savedQuotes.length})
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-white/40">
-                Listas para que el cajero las cargue desde Facturación → botón &quot;Cotizaciones / Pre-Facturas&quot;.
-              </p>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={fetchSavedQuotes}
-              disabled={loadingSavedQuotes}
-              className="h-8 text-xs font-bold rounded-xl gap-1.5"
-            >
-              <RefreshCw size={12} className={loadingSavedQuotes ? 'animate-spin' : ''} />
-              Actualizar
-            </Button>
-          </div>
-
-          {savedQuotes.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-400 dark:text-white/30">
-              No hay pre-facturas pendientes enviadas a caja todavía.
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-white/5">
-              {savedQuotes.map(q => {
-                const refCode = `PRE-${String(q.id).slice(0, 6).toUpperCase()}`;
-                const itemsArr = Array.isArray(q.items) ? q.items : [];
-                const sellerInfo = quoteSellerMeta[q.id];
-                return (
-                  <div
-                    key={q.id}
-                    className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/60 dark:hover:bg-white/5 transition-colors"
-                  >
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono font-black text-[11px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-[#7c7fff] border border-blue-500/20">
-                          {refCode}
-                        </span>
-                        <span className="font-bold text-xs text-slate-800 dark:text-white/90">
-                          {q.customer_name || 'Cliente Consumidor Final'}
-                        </span>
-                        {sellerInfo?.sellerName && (
-                          <Badge variant="outline" className="text-[9px] font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border-indigo-500/30 gap-1">
-                            <UserCheck size={10} /> {sellerInfo.sellerName}
-                          </Badge>
-                        )}
-                        {sellerInfo?.paymentMethod && (
-                          <Badge
-                            variant="outline"
-                            className={`text-[9px] font-black uppercase ${
-                              sellerInfo.paymentMethod === 'Credito'
-                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40'
-                                : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-                            }`}
-                          >
-                            {sellerInfo.paymentMethod === 'Credito'
-                              ? `CRÉDITO (${sellerInfo.creditDays || 30}d)`
-                              : sellerInfo.paymentMethod}
-                          </Badge>
-                        )}
-                        <Badge variant="outline" className="text-[9px] font-bold uppercase text-amber-600 border-amber-500/30">
-                          {itemsArr.length} {itemsArr.length === 1 ? 'producto' : 'productos'}
-                        </Badge>
-                      </div>
-                      <p className="text-[10px] text-slate-400">
-                        {new Date(q.created_at).toLocaleString()}
-                        {itemsArr.length > 0 ? ` · ${itemsArr.slice(0, 2).map((i: any) => `${i.quantity}x ${i.name}`).join(', ')}${itemsArr.length > 2 ? '...' : ''}` : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-mono font-black text-sm text-slate-800 dark:text-white mr-1">
-                        ${Number(q.total || 0).toFixed(2)}
-                      </span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handlePrintSavedQuote(q)}
-                        className="h-8 px-2.5 text-xs font-bold rounded-xl gap-1.5 border-slate-200 dark:border-white/15"
-                        title="Imprimir cotización / pre-factura"
-                      >
-                        <Printer size={13} /> Imprimir
-                      </Button>
-                      {onLoadQuoteToCart && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() =>
-                            onLoadQuoteToCart({
-                              ...q,
-                              quote_number: refCode,
-                              sellerEmail: sellerInfo?.sellerEmail || '',
-                              sellerName: sellerInfo?.sellerName || '',
-                              paymentMethod: sellerInfo?.paymentMethod || 'Efectivo',
-                              creditDays: sellerInfo?.creditDays || 30,
-                              isPreFacturaSale: false
-                            })
-                          }
-                          className="h-8 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl gap-1.5 px-3"
-                        >
-                          <ShoppingCart size={13} /> Cobrar en Caja
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => handleDeleteSavedQuote(q.id)}
-                        className="h-8 w-8 p-0 text-slate-400 hover:text-rose-500 rounded-lg"
-                        title="Eliminar pre-factura"
-                      >
-                        <Trash2 size={14} />
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            </>
           )}
         </div>
-        </>
-        )}
       </div>
 
       {/* PLANTILLA DE IMPRESIÓN CORPORATIVA PROFESIONAL (VISIBLE SOLO AL IMPRIMIR) */}

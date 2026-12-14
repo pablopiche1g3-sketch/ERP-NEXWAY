@@ -3908,3 +3908,257 @@ export function buildCompactPayrollSlipsGridHtml(
 <body>${pagesHtml}</body>
 </html>`;
 }
+
+export interface ExecutiveRemittanceReportParams {
+  branding: PrintBranding;
+  periodLabel: string;
+  fromDate: string;
+  toDate: string;
+  generatedBy?: string;
+  closings: Array<{
+    date: string;
+    closedBy: string;
+    systemCashSales: number;
+    expenses: number;
+    deliveryCashCounted: number;
+    physicalCheckFound: number;
+    remittableTotal: number;
+    physicalCardFound: number;
+    physicalTransferFound: number;
+    systemCreditSales: number;
+    cashDifference: number;
+    remittanceCode?: string;
+    voucherNumber?: string;
+  }>;
+  remittances: Array<{
+    code: string;
+    depositDate: string;
+    bankAccountName: string;
+    voucherNumber: string;
+    depositedBy: string;
+    closingDates: string[];
+    expectedTotal: number;
+    depositedAmount: number;
+    difference: number;
+    reviewStatus: string;
+    reviewedBy?: string;
+  }>;
+}
+
+export function buildExecutiveRemittanceReportHtml(params: ExecutiveRemittanceReportParams): string {
+  const { branding, periodLabel, fromDate, toDate, generatedBy, closings, remittances } = params;
+  const accent = branding.accentColor || '#1e3a8a';
+
+  const sum = (fn: (c: ExecutiveRemittanceReportParams['closings'][number]) => number) =>
+    closings.reduce((acc, c) => acc + Number(fn(c) || 0), 0);
+
+  const totCashSales = sum((c) => c.systemCashSales);
+  const totExpenses = sum((c) => c.expenses);
+  const totDeliveryCash = sum((c) => c.deliveryCashCounted);
+  const totChecks = sum((c) => c.physicalCheckFound);
+  const totRemittable = sum((c) => c.remittableTotal);
+  const totCard = sum((c) => c.physicalCardFound);
+  const totTransfer = sum((c) => c.physicalTransferFound);
+  const totCredit = sum((c) => c.systemCreditSales);
+  const totCashDiff = sum((c) => c.cashDifference);
+
+  const totDeposited = remittances.reduce((s, r) => s + Number(r.depositedAmount || 0), 0);
+  const pendingRemittanceAmt = Number((totRemittable - totDeposited).toFixed(2));
+
+  const closingRowsHtml =
+    closings.length === 0
+      ? `<tr><td colspan="12" style="text-align:center;padding:18px;color:#64748b;">No hay cierres diarios registrados en este rango.</td></tr>`
+      : closings
+          .map(
+            (c) => `
+          <tr>
+            <td style="font-weight:700;white-space:nowrap;">${esc(c.date)}</td>
+            <td>${esc(c.closedBy)}</td>
+            <td class="num">$${c.systemCashSales.toFixed(2)}</td>
+            <td class="num">$${c.expenses.toFixed(2)}</td>
+            <td class="num strong">$${c.deliveryCashCounted.toFixed(2)}</td>
+            <td class="num">$${c.physicalCheckFound.toFixed(2)}</td>
+            <td class="num strong" style="color:${accent};">$${c.remittableTotal.toFixed(2)}</td>
+            <td class="num">$${c.physicalCardFound.toFixed(2)}</td>
+            <td class="num">$${c.physicalTransferFound.toFixed(2)}</td>
+            <td class="num">$${c.systemCreditSales.toFixed(2)}</td>
+            <td class="num" style="color:${Math.abs(c.cashDifference) < 0.01 ? '#047857' : c.cashDifference < 0 ? '#be123c' : '#b45309'};font-weight:700;">
+              ${c.cashDifference >= 0 ? '+' : '-'}$${Math.abs(c.cashDifference).toFixed(2)}
+            </td>
+            <td style="font-size:8.5px;white-space:nowrap;">
+              ${
+                c.remittanceCode
+                  ? `<span class="pill ok">${esc(c.remittanceCode)} · #${esc(c.voucherNumber || '')}</span>`
+                  : `<span class="pill warn">Pendiente</span>`
+              }
+            </td>
+          </tr>`
+          )
+          .join('');
+
+  const remittanceRowsHtml =
+    remittances.length === 0
+      ? `<tr><td colspan="8" style="text-align:center;padding:14px;color:#64748b;">Sin boletas de remesa vinculadas a este bloque.</td></tr>`
+      : remittances
+          .map(
+            (r) => `
+          <tr>
+            <td class="strong">${esc(r.code)}</td>
+            <td>${esc(r.depositDate)}</td>
+            <td>${esc(r.bankAccountName)}</td>
+            <td style="font-family:Consolas,monospace;font-weight:700;">#${esc(r.voucherNumber)}</td>
+            <td>${esc(r.closingDates.join(', '))}</td>
+            <td class="num">$${r.expectedTotal.toFixed(2)}</td>
+            <td class="num strong">$${r.depositedAmount.toFixed(2)}</td>
+            <td>
+              <span class="pill ${r.reviewStatus === 'APROBADO' ? 'ok' : r.reviewStatus === 'OBSERVADO' ? 'bad' : 'warn'}">
+                ${esc(r.reviewStatus === 'APROBADO' ? 'Aprobado' : r.reviewStatus === 'OBSERVADO' ? 'Observado' : 'Por Revisar')}
+              </span>
+            </td>
+          </tr>`
+          )
+          .join('');
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<title>Reporte Ejecutivo de Cortes y Remesas (${esc(fromDate)} a ${esc(toDate)})</title>
+<style>
+  @page { size: letter landscape; margin: 10mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 0; font-size: 10px; }
+  .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2.5px solid ${accent}; padding-bottom: 10px; margin-bottom: 12px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand img { max-height: 46px; max-width: 150px; object-fit: contain; }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 900; color: #0f172a; }
+  .brand p { margin: 2px 0 0; font-size: 9px; color: #475569; }
+  .meta { text-align: right; }
+  .meta .badge { display: inline-block; background: ${accent}; color: #fff; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 10px; letter-spacing: 0.4px; }
+  .meta .dates { margin-top: 4px; font-size: 9.5px; font-weight: 700; color: #334155; }
+  .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 12px; }
+  .kpi { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px; background: #f8fafc; }
+  .kpi .lbl { font-size: 8px; text-transform: uppercase; font-weight: 700; color: #64748b; letter-spacing: 0.4px; }
+  .kpi .val { font-size: 14px; font-weight: 900; font-family: Consolas, monospace; margin-top: 3px; color: #0f172a; }
+  .section-title { font-size: 10px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.5px; color: ${accent}; margin: 12px 0 5px; }
+  table { width: 100%; border-collapse: collapse; font-size: 9px; }
+  th { background: ${accent}; color: #fff; padding: 5px 6px; text-align: left; font-weight: 700; font-size: 8px; text-transform: uppercase; }
+  th.num, td.num { text-align: right; font-family: Consolas, monospace; }
+  td { padding: 5px 6px; border-bottom: 1px solid #e2e8f0; }
+  td.strong { font-weight: 800; }
+  tr.totals td { background: #f1f5f9; border-top: 2px solid ${accent}; font-weight: 900; font-size: 9.5px; }
+  .pill { display: inline-block; padding: 2px 6px; border-radius: 99px; font-size: 8px; font-weight: 800; }
+  .pill.ok { background: #dcfce7; color: #166534; }
+  .pill.warn { background: #fef3c7; color: #92400e; }
+  .pill.bad { background: #ffe4e6; color: #9f1239; }
+  .sigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; margin-top: 26px; text-align: center; }
+  .sigs div { border-top: 1px solid #475569; padding-top: 4px; font-size: 9px; color: #334155; font-weight: 700; }
+  .foot { margin-top: 14px; font-size: 8px; color: #64748b; display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      ${branding.showLogo && branding.logoUrl ? `<img src="${esc(branding.logoUrl)}" alt="Logo" />` : ''}
+      <div>
+        <h1>${esc(branding.companyName || 'ERP NEXWAY')}</h1>
+        <p>${esc(branding.address || '')} ${branding.nit ? `· NIT: ${esc(branding.nit)}` : ''}</p>
+      </div>
+    </div>
+    <div class="meta">
+      <div class="badge">REPORTE EJECUTIVO DE CORTES Y REMESAS</div>
+      <div class="dates">${esc(periodLabel)} · Del ${esc(fromDate)} al ${esc(toDate)}</div>
+    </div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi">
+      <div class="lbl">Efectivo + Cheques (Remesable)</div>
+      <div class="val" style="color:${accent};">$${totRemittable.toFixed(2)}</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">Remesado en Banco</div>
+      <div class="val" style="color:#047857;">$${totDeposited.toFixed(2)}</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">Pendiente / Diferencia</div>
+      <div class="val" style="color:${Math.abs(pendingRemittanceAmt) < 0.01 ? '#047857' : '#be123c'};">$${pendingRemittanceAmt.toFixed(2)}</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">Tarjetas POS + Transf.</div>
+      <div class="val">$${(totCard + totTransfer).toFixed(2)}</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">Dif. Acumulada Caja</div>
+      <div class="val" style="color:${Math.abs(totCashDiff) < 0.01 ? '#047857' : '#be123c'};">${totCashDiff >= 0 ? '+' : '-'}$${Math.abs(totCashDiff).toFixed(2)}</div>
+    </div>
+  </div>
+
+  <div class="section-title">1. Detalle Diario de Arqueos de Caja (${closings.length} día(s))</div>
+  <table>
+    <thead>
+      <tr>
+        <th>Fecha</th>
+        <th>Cajero</th>
+        <th class="num">Vta Efec.</th>
+        <th class="num">Gastos</th>
+        <th class="num">Efec. Entr.</th>
+        <th class="num">Cheques</th>
+        <th class="num">Total Remes.</th>
+        <th class="num">Tarj. POS</th>
+        <th class="num">Transf.</th>
+        <th class="num">Crédito</th>
+        <th class="num">Dif. Caja</th>
+        <th>Estado Remesa</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${closingRowsHtml}
+      <tr class="totals">
+        <td colspan="2">TOTAL CONSOLIDADO</td>
+        <td class="num">$${totCashSales.toFixed(2)}</td>
+        <td class="num">$${totExpenses.toFixed(2)}</td>
+        <td class="num">$${totDeliveryCash.toFixed(2)}</td>
+        <td class="num">$${totChecks.toFixed(2)}</td>
+        <td class="num" style="color:${accent};">$${totRemittable.toFixed(2)}</td>
+        <td class="num">$${totCard.toFixed(2)}</td>
+        <td class="num">$${totTransfer.toFixed(2)}</td>
+        <td class="num">$${totCredit.toFixed(2)}</td>
+        <td class="num">${totCashDiff >= 0 ? '+' : '-'}$${Math.abs(totCashDiff).toFixed(2)}</td>
+        <td></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="section-title">2. Remesas Bancarias Vinculadas (${remittances.length})</div>
+  <table>
+    <thead>
+      <tr>
+        <th>Lote</th>
+        <th>Fecha Dep.</th>
+        <th>Banco Destino</th>
+        <th>Boleta</th>
+        <th>Cierres Cubiertos</th>
+        <th class="num">Esperado</th>
+        <th class="num">Depositado</th>
+        <th>Revisión Gerencia</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${remittanceRowsHtml}
+    </tbody>
+  </table>
+
+  <div class="sigs">
+    <div>Elaborado / Finanzas</div>
+    <div>Revisado / Gerencia</div>
+    <div>Auditoría / Archivo</div>
+  </div>
+
+  <div class="foot">
+    <span>Emitido: ${new Date().toLocaleString('es-SV')} ${generatedBy ? `· Por: ${esc(generatedBy)}` : ''}</span>
+    <span>ERP NEXWAY — Control Interno de Efectivo y Remesas</span>
+  </div>
+</body>
+</html>`;
+}

@@ -5382,711 +5382,248 @@ export default function BillingPage() {
           </TabsList>
 
           {/* TAB VENTA (Responsive optimizado para Tablet y Desktop) */}
-          <TabsContent value="facturacion" className="grid grid-cols-1 xl:grid-cols-12 gap-6 outline-none animate-in fade-in duration-300">
-            {/* Columna Izquierda: POS Carrito (Ancho: 5/12 en desktop, 100% en tablet) */}
-            <div className="xl:col-span-5 space-y-3.5">
-              <div className="bg-white/40 dark:bg-white/5 backdrop-blur-xl border border-white/50 dark:border-white/10 rounded-[13px] p-5 flex flex-col gap-3 shadow-sm dark:shadow-none">
-                <div className="flex flex-wrap justify-between items-center gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-white/30">Resumen de venta</span>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 border border-indigo-500/25 text-indigo-700 dark:text-indigo-300">
-                      <Calendar size={10} />
-                      {activeShiftDateObj.toLocaleDateString('es-SV', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Button
+          <TabsContent value="facturacion" className="outline-none animate-in fade-in duration-300">
+            {/* SUPERFICIE ÚNICA UNIFICADA — FACTURACIÓN POS (SIN BLOQUES SEPARADOS) */}
+            <div className="rounded-2xl border border-border bg-card shadow-sm overflow-visible">
+              {/* FRANJA 1: TIPO DE DOCUMENTO, TURNO Y ACCIONES RÁPIDAS */}
+              <div className="px-4 py-2.5 border-b border-border bg-muted/20 flex flex-wrap items-center justify-between gap-2 rounded-t-2xl">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {/* Selector segmentado CF / CCF */}
+                  <div className="inline-flex items-center p-0.5 rounded-xl bg-muted/80 border border-border">
+                    <button
                       type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        const destId = activeStation?.warehouse_id || warehouses[0]?.id || '';
-                        const otherWh = warehouses.find((w) => w.id !== destId);
-                        setQtDestWh(destId);
-                        if (otherWh) setQtOriginWh(otherWh.id);
-                        if (cart.length > 0 && !qtSku) setQtSku(cart[cart.length - 1].sku);
-                        setQtPriority('URGENTE');
-                        setIsQuickTransferOpen(true);
-                      }}
-                      className="h-6 px-2.5 rounded-full text-[10px] font-bold border-amber-500/60 text-amber-700 dark:text-amber-300 bg-amber-500/15 hover:bg-amber-500/25"
-                      title="Crear solicitud de traslado y avisar en vivo al bodeguero (Mi Buzón)"
-                    >
-                      🚚 Pedir a Bodega
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setIsSalesRequisitionOpen(true)}
-                      className="h-6 px-2.5 rounded-full text-[10px] font-bold border-teal-500/60 text-teal-700 dark:text-teal-300 bg-teal-500/15 hover:bg-teal-500/25"
-                      title="Abrir Hoja de Pedido independiente de Sala de Ventas (agrupada por proveedor para Compras)"
-                    >
-                      📋 Hoja Pedido (Sala)
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        loadProductCombos().then(list => setProductCombos(list.filter(c => c.active))).catch(() => {});
-                        setIsComboModalOpen(true);
-                      }}
-                      className="h-6 px-2.5 rounded-full text-[10px] font-bold border-indigo-400/50 text-indigo-600 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20"
-                      title="Agregar productos con complementos (desglose parcial)"
-                    >
-                      🧩 Complementos ({productCombos.length})
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        loadCrmPromotions().then(list => setCrmPromotions(list.filter(p => p.active))).catch(() => {});
-                        setIsPromoModalOpen(true);
-                      }}
-                      className={`h-6 px-2.5 rounded-full text-[10px] font-bold transition-all ${
-                        matchedPromotions.length > 0
-                          ? 'border-pink-500 text-white bg-pink-600 hover:bg-pink-700 animate-pulse'
-                          : 'border-pink-400/50 text-pink-600 dark:text-pink-300 bg-pink-500/10 hover:bg-pink-500/20'
+                      onClick={() => setDocType('CF')}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-black transition-all ${
+                        docType === 'CF'
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground'
                       }`}
-                      title="Ver promociones CRM disponibles para esta venta"
                     >
-                      🏷️ Promoción{matchedPromotions.length > 0 ? ` (${matchedPromotions.length} disp.)` : ''}
-                    </Button>
-                    <span className="bg-blue-500/10 dark:bg-[#5b5ef4]/20 text-blue-700 dark:text-[#7c7fff] border border-blue-200 dark:border-[#5b5ef4]/30 text-[11px] font-bold px-2.5 py-0.5 rounded-full">{docType}</span>
-                  </div>
-                </div>
-                <div className="text-3xl font-bold text-slate-900 dark:text-white tracking-tight"><span className="text-lg text-slate-400 dark:text-white/50">$</span>{totalCart.toFixed(2)}</div>
-                
-                <div className="h-[1px] bg-slate-200 dark:bg-white/10 my-1" />
-                
-                {/* Carrito */}
-                <ScrollArea className="h-[250px]">
-                  <div className="space-y-2.5 pr-2">
-                    {cart.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center py-7 gap-2">
-                        <ShoppingCart className="text-slate-300 dark:text-white/10" size={32} />
-                        <p className="text-[11px] text-slate-400 dark:text-white/20 text-center leading-relaxed">Escanee productos<br/>o búsquelos en el catálogo</p>
-                      </div>
-                    ) : cart.map((item) => (
-                      <div key={item.id} className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-black/20 border border-slate-100 dark:border-white/5 flex-wrap sm:flex-nowrap gap-2">
-                        <div className="min-w-0">
-                          <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">{item.name}</h4>
-                          <p className="text-[9px] text-muted-foreground font-mono mt-0.5">{item.sku} • ${item.price.toFixed(2)} c/u</p>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <span className="text-xs font-bold text-slate-800 dark:text-white/70 bg-slate-200 dark:bg-white/10 px-2 py-1 rounded-lg">
-                            {item.quantity}x
-                          </span>
-                          <span className="text-xs font-bold text-blue-600 dark:text-[#7c7fff] min-w-[50px] text-right">
-                            ${(item.price * item.quantity).toFixed(2)}
-                          </span>
-                          <Button 
-                            variant="ghost" 
-                            size="icon" 
-                            onClick={() => setCart(cart.filter(i => i.id !== item.id))}
-                            className="text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 rounded-xl h-7 w-7"
-                          >
-                            <Trash2 size={12}/>
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </ScrollArea>
-
-                {/* SUGERENCIA DISCRETA DE VENTA CRUZADA (HISTORIAL REAL DE TICKETS) */}
-                {crossSellSuggestions.length > 0 && (
-                  <div className="p-2.5 rounded-xl bg-indigo-500/5 border border-indigo-500/20 space-y-1.5">
-                    <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-300">
-                      <span>💡 Suelen llevar también</span>
-                      <span className="font-normal text-muted-foreground">1 clic para sumar</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {crossSellSuggestions.map((sug) => (
-                        <button
-                          key={sug.sku}
-                          type="button"
-                          onClick={() => addToCart(sug.product, '1/1')}
-                          title={`${sug.reason} · Stock: ${sug.stock.toFixed(1)}`}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-background border border-indigo-500/30 hover:border-indigo-500 hover:bg-indigo-600 hover:text-white text-[10.5px] font-bold transition-all shadow-sm"
-                        >
-                          <Plus size={11} />
-                          <span className="max-w-[140px] truncate">{sug.name}</span>
-                          <span className="font-mono opacity-80">${sug.price.toFixed(2)}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="h-[1px] bg-slate-200 dark:bg-white/10 my-1" />
-
-                {/* MODAL PROMOCIONES DISPONIBLES (INTERPRETADAS POR IA EN CRM) */}
-                <Dialog open={isPromoModalOpen} onOpenChange={setIsPromoModalOpen}>
-                  <DialogContent className="sm:max-w-lg rounded-2xl">
-                    <DialogHeader>
-                      <DialogTitle className="text-sm font-black flex items-center gap-2">
-                        🏷️ Promociones Disponibles para Esta Venta (CRM IA)
-                      </DialogTitle>
-                      <DialogDescription className="text-xs">
-                        Detectamos automáticamente las promociones activas de CRM que califican para el carrito actual.
-                      </DialogDescription>
-                    </DialogHeader>
-
-                    <div className="space-y-3 py-1 max-h-[60vh] overflow-y-auto">
-                      {matchedPromotions.length > 0 ? (
-                        <div className="space-y-2">
-                          <div className="text-[10px] font-black uppercase text-emerald-600 dark:text-emerald-400">
-                            ✨ Califican para esta venta ({matchedPromotions.length})
-                          </div>
-                          {matchedPromotions.map(m => {
-                            const already = appliedPromoIds.includes(m.promotion.id);
-                            return (
-                              <div key={m.promotion.id} className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-1.5">
-                                <div className="flex items-start justify-between gap-2">
-                                  <div>
-                                    <div className="text-xs font-black text-foreground">{m.promotion.title}</div>
-                                    <div className="text-[11px] text-muted-foreground">{m.promotion.description}</div>
-                                    <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold mt-0.5">
-                                      ✓ {m.matchReason}
-                                      {m.estimatedSavings > 0 ? ` · Ahorro: $${m.estimatedSavings.toFixed(2)}` : ''}
-                                    </div>
-                                  </div>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    disabled={already}
-                                    onClick={() => handleApplyPromotionToCart(m)}
-                                    className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0"
-                                  >
-                                    {already ? 'Aplicada ✓' : 'Aplicar'}
-                                  </Button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <div className="p-4 rounded-xl border border-border bg-muted/20 text-center text-xs text-muted-foreground">
-                          {cart.length === 0
-                            ? 'Agrega productos al carrito para verificar si califican a una promoción.'
-                            : 'Esta venta aún no cumple condiciones de las promociones activas.'}
-                        </div>
-                      )}
-
-                      {crmPromotions.length > 0 && (
-                        <div className="space-y-1.5 pt-2 border-t border-border">
-                          <div className="text-[10px] font-black uppercase text-muted-foreground">
-                            Todas las Promociones Vigentes en CRM ({crmPromotions.length})
-                          </div>
-                          {crmPromotions.map(p => (
-                            <div key={p.id} className="p-2.5 rounded-lg border border-border/60 bg-background/60 text-[11px]">
-                              <div className="font-bold text-foreground">{p.title}</div>
-                              <div className="text-muted-foreground">{p.description}</div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <DialogFooter>
-                      <Button type="button" variant="outline" onClick={() => setIsPromoModalOpen(false)} className="h-9 rounded-xl text-xs">
-                        Cerrar
-                      </Button>
-                    </DialogFooter>
-                  </DialogContent>
-                </Dialog>
-
-                {/* MODAL COMBOS DE PRODUCTOS CON DESGLOSE PARCIAL */}
-                <Dialog open={isComboModalOpen} onOpenChange={setIsComboModalOpen}>
-                  <DialogContent className="sm:max-w-lg rounded-2xl">
-                    <DialogHeader>
-                      <DialogTitle className="text-sm font-black flex items-center gap-2">
-                        🎁 Agregar Combo de Productos (Desglose / Parcial)
-                      </DialogTitle>
-                      <DialogDescription className="text-xs">
-                        Elige un combo y marca o desmarca los componentes para facturarlo completo o parcial.
-                      </DialogDescription>
-                    </DialogHeader>
-
-                    {productCombos.length === 0 ? (
-                      <div className="py-8 text-center text-xs text-muted-foreground">
-                        No hay combos activos todavía. Créalos en <strong>Logística → 1. Inventario & Catálogo → Combos de Productos</strong>.
-                      </div>
-                    ) : (
-                      <div className="space-y-3 py-1">
-                        <div className="flex flex-wrap gap-1.5">
-                          {productCombos.map(c => (
-                            <Button
-                              key={c.id}
-                              type="button"
-                              size="sm"
-                              variant={selectedComboObj?.id === c.id ? 'default' : 'outline'}
-                              onClick={() => setSelectedComboId(c.id)}
-                              className="h-8 text-xs font-bold rounded-xl"
-                            >
-                              {c.name} (${c.comboPrice.toFixed(2)})
-                            </Button>
-                          ))}
-                        </div>
-
-                        {selectedComboObj && (
-                          <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2">
-                            <div className="flex items-center justify-between text-xs font-bold border-b border-border pb-2">
-                              <span>{selectedComboObj.name}</span>
-                              <span className="font-mono text-emerald-600 dark:text-emerald-400">
-                                Total seleccionado: $
-                                {selectedComboObj.items
-                                  .filter(it => comboCheckedSkus[it.sku] !== false)
-                                  .reduce((s, it) => s + it.quantity * it.unitPrice, 0)
-                                  .toFixed(2)}
-                              </span>
-                            </div>
-
-                            {selectedComboObj.items.map(it => {
-                              const checked = comboCheckedSkus[it.sku] !== false;
-                              return (
-                                <label
-                                  key={it.sku}
-                                  className={`flex items-center justify-between gap-2 p-2 rounded-lg border cursor-pointer text-xs transition-all ${
-                                    checked
-                                      ? 'bg-card border-indigo-500/40'
-                                      : 'bg-muted/30 border-border/50 opacity-55 line-through'
-                                  }`}
-                                >
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      onChange={e =>
-                                        setComboCheckedSkus(prev => ({ ...prev, [it.sku]: e.target.checked }))
-                                      }
-                                      className="rounded"
-                                    />
-                                    <div className="min-w-0">
-                                      <div className="font-bold truncate">{it.name}</div>
-                                      <div className="text-[10px] font-mono text-muted-foreground">
-                                        {it.sku} · {it.quantity}x ${it.unitPrice.toFixed(2)}
-                                      </div>
-                                    </div>
-                                  </div>
-                                  <span className="font-mono font-bold shrink-0">
-                                    ${(it.quantity * it.unitPrice).toFixed(2)}
-                                  </span>
-                                </label>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    <DialogFooter>
-                      <Button type="button" variant="outline" onClick={() => setIsComboModalOpen(false)} className="h-9 rounded-xl text-xs">
-                        Cerrar
-                      </Button>
-                      {selectedComboObj && (
-                        <Button
-                          type="button"
-                          onClick={handleAddSelectedComboToCart}
-                          className="h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
-                        >
-                          Agregar Desglosado al Carrito
-                        </Button>
-                      )}
-                    </DialogFooter>
-                  </DialogContent>
-                </Dialog>
-
-                {/* Métodos de Pago */}
-                <div>
-                  <Label className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/30 tracking-wider mb-2.5 block">Método de pago</Label>
-                  <div className="flex gap-1.5 flex-wrap">
-                    {['Efectivo', 'Tarjeta', 'Transferencia', 'Cheque', 'Mixto'].map(method => (
-                      <button 
-                        key={method}
-                        onClick={() => setPaymentMethod(method as PaymentMethod)}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11.5px] font-medium transition-colors border ${
-                          paymentMethod === method 
-                            ? 'bg-blue-500/10 dark:bg-[#5b5ef4]/25 border-blue-500/30 dark:border-[#5b5ef4]/50 text-blue-700 dark:text-[#7c7fff]' 
-                            : 'bg-white/50 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-white/50 hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white/80'
-                        }`}
-                      >
-                        {method === 'Efectivo' && <Wallet size={13} />}
-                        {method === 'Tarjeta' && <CardIcon size={13} />}
-                        {method === 'Cheque' && <FileText size={13} />}
-                        {method === 'Transferencia' && <Landmark size={13} />}
-                        {method === 'Mixto' && <Layers size={13} />}
-                        {method}
-                      </button>
-                    ))}
-                    <button 
-                      onClick={() => {
-                        if (creditValidation.needsOverride) {
-                          setIsCreditAuthModalOpen(true);
-                          return;
-                        }
-                        if (!creditValidation.disabled) {
-                          setPaymentMethod('Credito');
-                        }
-                      }}
-                      disabled={!selectedCustomer}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11.5px] font-medium transition-colors border ${
-                        paymentMethod === 'Credito'
-                          ? 'bg-amber-500/20 border-amber-500/50 text-amber-700 dark:text-amber-300 font-bold' 
-                          : creditValidation.needsOverride
-                          ? 'bg-amber-500/10 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
-                          : 'bg-white/50 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-white/50 hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white/80'
-                      } ${!selectedCustomer ? 'opacity-50 cursor-not-allowed' : ''}`}
+                      Factura CF (01)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDocType('CCF')}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-black transition-all ${
+                        docType === 'CCF'
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
                     >
-                      <Receipt size={13} /> Crédito {creditValidation.needsOverride ? '🔒' : ''}
+                      Crédito Fiscal CCF (03)
                     </button>
                   </div>
 
-                  {/* Aviso limpio: los datos de tarjeta/banco se ingresan al momento de cobrar */}
-                  {(paymentMethod === 'Tarjeta' || paymentMethod === 'Transferencia') && (
-                    <div className="mt-2 px-3 py-2 rounded-xl bg-muted/40 border border-border/70 text-[11px] text-muted-foreground flex items-center gap-2">
-                      {paymentMethod === 'Tarjeta' ? <CardIcon size={13} className="text-blue-500 shrink-0" /> : <Landmark size={13} className="text-indigo-500 shrink-0" />}
-                      <span>
-                        {paymentMethod === 'Tarjeta'
-                          ? 'Los últimos 4 dígitos y red de la tarjeta se ingresarán al presionar Cobrar.'
-                          : 'El banco destino y número de referencia se seleccionarán al presionar Cobrar.'}
-                      </span>
-                    </div>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-background border border-border text-muted-foreground">
+                    <Calendar size={11} className="text-indigo-500" />
+                    {activeShiftDateObj.toLocaleDateString('es-SV', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
+                  </span>
+
+                  {cart.length > 0 && (
+                    <span className="text-[10.5px] font-mono font-bold text-indigo-600 dark:text-indigo-300 px-2 py-0.5 rounded-md bg-indigo-500/10">
+                      {cart.length} ítem(s)
+                    </span>
                   )}
+                </div>
 
-                  {/* SEMÁFORO COMPACTO DE CRÉDITO (Verde sano / Amarillo revisar al clic / Rojo debe) */}
-                  {selectedCustomer && (() => {
-                    const isGreen = Boolean(creditOverrideAuth) || (!creditValidation.needsOverride && !creditValidation.disabled);
-                    const isRed = !creditOverrideAuth && (
-                      creditValidation.disabled ||
-                      String(creditValidation.reason || '').toLowerCase().includes('exced') ||
-                      String(creditValidation.reason || '').toLowerCase().includes('vencid') ||
-                      String(creditValidation.reason || '').toLowerCase().includes('sobregiro')
-                    );
-
-                    return (
-                      <div className="mt-2 space-y-1.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!isGreen && creditValidation.needsOverride) {
-                                setShowCreditDetails(prev => !prev);
-                              } else {
-                                setShowCreditDetails(prev => !prev);
-                              }
-                            }}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-bold transition-all ${
-                              isGreen
-                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
-                                : isRed
-                                ? 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/25'
-                                : 'bg-amber-500/15 border-amber-500/40 text-amber-800 dark:text-amber-200 hover:bg-amber-500/25'
-                            }`}
-                            title="Haz clic para ver detalle de crédito o autorizar"
-                          >
-                            <span>{isGreen ? '🟢' : isRed ? '🔴' : '🟡'}</span>
-                            <span>
-                              {creditOverrideAuth
-                                ? 'Crédito Autorizado ✓'
-                                : isGreen
-                                ? 'Crédito Sano'
-                                : isRed
-                                ? 'Debe / Límite Excedido (Ver)'
-                                : 'Revisar Crédito (Ver)'}
-                            </span>
-                          </button>
-
-                          {creditOverrideAuth && (
-                            <button
-                              type="button"
-                              onClick={() => setCreditOverrideAuth(null)}
-                              className="text-[10px] font-bold text-muted-foreground underline hover:text-foreground"
-                            >
-                              Revocar autorización
-                            </button>
-                          )}
-                        </div>
-
-                        {showCreditDetails && (
-                          <div
-                            className={`p-2.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 animate-in fade-in duration-150 ${
-                              isGreen
-                                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                                : isRed
-                                ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
-                                : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
-                            }`}
-                          >
-                            <div className="flex items-start gap-1.5 flex-1 min-w-[180px]">
-                              <AlertCircle size={13} className="shrink-0 mt-0.5" />
-                              <span className="leading-snug">{creditValidation.reason}</span>
-                            </div>
-                            {creditValidation.needsOverride && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                onClick={() => setIsCreditAuthModalOpen(true)}
-                                className={`h-7 px-2.5 text-[10px] font-black text-white rounded-lg shrink-0 ${
-                                  isRed ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700'
-                                }`}
-                              >
-                                🔐 Autorizar
-                              </Button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
-
-                  {/* MODAL HOJA DE PEDIDO INDEPENDIENTE — SALA DE VENTAS (AGRUPADA POR PROVEEDOR) */}
-                  <Dialog open={isSalesRequisitionOpen} onOpenChange={setIsSalesRequisitionOpen}>
-                    <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto rounded-2xl">
-                      <DialogHeader>
-                        <DialogTitle className="text-base font-black flex items-center gap-2">
-                          📋 Hoja de Pedido Oficial — Sala de Ventas
-                        </DialogTitle>
-                        <DialogDescription className="text-xs">
-                          Tus solicitudes se mantienen separadas de Bodega y agrupadas por Proveedor Habitual para que Compras emita la OC formal.
-                        </DialogDescription>
-                      </DialogHeader>
-                      <ProcurementRequisitionSheet originArea="SALA_VENTAS" compact />
-                    </DialogContent>
-                  </Dialog>
-
-                  {/* MODAL SOLICITUD UNIFICADA A BODEGA (CREA TRASLADO + AVISA EN MI BUZÓN) */}
-                  <Dialog
-                    open={isQuickTransferOpen}
-                    onOpenChange={(open) => {
-                      setIsQuickTransferOpen(open);
-                      if (!open) {
-                        setQtSkuSearch('');
-                        setQtNotes('');
-                        setQtQty('1');
-                        setQtSku('');
-                        setQtPriority('URGENTE');
-                      }
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const destId = activeStation?.warehouse_id || warehouses[0]?.id || '';
+                      const otherWh = warehouses.find((w) => w.id !== destId);
+                      setQtDestWh(destId);
+                      if (otherWh) setQtOriginWh(otherWh.id);
+                      if (cart.length > 0 && !qtSku) setQtSku(cart[cart.length - 1].sku);
+                      setQtPriority('URGENTE');
+                      setIsQuickTransferOpen(true);
                     }}
+                    className="h-7 px-2.5 rounded-lg text-[10.5px] font-bold border-amber-500/40 text-amber-700 dark:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20"
+                    title="Crear solicitud de traslado y avisar en vivo al bodeguero (Mi Buzón)"
                   >
-                    <DialogContent className="sm:max-w-md rounded-2xl max-h-[88dvh] flex flex-col overflow-hidden p-0 gap-0">
-                      <DialogHeader className="px-5 pt-4 pb-2.5 border-b border-border/60 shrink-0">
-                        <DialogTitle className="text-sm font-black flex items-center gap-2">
-                          🚚 Pedir Producto a Bodega (Traslado + Aviso)
-                        </DialogTitle>
-                        <DialogDescription className="text-xs">
-                          Genera la solicitud de traslado hacia tu Sala de Venta y notifica al bodeguero en vivo por Mi Buzón.
-                        </DialogDescription>
-                      </DialogHeader>
-                      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-3 space-y-3">
-                        <div className="grid grid-cols-2 gap-2.5">
-                          <div>
-                            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Sale de (Bodega Origen)</Label>
-                            <Select value={qtOriginWh} onValueChange={setQtOriginWh}>
-                              <SelectTrigger className="h-8 text-xs mt-1"><SelectValue placeholder="Origen..." /></SelectTrigger>
-                              <SelectContent>
-                                {warehouses.map(w => (
-                                  <SelectItem key={w.id} value={w.id} className="text-xs">{w.name}</SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                          <div>
-                            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Entra a (Sala de Venta / Dest.)</Label>
-                            <Select value={qtDestWh} onValueChange={setQtDestWh}>
-                              <SelectTrigger className="h-8 text-xs mt-1"><SelectValue placeholder="Destino..." /></SelectTrigger>
-                              <SelectContent>
-                                {warehouses.map(w => (
-                                  <SelectItem key={w.id} value={w.id} className="text-xs">{w.name}</SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <Label className="text-[10px] font-bold uppercase text-muted-foreground">Buscar Producto (SKU o Nombre)</Label>
-                          <Input
-                            value={qtSkuSearch}
-                            onChange={(e) => setQtSkuSearch(e.target.value.toUpperCase())}
-                            placeholder="Escribe nombre o SKU para filtrar..."
-                            className="h-8 text-xs font-semibold uppercase"
-                          />
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-2.5">
-                          <div className="col-span-2">
-                            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Producto Seleccionado *</Label>
-                            <Select value={qtSku} onValueChange={setQtSku}>
-                              <SelectTrigger className="h-8 text-xs mt-1"><SelectValue placeholder="Elegir producto..." /></SelectTrigger>
-                              <SelectContent className="max-h-48">
-                                {inventory
-                                  .filter((p) => {
-                                    const q = qtSkuSearch.trim().toLowerCase();
-                                    if (!q) return true;
-                                    return (
-                                      String(p.sku || '').toLowerCase().includes(q) ||
-                                      String(p.name || '').toLowerCase().includes(q)
-                                    );
-                                  })
-                                  .slice(0, 120)
-                                  .map(p => (
-                                    <SelectItem key={p.sku} value={p.sku} className="text-xs">
-                                      {p.sku} — {p.name}
-                                    </SelectItem>
-                                  ))}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                          <div>
-                            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Cantidad *</Label>
-                            <Input
-                              type="number"
-                              min={1}
-                              step={1}
-                              value={qtQty}
-                              onChange={e => setQtQty(e.target.value)}
-                              className="h-8 text-xs font-mono font-bold mt-1"
-                            />
-                          </div>
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <Label className="text-[10px] font-bold uppercase text-muted-foreground">Prioridad en Mi Buzón</Label>
-                          <div className="grid grid-cols-2 gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setQtPriority('URGENTE')}
-                              className={`h-8 rounded-xl text-[11px] font-black border transition-all ${
-                                qtPriority === 'URGENTE'
-                                  ? 'bg-rose-600 text-white border-rose-600'
-                                  : 'bg-muted/40 text-muted-foreground border-border'
-                              }`}
-                            >
-                              🚨 URGENTE (Timbre Bodega)
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setQtPriority('NORMAL')}
-                              className={`h-8 rounded-xl text-[11px] font-bold border transition-all ${
-                                qtPriority === 'NORMAL'
-                                  ? 'bg-indigo-600 text-white border-indigo-600'
-                                  : 'bg-muted/40 text-muted-foreground border-border'
-                              }`}
-                            >
-                              Normal (Reposición)
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <Label className="text-[10px] font-bold uppercase text-muted-foreground">Nota para Bodega (opc.)</Label>
-                          <div className="flex flex-wrap gap-1.5">
-                            {[
-                              'Cliente esperando en mostrador',
-                              'Reposición de Sala de Venta',
-                              'Urgente para facturar hoy',
-                            ].map((chip) => (
-                              <button
-                                key={chip}
-                                type="button"
-                                onClick={() => setQtNotes(chip)}
-                                className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-muted hover:bg-accent border border-border text-muted-foreground hover:text-foreground"
-                              >
-                                {chip}
-                              </button>
-                            ))}
-                          </div>
-                          <Input
-                            value={qtNotes}
-                            onChange={e => setQtNotes(e.target.value)}
-                            placeholder="Ej. Cliente esperando en mostrador..."
-                            className="h-8 text-xs"
-                          />
-                        </div>
-                      </div>
-                      <DialogFooter className="px-5 py-3 border-t border-border/60 bg-muted/20 shrink-0 flex flex-row justify-end gap-2">
-                        <Button type="button" variant="outline" onClick={() => setIsQuickTransferOpen(false)} className="h-8 rounded-xl text-xs">
-                          Cancelar
-                        </Button>
-                        <Button
-                          type="button"
-                          disabled={sendingQuickTransfer}
-                          onClick={handleSubmitQuickTransfer}
-                          className="h-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold gap-1"
-                        >
-                          {sendingQuickTransfer ? <Loader2 size={12} className="animate-spin" /> : null}
-                          Enviar Solicitud a Bodega
-                        </Button>
-                      </DialogFooter>
-                    </DialogContent>
-                  </Dialog>
+                    Pedir a Bodega
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setIsSalesRequisitionOpen(true)}
+                    className="h-7 px-2.5 rounded-lg text-[10.5px] font-bold border-teal-500/40 text-teal-700 dark:text-teal-300 bg-teal-500/10 hover:bg-teal-500/20"
+                    title="Abrir Hoja de Pedido independiente de Sala de Ventas"
+                  >
+                    Hoja Pedido
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      loadProductCombos().then(list => setProductCombos(list.filter(c => c.active))).catch(() => {});
+                      setIsComboModalOpen(true);
+                    }}
+                    className="h-7 px-2.5 rounded-lg text-[10.5px] font-bold"
+                    title="Agregar productos con complementos (desglose parcial)"
+                  >
+                    Complementos ({productCombos.length})
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      loadCrmPromotions().then(list => setCrmPromotions(list.filter(p => p.active))).catch(() => {});
+                      setIsPromoModalOpen(true);
+                    }}
+                    className={`h-7 px-2.5 rounded-lg text-[10.5px] font-bold transition-all ${
+                      matchedPromotions.length > 0
+                        ? 'border-pink-500 text-white bg-pink-600 hover:bg-pink-700 animate-pulse'
+                        : ''
+                    }`}
+                    title="Ver promociones CRM disponibles para esta venta"
+                  >
+                    Promociones{matchedPromotions.length > 0 ? ` (${matchedPromotions.length})` : ''}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => { fetchQuotations(); setShowQuotationsDialog(true); }}
+                    className="h-7 px-2.5 rounded-lg text-[10.5px] font-bold border-indigo-500/40 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 gap-1.5"
+                  >
+                    <FileText size={12} />
+                    Cargar Cotización
+                    {quotationsList.length > 0 && (
+                      <span className="bg-indigo-600 text-white text-[9.5px] font-black px-1.5 rounded-full leading-tight">
+                        {quotationsList.length}
+                      </span>
+                    )}
+                  </Button>
                 </div>
               </div>
 
-              <div className="flex gap-3">
-                <button 
-                  onClick={handleOpenCheckout} 
-                  disabled={cart.length === 0 || isProcessing}
-                  className="w-full rounded-[11px] p-[15px] text-[13px] font-bold text-white text-center cursor-pointer bg-blue-600/90 hover:bg-blue-600 dark:bg-[#5b5ef4]/35 dark:border dark:border-[#5b5ef4]/50 hover:dark:bg-[#5b5ef4]/50 tracking-[0.3px] transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                >
-                  <CheckCircle2 size={16} /> FINALIZAR COBRO Y FACTURAR
-                </button>
-              </div>
-            </div>
+              {/* FRANJA 2: CLIENTE RECEPTOR Y ASESOR INTEGRADOS EN UNA LÍNEA */}
+              <div className="relative z-30 px-4 py-2.5 border-b border-border bg-background/40 flex flex-col lg:flex-row lg:items-center gap-3">
+                <div className="flex-1 flex items-center gap-2 min-w-0">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground shrink-0 hidden sm:inline">
+                    Cliente:
+                  </span>
+                  <div className="relative flex-1 min-w-0">
+                    {(() => {
+                      const normalizeCustName = (raw?: string | null) => {
+                        const s = String(raw || '').trim();
+                        return /cliente\s*(de\s*)?mostrador/i.test(s) ? 'Cliente Consumidor Final' : s;
+                      };
+                      const qCust = customerName.trim().toLowerCase();
+                      const liveMatches =
+                        qCust.length >= 1 && !selectedCustomer
+                          ? (customers || [])
+                              .filter((c: any) => {
+                                const display = normalizeCustName(c.name).toLowerCase();
+                                return (
+                                  display.includes(qCust) ||
+                                  String(c.name || '').toLowerCase().includes(qCust) ||
+                                  String(c.nit || '').toLowerCase().includes(qCust) ||
+                                  String(c.nrc || '').toLowerCase().includes(qCust)
+                                );
+                              })
+                              .slice(0, 6)
+                          : [];
+                      const selectLiveCustomer = (c: any) => {
+                        const cleanName = normalizeCustName(c.name);
+                        const catNorm = String(c.category || c.doc_type || c.tipo_contribuyente || '')
+                          .toLowerCase()
+                          .normalize('NFD')
+                          .replace(/[\u0300-\u036f]/g, '');
+                        const hasNrc = Boolean(c.nrc && String(c.nrc).trim().length > 0);
+                        const isCcfClient =
+                          hasNrc ||
+                          catNorm.includes('credito') ||
+                          catNorm.includes('ccf') ||
+                          catNorm.includes('contribuyente') ||
+                          catNorm.includes('empresa') ||
+                          catNorm.includes('juridic');
+                        setSelectedCustomer({ ...c, name: cleanName });
+                        setCustomerName(cleanName);
+                        setCustomerEmail(c.email || '');
+                        setDocType(isCcfClient ? 'CCF' : 'CF');
+                      };
+                      return (
+                        <>
+                          <Input
+                            placeholder="Cliente Consumidor Final — escribe nombre, NIT o NRC y presiona Enter..."
+                            value={customerName}
+                            onChange={e => {
+                              setCustomerName(e.target.value);
+                              if (selectedCustomer && e.target.value !== selectedCustomer.name) {
+                                setSelectedCustomer(null);
+                              }
+                            }}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter' && liveMatches.length > 0) {
+                                e.preventDefault();
+                                selectLiveCustomer(liveMatches[0]);
+                              }
+                            }}
+                            className="h-9 bg-background border-border rounded-xl text-xs font-semibold"
+                          />
+                          {liveMatches.length > 0 && (
+                            <div className="absolute left-0 right-0 top-10 z-[90] rounded-xl border border-indigo-500/30 bg-card shadow-2xl overflow-hidden divide-y divide-border/60">
+                              {liveMatches.map((c: any, idx: number) => {
+                                const hasNrc = Boolean(c.nrc && String(c.nrc).trim().length > 0);
+                                const displayName = normalizeCustName(c.name);
+                                return (
+                                  <button
+                                    key={c.id}
+                                    type="button"
+                                    onClick={() => selectLiveCustomer(c)}
+                                    className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 hover:bg-indigo-500/10 transition-colors ${
+                                      idx === 0 ? 'bg-indigo-500/5' : ''
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-bold text-foreground truncate">{displayName}</div>
+                                      <div className="text-[10px] text-muted-foreground truncate">
+                                        {hasNrc ? `NRC: ${c.nrc}` : c.nit ? `NIT: ${c.nit}` : c.email || 'Cliente Consumidor Final'}
+                                        {Number(c.credit_limit || 0) > 0 ? ` · Crédito: $${Number(c.credit_limit).toFixed(2)}` : ''}
+                                      </div>
+                                    </div>
+                                    {idx === 0 && (
+                                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-600 text-white shrink-0">
+                                        Enter ↵
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
 
-            {/* Columna Derecha: Catálogo POS (Ancho: 7/12 en desktop, 100% en tablet) */}
-            <div className="xl:col-span-7 space-y-6">
-              
-              <div className="flex justify-between items-center flex-wrap gap-2">
-                 <h2 className="text-sm font-bold text-slate-700 dark:text-slate-200">Facturación Rápida (Caja)</h2>
-                 <div className="flex gap-2">
-                   <Button 
-                     variant="outline" 
-                     onClick={() => { fetchQuotations(); setShowQuotationsDialog(true); }}
-                     className="h-9 text-xs font-bold bg-indigo-500/10 dark:bg-indigo-500/20 border-indigo-500/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 dark:hover:bg-indigo-500/30 rounded-xl transition-colors gap-2"
-                   >
-                     <FileText size={14} />
-                     Cotizaciones / Pre-Facturas
-                     {quotationsList.length > 0 && (
-                       <Badge className="bg-indigo-600 text-white text-[10px] font-black px-1.5 py-0 h-5 rounded-full">
-                         {quotationsList.length}
-                       </Badge>
-                     )}
-                   </Button>
-                 </div>
-              </div>
-
-              {/* Cliente y DTE */}
-              <div className="relative z-30 bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 p-4 rounded-[13px] flex flex-col sm:flex-row gap-4 shadow-sm dark:shadow-none">
-                <div className="flex-1 space-y-1.5">
-                  <Label className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/30 tracking-wider">Cliente Receptor</Label>
-                  <div className="flex gap-2">
-                    <div className="relative flex-1">
-                      {(() => {
-                        const normalizeCustName = (raw?: string | null) => {
-                          const s = String(raw || '').trim();
-                          return /cliente\s*(de\s*)?mostrador/i.test(s) ? 'Cliente Consumidor Final' : s;
-                        };
-                        const qCust = customerName.trim().toLowerCase();
-                        const liveMatches =
-                          qCust.length >= 1 && !selectedCustomer
-                            ? (customers || [])
-                                .filter((c: any) => {
-                                  const display = normalizeCustName(c.name).toLowerCase();
-                                  return (
-                                    display.includes(qCust) ||
-                                    String(c.name || '').toLowerCase().includes(qCust) ||
-                                    String(c.nit || '').toLowerCase().includes(qCust) ||
-                                    String(c.nrc || '').toLowerCase().includes(qCust)
-                                  );
-                                })
-                                .slice(0, 6)
-                            : [];
-                        const selectLiveCustomer = (c: any) => {
-                          const cleanName = normalizeCustName(c.name);
+                  <Popover open={isCustomerPopoverOpen} onOpenChange={setIsCustomerPopoverOpen}>
+                    <PopoverTrigger asChild>
+                      <Button type="button" variant="outline" title="Seleccionar cliente del directorio" className="h-9 w-9 shrink-0 rounded-xl px-0">
+                        <Users size={15} className="text-muted-foreground" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      className="z-[120] w-80 p-0 rounded-2xl overflow-hidden bg-popover border-border shadow-2xl"
+                      align="end"
+                      sideOffset={8}
+                      collisionPadding={12}
+                    >
+                      <div className="p-3 border-b border-border">
+                        <Input placeholder="Buscar cliente..." value={customerSearch} onChange={e => setCustomerSearch(e.target.value)} className="h-8 text-xs rounded-lg" />
+                      </div>
+                      <ScrollArea className="h-48">
+                        {filteredCustomers.map(c => {
+                          const cleanName = /cliente\s*(de\s*)?mostrador/i.test(String(c.name || ''))
+                            ? 'Cliente Consumidor Final'
+                            : c.name;
                           const catNorm = String(c.category || c.doc_type || c.tipo_contribuyente || '')
                             .toLowerCase()
                             .normalize('NFD')
@@ -6099,428 +5636,872 @@ export default function BillingPage() {
                             catNorm.includes('contribuyente') ||
                             catNorm.includes('empresa') ||
                             catNorm.includes('juridic');
-                          setSelectedCustomer({ ...c, name: cleanName });
-                          setCustomerName(cleanName);
-                          setCustomerEmail(c.email || '');
-                          setDocType(isCcfClient ? 'CCF' : 'CF');
-                        };
-                        return (
-                          <>
-                            <Input 
-                              placeholder="Escribe nombre o NIT y presiona Enter..." 
-                              value={customerName} 
-                              onChange={e => {
-                                setCustomerName(e.target.value);
-                                if (selectedCustomer && e.target.value !== selectedCustomer.name) {
-                                  setSelectedCustomer(null);
-                                }
+                          return (
+                            <div
+                              key={c.id}
+                              onClick={() => {
+                                setSelectedCustomer({ ...c, name: cleanName });
+                                setCustomerName(cleanName);
+                                setCustomerEmail(c.email || '');
+                                setDocType(isCcfClient ? 'CCF' : 'CF');
+                                setIsCustomerPopoverOpen(false);
                               }}
-                              onKeyDown={e => {
-                                if (e.key === 'Enter' && liveMatches.length > 0) {
-                                  e.preventDefault();
-                                  selectLiveCustomer(liveMatches[0]);
-                                }
-                              }}
-                              className="h-10 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-xl text-xs font-medium text-slate-800 dark:text-white/70" 
-                            />
-                            {liveMatches.length > 0 && (
-                              <div className="absolute left-0 right-0 top-11 z-[90] rounded-xl border border-indigo-500/30 bg-card shadow-2xl overflow-hidden divide-y divide-border/60">
-                                {liveMatches.map((c: any, idx: number) => {
-                                  const hasNrc = Boolean(c.nrc && String(c.nrc).trim().length > 0);
-                                  const displayName = normalizeCustName(c.name);
-                                  return (
-                                    <button
-                                      key={c.id}
-                                      type="button"
-                                      onClick={() => selectLiveCustomer(c)}
-                                      className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 hover:bg-indigo-500/10 transition-colors ${
-                                        idx === 0 ? 'bg-indigo-500/5' : ''
-                                      }`}
-                                    >
-                                      <div className="min-w-0">
-                                        <div className="text-xs font-bold text-foreground truncate">{displayName}</div>
-                                        <div className="text-[10px] text-muted-foreground truncate">
-                                          {hasNrc ? `NRC: ${c.nrc}` : c.nit ? `NIT: ${c.nit}` : c.email || 'Cliente Consumidor Final'}
-                                          {Number(c.credit_limit || 0) > 0 ? ` · Crédito: $${Number(c.credit_limit).toFixed(2)}` : ''}
-                                        </div>
-                                      </div>
-                                      {idx === 0 && (
-                                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-600 text-white shrink-0">
-                                          Enter ↵
-                                        </span>
-                                      )}
-                                    </button>
-                                  );
-                                })}
+                              className="p-2.5 hover:bg-muted cursor-pointer border-b border-border/50 transition-colors flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-[11px] font-bold text-foreground truncate">{cleanName}</p>
+                                <p className="text-[9.5px] text-muted-foreground mt-0.5 truncate">
+                                  {hasNrc ? `NRC: ${c.nrc}` : c.email || 'Cliente Consumidor Final'}
+                                </p>
                               </div>
-                            )}
-                          </>
-                        );
-                      })()}
-                    </div>
-                    <Popover open={isCustomerPopoverOpen} onOpenChange={setIsCustomerPopoverOpen}>
-                      <PopoverTrigger asChild>
-                        <Button type="button" variant="outline" title="Seleccionar cliente del directorio" className="h-10 w-10 shrink-0 border-slate-200 dark:border-white/10 bg-white/50 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 rounded-xl px-0 flex items-center justify-center transition-colors">
-                          <Users size={16} className="text-slate-500 dark:text-white/40" />
-                        </Button>
-                      </PopoverTrigger>
-                      <PopoverContent
-                        className="z-[120] w-80 p-0 rounded-2xl overflow-hidden bg-white dark:bg-[#0a0a14] border-slate-200 dark:border-white/10 shadow-2xl"
-                        align="end"
-                        sideOffset={8}
-                        collisionPadding={12}
-                      >
-                        <div className="p-3 border-b border-slate-100 dark:border-white/5">
-                          <Input placeholder="Buscar cliente..." value={customerSearch} onChange={e => setCustomerSearch(e.target.value)} className="h-8 text-xs bg-slate-50 dark:bg-white/5 border-none rounded-lg text-slate-800 dark:text-white" />
-                        </div>
-                        <ScrollArea className="h-48">
-                          {filteredCustomers.map(c => {
-                            const cleanName = /cliente\s*(de\s*)?mostrador/i.test(String(c.name || ''))
-                              ? 'Cliente Consumidor Final'
-                              : c.name;
-                            const catNorm = String(c.category || c.doc_type || c.tipo_contribuyente || '')
-                              .toLowerCase()
-                              .normalize('NFD')
-                              .replace(/[\u0300-\u036f]/g, '');
-                            const hasNrc = Boolean(c.nrc && String(c.nrc).trim().length > 0);
-                            const isCcfClient =
-                              hasNrc ||
-                              catNorm.includes('credito') ||
-                              catNorm.includes('ccf') ||
-                              catNorm.includes('contribuyente') ||
-                              catNorm.includes('empresa') ||
-                              catNorm.includes('juridic');
-                            return (
-                              <div
-                                key={c.id}
-                                onClick={() => {
-                                  setSelectedCustomer({ ...c, name: cleanName });
-                                  setCustomerName(cleanName);
-                                  setCustomerEmail(c.email || '');
-                                  setDocType(isCcfClient ? 'CCF' : 'CF');
-                                  setIsCustomerPopoverOpen(false);
-                                }}
-                                className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer border-b border-slate-100 dark:border-white/5 transition-colors flex items-center justify-between gap-2"
+                              <span
+                                className={`text-[9px] font-black px-1.5 py-0.5 rounded-full shrink-0 ${
+                                  isCcfClient
+                                    ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30'
+                                    : 'bg-muted text-muted-foreground'
+                                }`}
                               >
-                                <div className="min-w-0">
-                                  <p className="text-[11px] font-bold text-slate-800 dark:text-white/80 truncate">{cleanName}</p>
-                                  <p className="text-[9px] text-slate-400 dark:text-white/40 mt-0.5 truncate">
-                                    {hasNrc ? `NRC: ${c.nrc}` : c.email || 'Cliente Consumidor Final'}
-                                  </p>
-                                </div>
-                                <span
-                                  className={`text-[9px] font-black px-1.5 py-0.5 rounded-full shrink-0 ${
-                                    isCcfClient
-                                      ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30'
-                                      : 'bg-slate-500/10 text-slate-500'
-                                  }`}
-                                >
-                                  {isCcfClient ? 'CCF' : 'CF'}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </ScrollArea>
-                      </PopoverContent>
-                    </Popover>
-                    <CustomerHistoryDialog 
-                      customerId={selectedCustomer?.id || null} 
-                      customerName={selectedCustomer?.name || customerName || ''} 
-                      onAddToCart={handleAddToCartFromHistory}
-                      onAddMultipleToCart={handleAddMultipleToCartFromHistory}
-                    />
-                  </div>
+                                {isCcfClient ? 'CCF' : 'CF'}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </ScrollArea>
+                    </PopoverContent>
+                  </Popover>
+
+                  <CustomerHistoryDialog
+                    customerId={selectedCustomer?.id || null}
+                    customerName={selectedCustomer?.name || customerName || ''}
+                    onAddToCart={handleAddToCartFromHistory}
+                    onAddMultipleToCart={handleAddMultipleToCartFromHistory}
+                  />
                 </div>
-                {/* Vendedor / Colaborador (Para Metas y Comisiones) */}
-                <div className="w-full sm:w-52 space-y-1.5">
-                  <Label className="text-[10px] font-medium uppercase text-indigo-600 dark:text-indigo-400 tracking-wider flex items-center gap-1 font-bold">
-                    <UserCheck size={12} /> Vendedor / Asesor
-                  </Label>
+
+                {/* Vendedor / Asesor compacto inline */}
+                <div className="flex items-center gap-2 lg:w-64 shrink-0">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1 shrink-0">
+                    <UserCheck size={12} /> Asesor:
+                  </span>
                   <Select value={selectedSellerEmail} onValueChange={setSelectedSellerEmail}>
-                    <SelectTrigger className="h-10 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800 text-xs font-bold text-slate-800 dark:text-white">
-                      <SelectValue placeholder="Seleccionar Vendedor" />
+                    <SelectTrigger className="h-9 rounded-xl text-xs font-bold flex-1">
+                      <SelectValue placeholder="Seleccionar Asesor" />
                     </SelectTrigger>
-                    <SelectContent className="rounded-xl dark:bg-[#0a0a14] dark:border-white/10">
+                    <SelectContent className="rounded-xl">
                       {appUsersList.map(u => (
-                        <SelectItem key={u.id} value={u.email}>
+                        <SelectItem key={u.id} value={u.email} className="text-xs">
                           {u.full_name}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="w-full sm:w-40 space-y-1.5">
-                  <Label className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/30 tracking-wider">Tipo de DTE</Label>
-                  <Select value={docType} onValueChange={(v: any) => setDocType(v)}>
-                    <SelectTrigger className="h-10 rounded-xl bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 text-xs font-medium text-slate-800 dark:text-white/70">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="dark:bg-[#0a0a14] dark:border-white/10">
-                      <SelectItem value="CF">Factura CF</SelectItem>
-                      <SelectItem value="CCF">Crédito Fiscal</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
               </div>
 
-              {/* Ficha Fiscal Hacienda (MH — CCF 03) */}
+              {/* FRANJA FISCAL INLINE (SOLO CUANDO ES CCF CON CLIENTE SELECCIONADO) */}
               {docType === 'CCF' && selectedCustomer && (
-                <div className={`p-3 rounded-[13px] border text-xs space-y-1.5 ${
+                <div className={`px-4 py-2 border-b border-border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
                   ccfMhValidation && !ccfMhValidation.isReady
-                    ? 'bg-amber-500/10 border-amber-500/40'
-                    : 'bg-indigo-500/5 border-indigo-500/25'
+                    ? 'bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                    : 'bg-indigo-500/5 text-foreground'
                 }`}>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300 flex items-center gap-1">
-                        <ShieldCheck size={13} /> Ficha Fiscal MH (CCF)
-                      </span>
-                      <span className="font-mono text-[11px] font-semibold text-foreground">
-                        NIT: {selectedCustomer.nit || '—'}
-                      </span>
-                      <span className="font-mono text-[11px] font-semibold text-foreground">
-                        NRC: {selectedCustomer.nrc || '—'}
-                      </span>
-                      {selectedCustomer.is_gran_contribuyente && (
-                        <Badge className="bg-amber-500 text-white text-[9px] h-4 px-1.5 font-bold">
-                          Gran Contribuyente · Retención 1% IVA
-                        </Badge>
-                      )}
-                    </div>
-                    {ccfMhValidation?.isReady ? (
-                      <Badge variant="outline" className="text-[9px] h-5 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 font-semibold">
-                        ✓ Listo para Hacienda
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="text-[10px] font-black uppercase text-indigo-600 dark:text-indigo-300 inline-flex items-center gap-1">
+                      <ShieldCheck size={12} /> CCF MH:
+                    </span>
+                    <span className="font-mono font-semibold">NIT: {selectedCustomer.nit || '—'}</span>
+                    <span className="font-mono font-semibold">NRC: {selectedCustomer.nrc || '—'}</span>
+                    <span className="text-muted-foreground truncate max-w-xs">
+                      Giro: {selectedCustomer.giro || 'No asignado'}
+                    </span>
+                    {selectedCustomer.is_gran_contribuyente && (
+                      <Badge className="bg-amber-500 text-white text-[9px] h-4 px-1.5 font-bold">
+                        Retención 1% IVA
                       </Badge>
-                    ) : (
+                    )}
+                  </div>
+                  {ccfMhValidation?.isReady ? (
+                    <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                      ✓ Listo para Hacienda
+                    </span>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10.5px] font-bold inline-flex items-center gap-1">
+                        <AlertTriangle size={12} /> Faltan: {ccfMhValidation?.missing.join(', ')}
+                      </span>
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
                         onClick={() => router.push('/directorio')}
-                        className="h-6 text-[10px] px-2 border-amber-500/50 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20"
+                        className="h-6 text-[10px] px-2 border-amber-500/50"
                       >
-                        Completar en Directorio
+                        Completar
                       </Button>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11px] text-muted-foreground">
-                    <span>
-                      <strong className="text-foreground">Giro (CAT-019):</strong>{' '}
-                      {selectedCustomer.cod_actividad && (
-                        <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 mr-1">
-                          [{selectedCustomer.cod_actividad}]
-                        </span>
-                      )}
-                      {selectedCustomer.giro || 'No asignado'}
-                    </span>
-                    {(selectedCustomer.department || selectedCustomer.municipality) && (
-                      <span>
-                        <strong className="text-foreground">Ubicación:</strong>{' '}
-                        {[selectedCustomer.department, selectedCustomer.municipality].filter(Boolean).join(' · ')}
-                      </span>
-                    )}
-                  </div>
-                  {ccfMhValidation && !ccfMhValidation.isReady && (
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300 pt-0.5">
-                      <AlertTriangle size={13} className="shrink-0" />
-                      Faltan datos obligatorios para CCF Hacienda: {ccfMhValidation.missing.join(', ')}.
                     </div>
                   )}
                 </div>
               )}
 
-              {/* Input Buscador con Filtros */}
-              <form onSubmit={handleSearchInventory} className="flex gap-3 relative">
-                <div className="relative flex-1">
-                  <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 dark:text-white/30" size={16} />
-                  <Input 
-                    placeholder="Buscar por SKU, código o nombre (Presione Enter)..." 
-                    value={searchTerm} 
-                    onChange={e => {
-                      setSearchTerm(e.target.value);
-                      if (!e.target.value) setInventory([]);
-                    }} 
-                    className="pl-11 h-[48px] bg-white/40 dark:bg-white/5 backdrop-blur-md border-slate-200 dark:border-white/10 shadow-sm dark:shadow-none rounded-[10px] text-xs md:text-sm font-medium focus-visible:ring-blue-500 text-slate-800 dark:text-white/70" 
-                  />
-                  {/* Absolute search results dropdown */}
-                  {inventory.length > 0 && searchTerm.trim() !== "" && (
-                    <Card className="absolute left-0 right-0 mt-2 bg-white dark:bg-[#0a0a14] border border-slate-200 dark:border-white/10 shadow-2xl z-50 max-h-64 overflow-y-auto no-scrollbar rounded-2xl p-1">
-                      {inventory.map((p) => (
-                        <div 
-                          key={p.id} 
-                          className="p-3 hover:bg-slate-50 dark:hover:bg-white/5 rounded-xl border-b last:border-none border-slate-100 dark:border-white/5 flex justify-between items-center gap-3 transition-colors"
-                        >
-                          <div 
-                            onClick={() => {
-                              addToCart(p, '1/1');
-                              setSearchTerm('');
-                              setInventory([]);
-                            }}
-                            className="flex flex-col gap-0.5 flex-1 cursor-pointer"
-                          >
-                            <span className="text-xs font-bold text-slate-800 dark:text-white/80">{p.name}</span>
-                            <span className="text-[9px] text-slate-500 dark:text-white/40 font-mono">SKU: {p.sku} {p.category ? `• Ref: ${p.category}` : ''} • Stock: {p.quantity}</span>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                            {getFractionOptionsForSku(p.sku || '').length > 1 && (
-                              <Select
-                                value="1/1"
-                                onValueChange={(fracVal) => {
-                                  addToCart(p, fracVal);
+              {/* CUERPO PRINCIPAL UNIDO (DIVIDIDO SOLO POR LÍNEA VERTICAL FINA 1px) */}
+              <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-border">
+                {/* ZONA IZQUIERDA (68%): BUSCADOR PROTAGONISTA + TABLA VIVA DE FACTURA */}
+                <div className="xl:col-span-8 flex flex-col min-h-[470px]">
+                  {/* Buscador unificado por nombre, SKU o código de barras */}
+                  <form onSubmit={handleSearchInventory} className="px-4 py-3 border-b border-border/70 flex gap-2 relative z-20">
+                    <div className="relative flex-1">
+                      <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" size={16} />
+                      <Input
+                        placeholder="Escribe nombre, SKU o escanea código de barras (Enter para agregar)..."
+                        value={searchTerm}
+                        onChange={e => {
+                          setSearchTerm(e.target.value);
+                          if (!e.target.value) setInventory([]);
+                        }}
+                        className="pl-10 h-11 bg-background border-border rounded-xl text-xs md:text-sm font-medium focus-visible:ring-indigo-500"
+                      />
+                      {inventory.length > 0 && searchTerm.trim() !== '' && (
+                        <div className="absolute left-0 right-0 mt-1.5 bg-popover border border-border shadow-2xl z-50 max-h-64 overflow-y-auto no-scrollbar rounded-xl divide-y divide-border/50">
+                          {inventory.map((p) => (
+                            <div
+                              key={p.id}
+                              className="px-3.5 py-2.5 hover:bg-muted/60 flex justify-between items-center gap-3 transition-colors"
+                            >
+                              <div
+                                onClick={() => {
+                                  addToCart(p, '1/1');
                                   setSearchTerm('');
                                   setInventory([]);
                                 }}
+                                className="flex flex-col gap-0.5 flex-1 min-w-0 cursor-pointer"
                               >
-                                <SelectTrigger className="h-7 px-2.5 text-[10px] font-bold rounded-lg bg-indigo-500/10 border-indigo-500/30 text-indigo-600 dark:text-indigo-300 w-[125px]">
-                                  <SelectValue placeholder="Fracción" />
-                                </SelectTrigger>
-                                <SelectContent className="dark:bg-[#0a0a14] dark:border-white/10">
-                                  {getFractionOptionsForSku(p.sku || '').map(fOpt => (
-                                    <SelectItem key={fOpt.value} value={fOpt.value} className="text-xs">
-                                      {fOpt.shortLabel}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                addToCart(p, '1/1');
-                                setSearchTerm('');
-                                setInventory([]);
-                              }}
-                              className="text-xs font-bold text-blue-600 dark:text-[#7c7fff] hover:underline px-1"
-                            >
-                              ${p.price.toFixed(2)}
-                            </button>
-                          </div>
+                                <span className="text-xs font-bold text-foreground truncate">{p.name}</span>
+                                <span className="text-[10px] text-muted-foreground font-mono">
+                                  SKU: {p.sku} {p.category ? `· ${p.category}` : ''} · Stock: {p.quantity}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                                {getFractionOptionsForSku(p.sku || '').length > 1 && (
+                                  <Select
+                                    value="1/1"
+                                    onValueChange={(fracVal) => {
+                                      addToCart(p, fracVal);
+                                      setSearchTerm('');
+                                      setInventory([]);
+                                    }}
+                                  >
+                                    <SelectTrigger className="h-7 px-2 text-[10px] font-bold rounded-lg bg-indigo-500/10 border-indigo-500/30 text-indigo-600 dark:text-indigo-300 w-[120px]">
+                                      <SelectValue placeholder="Fracción" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      {getFractionOptionsForSku(p.sku || '').map(fOpt => (
+                                        <SelectItem key={fOpt.value} value={fOpt.value} className="text-xs">
+                                          {fOpt.shortLabel}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    addToCart(p, '1/1');
+                                    setSearchTerm('');
+                                    setInventory([]);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold font-mono"
+                                >
+                                  <span>${p.price.toFixed(2)}</span>
+                                  <Plus size={12} />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                      ))}
-                    </Card>
-                  )}
-                </div>
-                <button type="submit" className="h-[48px] bg-blue-500/10 dark:bg-[#5b5ef4]/35 hover:bg-blue-500/20 dark:hover:bg-[#5b5ef4]/50 border border-blue-500/30 dark:border-[#5b5ef4]/50 text-blue-700 dark:text-[#a5a8ff] font-semibold rounded-[10px] shadow-none px-6 transition-colors flex items-center gap-2 whitespace-nowrap text-[13px]">
-                  <Search size={15} /> Buscar
-                </button>
-              </form>
+                      )}
+                    </div>
+                    <Button type="submit" variant="secondary" className="h-11 px-4 rounded-xl text-xs font-bold gap-1.5 shrink-0">
+                      <Search size={14} /> Buscar
+                    </Button>
+                  </form>
 
-              {/* Detalle de Productos en Tabla */}
-              <div className="bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 rounded-[13px] flex flex-col overflow-hidden shadow-sm dark:shadow-none">
-                <div className="overflow-x-auto no-scrollbar flex-1">
-                  <Table>
-                    <TableHeader className="bg-slate-50/50 dark:bg-transparent border-b border-slate-200 dark:border-white/5">
-                      <TableRow className="hover:bg-transparent border-none">
-                        <TableHead className="text-[10px] font-medium uppercase text-slate-400 dark:text-white/30 tracking-wide w-10 text-center h-10">#</TableHead>
-                        <TableHead className="text-[10px] font-medium uppercase text-slate-400 dark:text-white/30 tracking-wide h-10">Producto</TableHead>
-                        <TableHead className="text-[10px] font-medium uppercase text-slate-400 dark:text-white/30 tracking-wide h-10">SKU</TableHead>
-                        <TableHead className="text-[10px] font-medium uppercase text-indigo-500 dark:text-indigo-400 tracking-wide text-center h-10">Fracción Auto</TableHead>
-                        <TableHead className="text-[10px] font-medium uppercase text-slate-400 dark:text-white/30 tracking-wide text-right h-10">Precio unit.</TableHead>
-                        <TableHead className="text-[10px] font-medium uppercase text-slate-400 dark:text-white/30 tracking-wide text-center w-24 h-10">Cantidad</TableHead>
-                        <TableHead className="text-[10px] font-medium uppercase text-slate-400 dark:text-white/30 tracking-wide text-right h-10">Descuento</TableHead>
-                        <TableHead className="text-[10px] font-medium uppercase text-slate-400 dark:text-white/30 tracking-wide text-right pr-6 h-10">Total</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {cart.length === 0 ? (
+                  {/* Tabla viva de líneas del documento */}
+                  <div className="flex-1 overflow-x-auto no-scrollbar">
+                    <Table>
+                      <TableHeader className="bg-muted/30 border-b border-border/70">
                         <TableRow className="hover:bg-transparent border-none">
-                          <TableCell colSpan={8} className="text-center py-10 bg-transparent">
-                            <div className="flex flex-col items-center justify-center gap-2">
-                              <Package size={28} className="text-slate-300 dark:text-white/10 mb-1" />
-                              <p className="text-[12px] text-slate-500 dark:text-white/20 text-center leading-relaxed">No hay productos agregados<br/>Agrega productos para comenzar la venta.</p>
-                            </div>
-                          </TableCell>
+                          <TableHead className="text-[10px] font-bold uppercase text-muted-foreground w-10 text-center h-9">#</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase text-muted-foreground h-9">Código</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase text-muted-foreground h-9">Descripción</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase text-indigo-500 dark:text-indigo-400 text-center h-9">Fracción</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase text-muted-foreground text-center w-28 h-9">Cantidad</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase text-muted-foreground text-right h-9">Precio Unit.</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase text-muted-foreground text-right pr-4 h-9">Subtotal</TableHead>
                         </TableRow>
-                      ) : cart.map((item, idx) => (
-                        <TableRow key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-white/5 border-b border-slate-100 dark:border-white/5 transition-colors">
-                          <TableCell className="text-center text-xs font-mono text-slate-400 dark:text-white/40 pr-0">{idx + 1}</TableCell>
-                          <TableCell className="font-medium text-xs text-slate-800 dark:text-white/80 py-3">{item.name}</TableCell>
-                          <TableCell className="text-xs font-mono text-slate-400 dark:text-white/40">{item.sku}</TableCell>
-                          <TableCell className="text-center">
-                            {getFractionOptionsForSku(item.sku || '').length > 1 ? (
-                              <Select
-                                value={(item as any).fractionText || '1/1'}
-                                onValueChange={(val) => updateCartFraction(item.id, val)}
-                              >
-                                <SelectTrigger className="h-7 px-2 text-[11px] font-bold rounded-lg bg-indigo-500/10 border-indigo-500/30 text-indigo-600 dark:text-indigo-300 w-[130px] mx-auto">
-                                  <SelectValue placeholder="1/1 Entero" />
-                                </SelectTrigger>
-                                <SelectContent className="dark:bg-[#0a0a14] dark:border-white/10">
-                                  {getFractionOptionsForSku(item.sku || '').map(fOpt => (
-                                    <SelectItem key={fOpt.value} value={fOpt.value} className="text-xs">
-                                      {fOpt.shortLabel}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            ) : (
-                              <span className="text-[10px] font-semibold text-muted-foreground">Entero</span>
-                            )}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <Input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              className="w-20 h-7 text-xs text-right ml-auto bg-slate-100 dark:bg-white/10 border-transparent focus:border-blue-500 rounded-lg text-slate-800 dark:text-white/90 font-mono font-bold"
-                              value={item.price}
-                              onChange={(e) => updateCartPrice(item.id, e.target.value)}
-                              title={(item as any).suppliesCost > 0 ? `Incluye +${Number((item as any).suppliesCost).toFixed(2)} de insumos fijos (Editable)` : 'Precio unitario editable'}
-                            />
-                          </TableCell>
-                          <TableCell className="text-center">
-                            <Input
-                              type="number"
-                              min="1"
-                              className="w-16 h-7 text-xs text-center mx-auto bg-slate-100 dark:bg-white/10 border-transparent focus:border-blue-500 rounded-lg text-slate-800 dark:text-white/80 font-bold"
-                              value={item.quantity === 0 ? '' : item.quantity}
-                              onChange={(e) => updateCartQuantity(item.id, e.target.value)}
-                            />
-                          </TableCell>
-                          <TableCell className="text-right text-xs font-medium text-slate-400 dark:text-white/40">$0.00</TableCell>
-                          <TableCell className="text-right pr-2">
-                            <div className="flex items-center justify-end gap-3">
-                              <span className="text-xs font-bold text-blue-600 dark:text-[#7c7fff]">${(item.price * (Number(item.quantity) || 0)).toFixed(2)}</span>
-                              <button onClick={() => removeFromCart(item.id)} className="text-slate-400 hover:text-rose-500 transition-colors p-1">
-                                <Trash2 size={14} />
-                              </button>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-                
-                {/* Fila de Totales en el Pie de la Tabla */}
-                <div className="flex flex-wrap items-center justify-between gap-3 p-[14px_16px] border-t border-white/10 border-slate-200 dark:border-white/5 bg-slate-50/50 dark:bg-transparent">
-                  <div className="flex flex-col gap-[3px]">
-                    <span className="text-[10px] text-slate-400 dark:text-white/30 uppercase tracking-[.5px] font-medium">
-                      {docType === 'CCF' ? 'Gravado + IVA (13%)' : 'Subtotal'}
-                    </span>
-                    <span className="text-[14px] font-semibold text-slate-700 dark:text-white/70">${totalCart.toFixed(2)}</span>
+                      </TableHeader>
+                      <TableBody>
+                        {cart.length === 0 ? (
+                          <TableRow className="hover:bg-transparent border-none">
+                            <TableCell colSpan={7} className="text-center py-16">
+                              <div className="flex flex-col items-center justify-center gap-2">
+                                <Package size={30} className="text-muted-foreground/30" />
+                                <p className="text-xs font-semibold text-muted-foreground">
+                                  Escribe un producto o escanea un código arriba para llenar el documento
+                                </p>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ) : cart.map((item, idx) => (
+                          <TableRow key={item.id} className="hover:bg-muted/30 border-b border-border/50 transition-colors">
+                            <TableCell className="text-center text-xs font-mono text-muted-foreground">{idx + 1}</TableCell>
+                            <TableCell className="text-xs font-mono text-muted-foreground whitespace-nowrap">{item.sku}</TableCell>
+                            <TableCell className="font-semibold text-xs text-foreground py-2.5">{item.name}</TableCell>
+                            <TableCell className="text-center">
+                              {getFractionOptionsForSku(item.sku || '').length > 1 ? (
+                                <Select
+                                  value={(item as any).fractionText || '1/1'}
+                                  onValueChange={(val) => updateCartFraction(item.id, val)}
+                                >
+                                  <SelectTrigger className="h-7 px-2 text-[10.5px] font-bold rounded-lg bg-indigo-500/10 border-indigo-500/30 text-indigo-600 dark:text-indigo-300 w-[118px] mx-auto">
+                                    <SelectValue placeholder="1/1 Entero" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {getFractionOptionsForSku(item.sku || '').map(fOpt => (
+                                      <SelectItem key={fOpt.value} value={fOpt.value} className="text-xs">
+                                        {fOpt.shortLabel}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              ) : (
+                                <span className="text-[10px] font-medium text-muted-foreground">Entero</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-center">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => updateCartQuantity(item.id, String(Math.max(1, (Number(item.quantity) || 1) - 1)))}
+                                  className="h-7 w-6 rounded-md border border-border bg-muted/50 hover:bg-muted text-xs font-bold"
+                                >
+                                  −
+                                </button>
+                                <Input
+                                  type="number"
+                                  min="1"
+                                  className="w-14 h-7 text-xs text-center bg-background border-border rounded-md font-bold font-mono px-1"
+                                  value={item.quantity === 0 ? '' : item.quantity}
+                                  onChange={(e) => updateCartQuantity(item.id, e.target.value)}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => updateCartQuantity(item.id, String((Number(item.quantity) || 0) + 1))}
+                                  className="h-7 w-6 rounded-md border border-border bg-muted/50 hover:bg-muted text-xs font-bold"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <Input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                className="w-20 h-7 text-xs text-right ml-auto bg-background border-border rounded-md font-mono font-bold px-2"
+                                value={item.price}
+                                onChange={(e) => updateCartPrice(item.id, e.target.value)}
+                                title={(item as any).suppliesCost > 0 ? `Incluye +${Number((item as any).suppliesCost).toFixed(2)} de insumos fijos (Editable)` : 'Precio unitario editable'}
+                              />
+                            </TableCell>
+                            <TableCell className="text-right pr-3">
+                              <div className="flex items-center justify-end gap-2">
+                                <span className="text-xs font-black font-mono text-indigo-600 dark:text-indigo-400">
+                                  ${(item.price * (Number(item.quantity) || 0)).toFixed(2)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => removeFromCart(item.id)}
+                                  className="text-muted-foreground hover:text-rose-500 transition-colors p-1 rounded hover:bg-rose-500/10"
+                                  title="Quitar línea"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
                   </div>
-                  {ivaRetention1 > 0 ? (
-                    <div className="flex flex-col gap-[3px]">
-                      <span className="text-[10px] text-amber-600 dark:text-amber-400 uppercase tracking-[.5px] font-bold">
-                        Retención 1% IVA (MH)
+
+                  {/* Venta cruzada integrada limpiamente al pie de la tabla */}
+                  {crossSellSuggestions.length > 0 && (
+                    <div className="px-4 py-2.5 border-t border-border/70 bg-indigo-500/[0.04] flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-300 shrink-0">
+                        Suelen llevar:
                       </span>
-                      <span className="text-[14px] font-bold text-amber-600 dark:text-amber-400">-${ivaRetention1.toFixed(2)}</span>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-[3px]">
-                      <span className="text-[10px] text-slate-400 dark:text-white/30 uppercase tracking-[.5px] font-medium">Descuento</span>
-                      <span className="text-[14px] font-semibold text-slate-700 dark:text-white/70">$0.00</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {crossSellSuggestions.map((sug) => (
+                          <button
+                            key={sug.sku}
+                            type="button"
+                            onClick={() => addToCart(sug.product, '1/1')}
+                            title={`${sug.reason} · Stock: ${sug.stock.toFixed(1)}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-background border border-indigo-500/30 hover:bg-indigo-600 hover:text-white text-[10.5px] font-bold transition-colors"
+                          >
+                            <Plus size={11} />
+                            <span className="max-w-[140px] truncate">{sug.name}</span>
+                            <span className="font-mono opacity-80">${sug.price.toFixed(2)}</span>
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
-                  <div className="flex flex-col gap-[3px] text-right">
-                    <span className="text-[10px] text-slate-400 dark:text-white/30 uppercase tracking-[.5px] font-medium">Total a pagar</span>
-                    <span className="text-[18px] font-bold text-blue-600 dark:text-[#7c7fff]">${netPayableTotal.toFixed(2)}</span>
+                </div>
+
+                {/* ZONA DERECHA (32%): RESUMEN FISCAL, PAGO Y COBRO INTEGRADOS */}
+                <div className="xl:col-span-4 p-4 sm:p-5 flex flex-col justify-between gap-4 bg-muted/[0.12]">
+                  <div className="space-y-4">
+                    {/* Resumen fiscal limpio */}
+                    <div className="space-y-1.5 pb-3 border-b border-border/70">
+                      <div className="flex items-center justify-between text-xs text-muted-foreground">
+                        <span>{docType === 'CCF' ? 'Subtotal Gravado' : 'Subtotal'}</span>
+                        <span className="font-mono font-semibold text-foreground">
+                          ${(docType === 'CCF' ? totalCart / 1.13 : totalCart).toFixed(2)}
+                        </span>
+                      </div>
+                      {docType === 'CCF' && (
+                        <div className="flex items-center justify-between text-xs text-muted-foreground">
+                          <span>IVA (13%)</span>
+                          <span className="font-mono font-semibold text-foreground">
+                            ${(totalCart - totalCart / 1.13).toFixed(2)}
+                          </span>
+                        </div>
+                      )}
+                      {ivaRetention1 > 0 && (
+                        <div className="flex items-center justify-between text-xs text-amber-600 dark:text-amber-400 font-bold">
+                          <span>Retención 1% IVA (MH)</span>
+                          <span className="font-mono">-${ivaRetention1.toFixed(2)}</span>
+                        </div>
+                      )}
+                      <div className="flex items-baseline justify-between pt-2">
+                        <span className="text-xs font-black uppercase tracking-wider text-muted-foreground">
+                          Total a Pagar
+                        </span>
+                        <span className="text-3xl font-black font-mono tracking-tight text-emerald-600 dark:text-emerald-400">
+                          ${netPayableTotal.toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Método de Pago en 1 toque */}
+                    <div className="space-y-2">
+                      <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-wider block">
+                        Método de Pago
+                      </Label>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {['Efectivo', 'Tarjeta', 'Transferencia', 'Cheque', 'Mixto'].map(method => (
+                          <button
+                            key={method}
+                            type="button"
+                            onClick={() => setPaymentMethod(method as PaymentMethod)}
+                            className={`flex items-center justify-center gap-1 px-2 py-2 rounded-xl text-[11px] font-bold transition-all border ${
+                              paymentMethod === method
+                                ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
+                                : 'bg-background border-border text-muted-foreground hover:text-foreground hover:bg-muted/60'
+                            }`}
+                          >
+                            {method === 'Efectivo' && <Wallet size={12} />}
+                            {method === 'Tarjeta' && <CardIcon size={12} />}
+                            {method === 'Cheque' && <FileText size={12} />}
+                            {method === 'Transferencia' && <Landmark size={12} />}
+                            {method === 'Mixto' && <Layers size={12} />}
+                            <span className="truncate">{method}</span>
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (creditValidation.needsOverride) {
+                              setIsCreditAuthModalOpen(true);
+                              return;
+                            }
+                            if (!creditValidation.disabled) {
+                              setPaymentMethod('Credito');
+                            }
+                          }}
+                          disabled={!selectedCustomer}
+                          className={`flex items-center justify-center gap-1 px-2 py-2 rounded-xl text-[11px] font-bold transition-all border ${
+                            paymentMethod === 'Credito'
+                              ? 'bg-amber-600 border-amber-600 text-white'
+                              : creditValidation.needsOverride
+                              ? 'bg-amber-500/10 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+                              : 'bg-background border-border text-muted-foreground hover:text-foreground hover:bg-muted/60'
+                          } ${!selectedCustomer ? 'opacity-45 cursor-not-allowed' : ''}`}
+                        >
+                          <Receipt size={12} /> Crédito {creditValidation.needsOverride ? '🔒' : ''}
+                        </button>
+                      </div>
+
+                      {(paymentMethod === 'Tarjeta' || paymentMethod === 'Transferencia') && (
+                        <div className="px-3 py-2 rounded-xl bg-muted/50 border border-border/70 text-[11px] text-muted-foreground flex items-center gap-2">
+                          {paymentMethod === 'Tarjeta' ? <CardIcon size={13} className="text-blue-500 shrink-0" /> : <Landmark size={13} className="text-indigo-500 shrink-0" />}
+                          <span>
+                            {paymentMethod === 'Tarjeta'
+                              ? 'Los datos de tarjeta se confirman al pulsar Cobrar.'
+                              : 'El banco y referencia se confirman al pulsar Cobrar.'}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Semáforo de Crédito */}
+                      {selectedCustomer && (() => {
+                        const isGreen = Boolean(creditOverrideAuth) || (!creditValidation.needsOverride && !creditValidation.disabled);
+                        const isRed = !creditOverrideAuth && (
+                          creditValidation.disabled ||
+                          String(creditValidation.reason || '').toLowerCase().includes('exced') ||
+                          String(creditValidation.reason || '').toLowerCase().includes('vencid') ||
+                          String(creditValidation.reason || '').toLowerCase().includes('sobregiro')
+                        );
+                        return (
+                          <div className="space-y-1.5 pt-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setShowCreditDetails(prev => !prev)}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10.5px] font-bold transition-all ${
+                                  isGreen
+                                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                                    : isRed
+                                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300'
+                                    : 'bg-amber-500/15 border-amber-500/40 text-amber-800 dark:text-amber-200'
+                                }`}
+                              >
+                                <span>{isGreen ? '🟢' : isRed ? '🔴' : '🟡'}</span>
+                                <span>
+                                  {creditOverrideAuth
+                                    ? 'Crédito Autorizado ✓'
+                                    : isGreen
+                                    ? 'Crédito Sano'
+                                    : isRed
+                                    ? 'Debe / Límite Excedido (Ver)'
+                                    : 'Revisar Crédito (Ver)'}
+                                </span>
+                              </button>
+                              {creditOverrideAuth && (
+                                <button
+                                  type="button"
+                                  onClick={() => setCreditOverrideAuth(null)}
+                                  className="text-[10px] font-bold text-muted-foreground underline hover:text-foreground"
+                                >
+                                  Revocar
+                                </button>
+                              )}
+                            </div>
+
+                            {showCreditDetails && (
+                              <div className={`p-2.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                                isGreen
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                                  : isRed
+                                  ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                                  : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
+                              }`}>
+                                <div className="flex items-start gap-1.5 flex-1 min-w-[160px]">
+                                  <AlertCircle size={13} className="shrink-0 mt-0.5" />
+                                  <span className="leading-snug">{creditValidation.reason}</span>
+                                </div>
+                                {creditValidation.needsOverride && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    onClick={() => setIsCreditAuthModalOpen(true)}
+                                    className={`h-7 px-2.5 text-[10px] font-black text-white rounded-lg shrink-0 ${
+                                      isRed ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700'
+                                    }`}
+                                  >
+                                    Autorizar PIN
+                                  </Button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  </div>
+
+                  {/* Botón protagonista de Cobro */}
+                  <div className="space-y-2 pt-3 border-t border-border/70">
+                    <button
+                      type="button"
+                      onClick={handleOpenCheckout}
+                      disabled={cart.length === 0 || isProcessing}
+                      className="w-full rounded-xl py-3.5 px-4 text-xs font-black text-white bg-indigo-600 hover:bg-indigo-700 shadow-lg shadow-indigo-600/20 tracking-wide transition-all disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <CheckCircle2 size={16} />
+                      COBRAR Y EMITIR {docType === 'CCF' ? 'CCF' : 'DTE'}
+                    </button>
+                    {cart.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setCart([])}
+                        className="w-full h-7 text-[10.5px] font-bold text-muted-foreground hover:text-rose-500"
+                      >
+                        Limpiar líneas ({cart.length})
+                      </Button>
+                    )}
                   </div>
                 </div>
               </div>
-
             </div>
+
+            {/* MODALES OPERATIVOS DEL POS (PRESERVADOS INTACTOS) */}
+            <Dialog open={isPromoModalOpen} onOpenChange={setIsPromoModalOpen}>
+              <DialogContent className="sm:max-w-lg rounded-2xl">
+                <DialogHeader>
+                  <DialogTitle className="text-sm font-black flex items-center gap-2">
+                    Promociones Disponibles para Esta Venta (CRM IA)
+                  </DialogTitle>
+                  <DialogDescription className="text-xs">
+                    Detectamos automáticamente las promociones activas de CRM que califican para el carrito actual.
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="space-y-3 py-1 max-h-[60vh] overflow-y-auto">
+                  {matchedPromotions.length > 0 ? (
+                    <div className="space-y-2">
+                      <div className="text-[10px] font-black uppercase text-emerald-600 dark:text-emerald-400">
+                        Califican para esta venta ({matchedPromotions.length})
+                      </div>
+                      {matchedPromotions.map(m => {
+                        const already = appliedPromoIds.includes(m.promotion.id);
+                        return (
+                          <div key={m.promotion.id} className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-1.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="text-xs font-black text-foreground">{m.promotion.title}</div>
+                                <div className="text-[11px] text-muted-foreground">{m.promotion.description}</div>
+                                <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold mt-0.5">
+                                  ✓ {m.matchReason}
+                                  {m.estimatedSavings > 0 ? ` · Ahorro: $${m.estimatedSavings.toFixed(2)}` : ''}
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={already}
+                                onClick={() => handleApplyPromotionToCart(m)}
+                                className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0"
+                              >
+                                {already ? 'Aplicada ✓' : 'Aplicar'}
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-xl border border-border bg-muted/20 text-center text-xs text-muted-foreground">
+                      {cart.length === 0
+                        ? 'Agrega productos al carrito para verificar si califican a una promoción.'
+                        : 'Esta venta aún no cumple condiciones de las promociones activas.'}
+                    </div>
+                  )}
+                  {crmPromotions.length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-border">
+                      <div className="text-[10px] font-black uppercase text-muted-foreground">
+                        Todas las Promociones Vigentes en CRM ({crmPromotions.length})
+                      </div>
+                      {crmPromotions.map(p => (
+                        <div key={p.id} className="p-2.5 rounded-lg border border-border/60 bg-background/60 text-[11px]">
+                          <div className="font-bold text-foreground">{p.title}</div>
+                          <div className="text-muted-foreground">{p.description}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <DialogFooter>
+                  <Button type="button" variant="outline" onClick={() => setIsPromoModalOpen(false)} className="h-9 rounded-xl text-xs">
+                    Cerrar
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+
+            <Dialog open={isComboModalOpen} onOpenChange={setIsComboModalOpen}>
+              <DialogContent className="sm:max-w-lg rounded-2xl">
+                <DialogHeader>
+                  <DialogTitle className="text-sm font-black flex items-center gap-2">
+                    Agregar Combo de Productos (Desglose / Parcial)
+                  </DialogTitle>
+                  <DialogDescription className="text-xs">
+                    Elige un combo y marca o desmarca los componentes para facturarlo completo o parcial.
+                  </DialogDescription>
+                </DialogHeader>
+                {productCombos.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-muted-foreground">
+                    No hay combos activos todavía. Créalos en <strong>Logística → 1. Inventario & Catálogo → Combos de Productos</strong>.
+                  </div>
+                ) : (
+                  <div className="space-y-3 py-1">
+                    <div className="flex flex-wrap gap-1.5">
+                      {productCombos.map(c => (
+                        <Button
+                          key={c.id}
+                          type="button"
+                          size="sm"
+                          variant={selectedComboObj?.id === c.id ? 'default' : 'outline'}
+                          onClick={() => setSelectedComboId(c.id)}
+                          className="h-8 text-xs font-bold rounded-xl"
+                        >
+                          {c.name} (${c.comboPrice.toFixed(2)})
+                        </Button>
+                      ))}
+                    </div>
+                    {selectedComboObj && (
+                      <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2">
+                        <div className="flex items-center justify-between text-xs font-bold border-b border-border pb-2">
+                          <span>{selectedComboObj.name}</span>
+                          <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                            Total seleccionado: $
+                            {selectedComboObj.items
+                              .filter(it => comboCheckedSkus[it.sku] !== false)
+                              .reduce((s, it) => s + it.quantity * it.unitPrice, 0)
+                              .toFixed(2)}
+                          </span>
+                        </div>
+                        {selectedComboObj.items.map(it => {
+                          const checked = comboCheckedSkus[it.sku] !== false;
+                          return (
+                            <label
+                              key={it.sku}
+                              className={`flex items-center justify-between gap-2 p-2 rounded-lg border cursor-pointer text-xs transition-all ${
+                                checked
+                                  ? 'bg-card border-indigo-500/40'
+                                  : 'bg-muted/30 border-border/50 opacity-55 line-through'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={e =>
+                                    setComboCheckedSkus(prev => ({ ...prev, [it.sku]: e.target.checked }))
+                                  }
+                                  className="rounded"
+                                />
+                                <div className="min-w-0">
+                                  <div className="font-bold truncate">{it.name}</div>
+                                  <div className="text-[10px] font-mono text-muted-foreground">
+                                    {it.sku} · {it.quantity}x ${it.unitPrice.toFixed(2)}
+                                  </div>
+                                </div>
+                              </div>
+                              <span className="font-mono font-bold shrink-0">
+                                ${(it.quantity * it.unitPrice).toFixed(2)}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+                <DialogFooter>
+                  <Button type="button" variant="outline" onClick={() => setIsComboModalOpen(false)} className="h-9 rounded-xl text-xs">
+                    Cerrar
+                  </Button>
+                  {selectedComboObj && (
+                    <Button
+                      type="button"
+                      onClick={handleAddSelectedComboToCart}
+                      className="h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
+                    >
+                      Agregar Desglosado al Carrito
+                    </Button>
+                  )}
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+
+            <Dialog open={isSalesRequisitionOpen} onOpenChange={setIsSalesRequisitionOpen}>
+              <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto rounded-2xl">
+                <DialogHeader>
+                  <DialogTitle className="text-base font-black flex items-center gap-2">
+                    Hoja de Pedido Oficial — Sala de Ventas
+                  </DialogTitle>
+                  <DialogDescription className="text-xs">
+                    Tus solicitudes se mantienen separadas de Bodega y agrupadas por Proveedor Habitual para que Compras emita la OC formal.
+                  </DialogDescription>
+                </DialogHeader>
+                <ProcurementRequisitionSheet originArea="SALA_VENTAS" compact />
+              </DialogContent>
+            </Dialog>
+
+            <Dialog
+              open={isQuickTransferOpen}
+              onOpenChange={(open) => {
+                setIsQuickTransferOpen(open);
+                if (!open) {
+                  setQtSkuSearch('');
+                  setQtNotes('');
+                  setQtQty('1');
+                  setQtSku('');
+                  setQtPriority('URGENTE');
+                }
+              }}
+            >
+              <DialogContent className="sm:max-w-md rounded-2xl max-h-[88dvh] flex flex-col overflow-hidden p-0 gap-0">
+                <DialogHeader className="px-5 pt-4 pb-2.5 border-b border-border/60 shrink-0">
+                  <DialogTitle className="text-sm font-black flex items-center gap-2">
+                    Pedir Producto a Bodega (Traslado + Aviso)
+                  </DialogTitle>
+                  <DialogDescription className="text-xs">
+                    Genera la solicitud de traslado hacia tu Sala de Venta y notifica al bodeguero en vivo por Mi Buzón.
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-3 space-y-3">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Sale de (Bodega Origen)</Label>
+                      <Select value={qtOriginWh} onValueChange={setQtOriginWh}>
+                        <SelectTrigger className="h-8 text-xs mt-1"><SelectValue placeholder="Origen..." /></SelectTrigger>
+                        <SelectContent>
+                          {warehouses.map(w => (
+                            <SelectItem key={w.id} value={w.id} className="text-xs">{w.name}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div>
+                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Entra a (Sala de Venta / Dest.)</Label>
+                      <Select value={qtDestWh} onValueChange={setQtDestWh}>
+                        <SelectTrigger className="h-8 text-xs mt-1"><SelectValue placeholder="Destino..." /></SelectTrigger>
+                        <SelectContent>
+                          {warehouses.map(w => (
+                            <SelectItem key={w.id} value={w.id} className="text-xs">{w.name}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-[10px] font-bold uppercase text-muted-foreground">Buscar Producto (SKU o Nombre)</Label>
+                    <Input
+                      value={qtSkuSearch}
+                      onChange={(e) => setQtSkuSearch(e.target.value.toUpperCase())}
+                      placeholder="Escribe nombre o SKU para filtrar..."
+                      className="h-8 text-xs font-semibold uppercase"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div className="col-span-2">
+                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Producto Seleccionado *</Label>
+                      <Select value={qtSku} onValueChange={setQtSku}>
+                        <SelectTrigger className="h-8 text-xs mt-1"><SelectValue placeholder="Elegir producto..." /></SelectTrigger>
+                        <SelectContent className="max-h-48">
+                          {inventory
+                            .filter((p) => {
+                              const q = qtSkuSearch.trim().toLowerCase();
+                              if (!q) return true;
+                              return (
+                                String(p.sku || '').toLowerCase().includes(q) ||
+                                String(p.name || '').toLowerCase().includes(q)
+                              );
+                            })
+                            .slice(0, 120)
+                            .map(p => (
+                              <SelectItem key={p.sku} value={p.sku} className="text-xs">
+                                {p.sku} — {p.name}
+                              </SelectItem>
+                            ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div>
+                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Cantidad *</Label>
+                      <Input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={qtQty}
+                        onChange={e => setQtQty(e.target.value)}
+                        className="h-8 text-xs font-mono font-bold mt-1"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-[10px] font-bold uppercase text-muted-foreground">Prioridad en Mi Buzón</Label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setQtPriority('URGENTE')}
+                        className={`h-8 rounded-xl text-[11px] font-black border transition-all ${
+                          qtPriority === 'URGENTE'
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-muted/40 text-muted-foreground border-border'
+                        }`}
+                      >
+                        URGENTE (Timbre Bodega)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQtPriority('NORMAL')}
+                        className={`h-8 rounded-xl text-[11px] font-bold border transition-all ${
+                          qtPriority === 'NORMAL'
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-muted/40 text-muted-foreground border-border'
+                        }`}
+                      >
+                        Normal (Reposición)
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-[10px] font-bold uppercase text-muted-foreground">Nota para Bodega (opc.)</Label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        'Cliente esperando en mostrador',
+                        'Reposición de Sala de Venta',
+                        'Urgente para facturar hoy',
+                      ].map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() => setQtNotes(chip)}
+                          className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-muted hover:bg-accent border border-border text-muted-foreground hover:text-foreground"
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+                    <Input
+                      value={qtNotes}
+                      onChange={e => setQtNotes(e.target.value)}
+                      placeholder="Ej. Cliente esperando en mostrador..."
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                </div>
+                <DialogFooter className="px-5 py-3 border-t border-border/60 bg-muted/20 shrink-0 flex flex-row justify-end gap-2">
+                  <Button type="button" variant="outline" onClick={() => setIsQuickTransferOpen(false)} className="h-8 rounded-xl text-xs">
+                    Cancelar
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={sendingQuickTransfer}
+                    onClick={handleSubmitQuickTransfer}
+                    className="h-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold gap-1"
+                  >
+                    {sendingQuickTransfer ? <Loader2 size={12} className="animate-spin" /> : null}
+                    Enviar Solicitud a Bodega
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
           </TabsContent>
 
           {/* TAB AJUSTES Y DEVOLUCIONES (Rediseñado estilo POS con control por unidad y descuento unitario) */}
