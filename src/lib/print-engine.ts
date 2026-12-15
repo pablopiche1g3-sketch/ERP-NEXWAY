@@ -481,6 +481,8 @@ export function buildInvoiceDocumentHtml(params: {
   fecEmi?: string;
   horEmi?: string;
   ambiente?: string;
+  isContingency?: boolean;
+  contingencyReason?: string;
 }): string {
   const { branding, paperSize } = params;
   const nowSv = new Date();
@@ -533,14 +535,17 @@ export function buildInvoiceDocumentHtml(params: {
     `DTE-${isCcf ? '03' : '01'}-M001P001-${String(params.correlative || '000001').replace(/\D/g, '').padStart(15, '0').slice(-15)}`
   ).toUpperCase();
   const ambienteCode = params.ambiente === '01' ? '01' : '00';
+  const isContingencyDoc = Boolean(params.isContingency);
   const rawSello = params.selloRecibido || params.selloRecepcion || '';
-  const selloRec = (
-    rawSello && rawSello.length >= 12
-      ? rawSello
-      : `${nowSv.getFullYear()}${codGen.replace(/-/g, '').slice(0, 36)}`
-  )
-    .slice(0, 40)
-    .toUpperCase();
+  const selloRec = isContingencyDoc
+    ? 'PENDIENTE (EMITIDO EN CONTINGENCIA MH)'
+    : (
+        rawSello && rawSello.length >= 12
+          ? rawSello
+          : `${nowSv.getFullYear()}${codGen.replace(/-/g, '').slice(0, 36)}`
+      )
+        .slice(0, 40)
+        .toUpperCase();
   const officialQrUrl = `https://admin.factura.gob.sv/consultaPublica?ambiente=${ambienteCode}&codGen=${encodeURIComponent(codGen)}&fechaEmi=${encodeURIComponent(svDateYmd)}`;
 
   if (branding.visualTemplate?.enabled) {
@@ -843,12 +848,21 @@ export function buildInvoiceDocumentHtml(params: {
             <img src="${qrImgUrl}" alt="QR DTE" />
           </div>
           <div class="meta-col right">
-            <div><strong>Modelo de Facturación:</strong> Previo</div>
-            <div><strong>Tipo de Transmisión:</strong> Normal</div>
+            <div><strong>Modelo de Facturación:</strong> ${isContingencyDoc ? 'Diferido (Contingencia)' : 'Previo'}</div>
+            <div><strong>Tipo de Transmisión:</strong> ${isContingencyDoc ? 'Por Contingencia' : 'Normal'}</div>
             <div><strong>Fecha y Hora de Generación:</strong> <span class="mono">${esc(dateStr)}</span></div>
             <div><strong>Correlativo Interno:</strong> <span class="mono">${esc(params.correlative)}</span></div>
           </div>
         </div>
+        ${
+          isContingencyDoc
+            ? `<div style="margin:0 0 10px 0;padding:7px 10px;border:1.5px dashed #d97706;background:#fffbeb;color:#92400e;border-radius:8px;font-size:10px;line-height:1.35;">
+                <strong>⚠ DOCUMENTO EMITIDO EN CONTINGENCIA MH (MODELO DIFERIDO):</strong>
+                Este documento se entrega sin Sello de Recepción debido a contingencia operativa${params.contingencyReason ? ` (${esc(params.contingencyReason)})` : ''}.
+                Será transmitido al Ministerio de Hacienda con este mismo Código de Generación al restablecer el servicio (Reglamento MH: 24h Evento + 72h DTE).
+              </div>`
+            : ''
+        }
 
         <div class="twin-grid">
           <div class="party-wrap">

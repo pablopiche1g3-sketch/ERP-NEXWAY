@@ -92,6 +92,10 @@ export interface BuildDteSaleInput {
   ambiente?: '00' | '01';
   codEstableMH?: string;
   codPuntoVentaMH?: string;
+  contingency?: {
+    tipoContingencia: 1 | 2 | 3 | 4 | 5;
+    motivoContin?: string | null;
+  } | null;
 }
 
 function r2(n: number): number {
@@ -383,6 +387,14 @@ export function buildOfficialDteJson(input: BuildDteSaleInput) {
         };
       })();
 
+  const isContingency = Boolean(input.contingency && input.contingency.tipoContingencia);
+  const tipoModelo = isContingency ? 2 : 1;
+  const tipoOperacion = isContingency ? 2 : 1;
+  const tipoContingencia = isContingency ? input.contingency!.tipoContingencia : null;
+  const motivoContin = isContingency
+    ? (input.contingency!.motivoContin || 'Contingencia operativa declarada').trim().slice(0, 150)
+    : null;
+
   return {
     identificacion: {
       version,
@@ -390,10 +402,10 @@ export function buildOfficialDteJson(input: BuildDteSaleInput) {
       tipoDte,
       numeroControl,
       codigoGeneracion,
-      tipoModelo: 1,
-      tipoOperacion: 1,
-      tipoContingencia: null,
-      motivoContin: null,
+      tipoModelo,
+      tipoOperacion,
+      tipoContingencia,
+      motivoContin,
       fecEmi,
       horEmi,
       tipoMoneda: 'USD',

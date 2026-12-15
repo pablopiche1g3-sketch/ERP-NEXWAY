@@ -30,29 +30,66 @@ export interface OfflineSaleRecord {
   createdAt: string;
   status: 'PENDING_SYNC' | 'SYNCED' | 'FAILED_SYNC';
   syncError?: string;
+  /** Datos DTE diferido en Modo Contingencia MH (tipoModelo=2, tipoOperacion=2) */
+  codigoGeneracion?: string;
+  numeroControl?: string;
+  tipoContingencia?: 1 | 2 | 3 | 4 | 5;
+  motivoContingencia?: string;
+  dteJson?: any;
 }
 
 const OFFLINE_QUEUE_KEY = 'nexway_offline_sales_queue';
 const OFFLINE_CATALOG_KEY = 'nexway_offline_catalog_cache';
 
 /**
- * Guarda el catálogo de productos localmente en localStorage para que el cajero
- * pueda buscar y agregar al carrito aun si se corta la conexión a internet.
+ * Guarda el catálogo de productos, existencias por bodega y ubicaciones/pasillos
+ * en localStorage para que POS (/billing) y Logística (/logistica) puedan seguir
+ * operando y consultando existencias aun si se corta la conexión a internet.
  */
-export function cacheOfflineCatalog(products: any[], stockMap: Record<string, number>): void {
+export function cacheOfflineCatalog(
+  products: any[],
+  stockMap: Record<string, number>,
+  warehouses?: any[]
+): void {
   if (typeof window === 'undefined') return;
   try {
+    let existingWarehouses: any[] = [];
+    if (!warehouses) {
+      try {
+        const prevRaw = localStorage.getItem(OFFLINE_CATALOG_KEY);
+        if (prevRaw) {
+          const prevParsed = JSON.parse(prevRaw);
+          if (Array.isArray(prevParsed?.warehouses)) {
+            existingWarehouses = prevParsed.warehouses;
+          }
+        }
+      } catch {}
+    }
+
     const payload = {
       timestamp: Date.now(),
-      products: (products || []).map(p => ({
-        id: p.id || p.sku,
-        sku: p.sku,
-        name: p.name,
-        price: Number(p.price || 0),
-        category: p.category,
-        brand: p.brand
-      })),
-      stockMap: stockMap || {}
+      products: (products || []).map(p => {
+        const qty =
+          p.quantity !== undefined && p.quantity !== null
+            ? Number(p.quantity)
+            : Number(stockMap?.[p.sku] ?? 0);
+        return {
+          id: p.id || p.sku,
+          sku: p.sku,
+          name: p.name,
+          price: Number(p.price || 0),
+          cost: Number(p.cost || 0),
+          category: p.category || 'General',
+          brand: p.brand || '',
+          location: p.location || '',
+          unit: p.unit || 'Unidad',
+          min_stock: Number(p.min_stock || 0),
+          quantity: qty,
+          bodegas: p.bodegas && typeof p.bodegas === 'object' ? { ...p.bodegas } : {}
+        };
+      }),
+      stockMap: stockMap || {},
+      warehouses: Array.isArray(warehouses) ? warehouses : existingWarehouses
     };
     localStorage.setItem(OFFLINE_CATALOG_KEY, JSON.stringify(payload));
   } catch (err) {
@@ -61,20 +98,100 @@ export function cacheOfflineCatalog(products: any[], stockMap: Record<string, nu
 }
 
 /**
- * Recupera el catálogo offline guardado localmente
+ * Recupera el catálogo offline guardado localmente (con existencias y bodegas)
  */
-export function getOfflineCatalog(): { products: any[]; stockMap: Record<string, number> } {
-  if (typeof window === 'undefined') return { products: [], stockMap: {} };
+export function getOfflineCatalog(): {
+  products: any[];
+  stockMap: Record<string, number>;
+  warehouses: any[];
+  timestamp: number | null;
+} {
+  if (typeof window === 'undefined') {
+    return { products: [], stockMap: {}, warehouses: [], timestamp: null };
+  }
   try {
     const raw = localStorage.getItem(OFFLINE_CATALOG_KEY);
-    if (!raw) return { products: [], stockMap: {} };
+    if (!raw) return { products: [], stockMap: {}, warehouses: [], timestamp: null };
     const parsed = JSON.parse(raw);
+    const stockMap: Record<string, number> = parsed.stockMap || {};
+    const products = (parsed.products || []).map((p: any) => ({
+      ...p,
+      quantity:
+        p.quantity !== undefined && p.quantity !== null
+          ? Number(p.quantity)
+          : Number(stockMap[p.sku] ?? 0),
+      bodegas: p.bodegas && typeof p.bodegas === 'object' ? p.bodegas : {}
+    }));
     return {
-      products: parsed.products || [],
-      stockMap: parsed.stockMap || {}
+      products,
+      stockMap,
+      warehouses: Array.isArray(parsed.warehouses) ? parsed.warehouses : [],
+      timestamp: typeof parsed.timestamp === 'number' ? parsed.timestamp : null
     };
   } catch {
-    return { products: [], stockMap: {} };
+    return { products: [], stockMap: {}, warehouses: [], timestamp: null };
+  }
+}
+
+/**
+ * Descuenta existencias localmente en la caché offline tras una venta en contingencia
+ * (protección anti-sobreventa mientras no hay conexión a Supabase).
+ */
+export function deductOfflineCatalogStock(
+  items: Array<{ sku: string; quantity: number }>,
+  warehouseName?: string | null
+): void {
+  if (typeof window === 'undefined' || !items || items.length === 0) return;
+  try {
+    const raw = localStorage.getItem(OFFLINE_CATALOG_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    const stockMap: Record<string, number> = { ...(parsed.stockMap || {}) };
+    const deductBySku: Record<string, number> = {};
+
+    items.forEach((it) => {
+      const key = String(it.sku || '').trim();
+      if (!key) return;
+      deductBySku[key] = (deductBySku[key] || 0) + (Number(it.quantity) || 0);
+    });
+
+    const products = (parsed.products || []).map((p: any) => {
+      const soldQty = deductBySku[String(p.sku || '').trim()] || 0;
+      if (soldQty <= 0) return p;
+
+      const currentQty =
+        p.quantity !== undefined && p.quantity !== null
+          ? Number(p.quantity)
+          : Number(stockMap[p.sku] ?? 0);
+      const nextQty = Math.max(0, Number((currentQty - soldQty).toFixed(4)));
+      stockMap[p.sku] = nextQty;
+
+      const nextBodegas = p.bodegas && typeof p.bodegas === 'object' ? { ...p.bodegas } : {};
+      if (warehouseName && typeof nextBodegas[warehouseName] === 'number') {
+        nextBodegas[warehouseName] = Math.max(
+          0,
+          Number((nextBodegas[warehouseName] - soldQty).toFixed(4))
+        );
+      }
+
+      return {
+        ...p,
+        quantity: nextQty,
+        bodegas: nextBodegas
+      };
+    });
+
+    localStorage.setItem(
+      OFFLINE_CATALOG_KEY,
+      JSON.stringify({
+        ...parsed,
+        products,
+        stockMap
+      })
+    );
+    window.dispatchEvent(new Event('nexway:offline-stock-updated'));
+  } catch (err) {
+    console.warn('No se pudo descontar stock local en caché offline:', err);
   }
 }
 
@@ -274,6 +391,10 @@ export async function syncOfflineSalesQueue(): Promise<{ synced: number; remaini
     localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(finalQueue));
   } catch (e) {
     console.error('Error al actualizar cola offline en localStorage:', e);
+  }
+
+  if (syncedCount > 0 && typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('nexway:inventory-updated'));
   }
 
   return {

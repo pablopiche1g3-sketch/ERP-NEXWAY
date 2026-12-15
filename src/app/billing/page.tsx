@@ -111,6 +111,7 @@ import {
 import {
   cacheOfflineCatalog,
   getOfflineCatalog,
+  deductOfflineCatalogStock,
   getOfflineSalesQueue,
   enqueueOfflineSale,
   syncOfflineSalesQueue,
@@ -143,9 +144,24 @@ import { DteEmailSimulationModal, type DteEmailSalePayload } from '@/components/
 import {
   appendDteTransmission,
   buildOfficialDteJson,
+  loadDteTransmissions,
   loadHaciendaSandboxConfig,
   transmitDteViaSandbox,
 } from '@/lib/hacienda-sandbox';
+import {
+  CONTINGENCY_CHANGED_EVENT,
+  MH_CONTINGENCY_TYPES,
+  MH_INVALIDATION_TYPES,
+  addDteToActiveContingencySession,
+  buildOfficialInvalidationEventJson,
+  closeContingencySessionLocal,
+  getActiveContingencySessionLocal,
+  openContingencySession,
+  transmitInvalidationEventToMh,
+  type DteContingencySession,
+  type MhContingencyCode,
+  type MhInvalidationType,
+} from '@/lib/dte/events-v2';
 import {
   CreditOverrideAuthorization,
   evaluateCustomerCreditStatus,
@@ -155,6 +171,7 @@ import {
   verifySecurityPin,
 } from '@/lib/credit-authorization';
 import { Textarea } from '@/components/ui/textarea';
+import { Switch } from '@/components/ui/switch';
 import { useStation } from './components/use-station';
 import { useTabs } from '@/hooks/use-tabs';
 import { useModuleConfig } from '@/supabase/use-module-config';
@@ -173,7 +190,16 @@ export default function BillingPage() {
   const [invalidatingSale, setInvalidatingSale] = useState<any | null>(null);
   const [invalidationReason, setInvalidationReason] = useState('');
   const [invalidationPin, setInvalidationPin] = useState('');
+  const [invalidationType, setInvalidationType] = useState<MhInvalidationType>(2);
+  const [invalidationReplacementUuid, setInvalidationReplacementUuid] = useState('');
+  const [invalidationRestoreStock, setInvalidationRestoreStock] = useState(true);
   const [isInvalidatingSubmitting, setIsInvalidatingSubmitting] = useState(false);
+
+  // Modo Contingencia MH (CAT-005, Modelo Diferido tipoModelo=2, tipoOperacion=2)
+  const [activeContingency, setActiveContingency] = useState<DteContingencySession | null>(null);
+  const [isContingencyDialogOpen, setIsContingencyDialogOpen] = useState(false);
+  const [contingencyCause, setContingencyCause] = useState<MhContingencyCode>(3);
+  const [contingencyReason, setContingencyReason] = useState('Falla en el suministro de servicio de Internet del emisor');
   const [paymentCorrectionReason, setPaymentCorrectionReason] = useState('');
   const [paymentCorrectionPin, setPaymentCorrectionPin] = useState('');
   const [ticketPrintCopies, setTicketPrintCopies] = useState<number>(() => {
@@ -1574,6 +1600,8 @@ export default function BillingPage() {
     ambiente?: '00' | '01';
     dteJson?: any | null;
     dteObservaciones?: string[];
+    isContingency?: boolean;
+    contingencyReason?: string;
   } | null>(null);
 
   // Estado para Simulación de Envío de Correo DTE
@@ -1609,31 +1637,46 @@ export default function BillingPage() {
     if (typeof window !== 'undefined') {
       setIsOnline(navigator.onLine);
       setOfflineQueue(getOfflineSalesQueue());
+      setActiveContingency(getActiveContingencySessionLocal());
+
+      const syncContingency = () => setActiveContingency(getActiveContingencySessionLocal());
 
       const handleOnline = () => {
         setIsOnline(true);
         toast({
           title: "Conexión Restablecida 🌐",
-          description: "La red está activa. Sincronizando ventas pendientes..."
+          description: "La red está activa. Sincronizando ventas pendientes y habilitando envío de Evento de Contingencia..."
         });
         triggerOfflineSync();
       };
 
       const handleOffline = () => {
         setIsOnline(false);
+        // Abrir automáticamente sesión de contingencia MH (causa 3: sin internet) si no hay una activa
+        if (!getActiveContingencySessionLocal()) {
+          openContingencySession({
+            tipoContingencia: 3,
+            motivoContingencia: 'Falla en el suministro de servicio de Internet del emisor',
+            nombreResponsable: user?.email || 'Operador POS',
+          })
+            .then(setActiveContingency)
+            .catch(() => {});
+        }
         toast({
           variant: "destructive",
-          title: "Modo Offline Activado ⚠️",
-          description: "Sin conexión a internet. Las ventas se guardarán localmente para no detener la caja."
+          title: "Modo Contingencia MH Activado ⚠️",
+          description: "Sin conexión a internet. Los DTE se emitirán en Modelo Diferido (Contingencia) para no detener la caja."
         });
       };
 
       window.addEventListener('online', handleOnline);
       window.addEventListener('offline', handleOffline);
+      window.addEventListener(CONTINGENCY_CHANGED_EVENT, syncContingency);
 
       return () => {
         window.removeEventListener('online', handleOnline);
         window.removeEventListener('offline', handleOffline);
+        window.removeEventListener(CONTINGENCY_CHANGED_EVENT, syncContingency);
       };
     }
   }, []);
@@ -1867,6 +1910,9 @@ export default function BillingPage() {
     setInvalidatingSale(sale);
     setInvalidationReason('');
     setInvalidationPin('');
+    setInvalidationType(2);
+    setInvalidationReplacementUuid('');
+    setInvalidationRestoreStock(true);
   };
 
   const confirmInvalidateSaleWithAudit = async () => {
@@ -1898,6 +1944,7 @@ export default function BillingPage() {
         authorizedBy = pinCheck.authorizedByName || pinCheck.authorizedByEmail || 'Encargado / Admin (PIN)';
       }
 
+      // 1. Marcar venta como CANCELADA en Supabase
       const { error } = await supabase
         .from('sales')
         .update({ status: 'CANCELADA' })
@@ -1905,15 +1952,162 @@ export default function BillingPage() {
 
       if (error) throw error;
 
+      // 2. Buscar transmisión DTE original y perfil de empresa para armar Evento Oficial MH v2
+      const [allTxs, compCfgRes, mhCfg] = await Promise.all([
+        loadDteTransmissions().catch(() => []),
+        supabase.from('system_config').select('value').eq('key', 'company_profile').maybeSingle(),
+        loadHaciendaSandboxConfig().catch(() => ({ ambiente: '00' as const })),
+      ]);
+
+      const matchedTx = allTxs.find(
+        (t) =>
+          (t.saleId && t.saleId === invalidatingSale.id) ||
+          (t.correlative && t.correlative === invalidatingSale.correlative)
+      );
+
+      const saleTotal = Number(invalidatingSale.total || 0);
+      const saleNet = Number((saleTotal / 1.13).toFixed(2));
+      const saleIva = Number((saleTotal - saleNet).toFixed(2));
+      const tipoDte = String(invalidatingSale.docType || '').toUpperCase().includes('CCF') ? '03' : '01';
+
+      // 3. Reversión Contable Automática (Partida Doble en Libro Diario)
+      let accountingReversed = false;
+      try {
+        const pmLower = String(invalidatingSale.paymentMethod || '').toLowerCase();
+        const creditAccountCode = pmLower.includes('cred')
+          ? '1103'
+          : pmLower.includes('tarj') || pmLower.includes('trans')
+          ? '1102'
+          : '1101';
+        const creditAccountName =
+          creditAccountCode === '1103'
+            ? 'Cuentas por Cobrar Clientes'
+            : creditAccountCode === '1102'
+            ? 'Bancos e Instituciones Financieras'
+            : 'Efectivo y Equivalentes de Efectivo';
+
+        await postDoubleEntryJournal({
+          description: `Reversión por Invalidación DTE [${invalidatingSale.correlative}] · ${invalidatingSale.customer || 'Consumidor Final'} (${cleanReason})`,
+          amount: saleTotal,
+          type: 'Avanzado',
+          branchId: activeBranchId || null,
+          lines: [
+            { account_code: '4101', account_name: 'Ventas de Mercadería Gravadas', debit: saleNet, credit: 0 },
+            { account_code: '2102', account_name: 'IVA Débito Fiscal (13%)', debit: saleIva, credit: 0 },
+            { account_code: creditAccountCode, account_name: creditAccountName, debit: 0, credit: saleTotal },
+          ],
+        });
+        accountingReversed = true;
+      } catch (revErr) {
+        console.warn('No se pudo generar contrapartida de invalidación:', revErr);
+      }
+
+      // 4. Reingreso de Mercadería a Bodega + Kárdex (si está habilitado)
+      let stockRestored = false;
+      if (invalidationRestoreStock && warehouses.length > 0) {
+        try {
+          const { data: sItems } = await supabase
+            .from('sales_items')
+            .select('sku, quantity, price')
+            .eq('sale_id', invalidatingSale.id);
+
+          const targetWh = warehouses[0];
+          if (Array.isArray(sItems) && sItems.length > 0 && targetWh?.id) {
+            for (const it of sItems) {
+              const qty = Number(it.quantity || 0);
+              if (!it.sku || qty <= 0) continue;
+              const { data: stRow } = await supabase
+                .from('inventory_stock')
+                .select('quantity')
+                .eq('sku', it.sku)
+                .eq('warehouse_id', targetWh.id)
+                .maybeSingle();
+              const nextQty = Number(stRow?.quantity || 0) + qty;
+              await supabase
+                .from('inventory_stock')
+                .upsert(
+                  { sku: it.sku, warehouse_id: targetWh.id, quantity: nextQty },
+                  { onConflict: 'sku,warehouse_id' }
+                );
+              await supabase.from('kardex').insert({
+                sku: it.sku,
+                movement_type: 'INVALIDACION_DTE',
+                location: targetWh.name || 'Bodega',
+                document_ref: `INV-${invalidatingSale.correlative}`,
+                qty_in: qty,
+                qty_out: 0,
+                balance: nextQty,
+                unit_cost: Number(it.price || 0),
+              });
+            }
+            stockRestored = true;
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new Event('nexway:inventory-updated'));
+            }
+          }
+        } catch (stErr) {
+          console.warn('No se pudo reingresar stock por invalidación:', stErr);
+        }
+      }
+
+      // 5. Construir y Transmitir Evento Oficial de Invalidación v2 a MH (/fesv/anulardte)
+      const invEventJson = buildOfficialInvalidationEventJson({
+        ambiente: mhCfg.ambiente === '01' ? '01' : '00',
+        company: compCfgRes?.data?.value || null,
+        originalDte: {
+          tipoDte,
+          codigoGeneracion:
+            matchedTx?.codigoGeneracion ||
+            invalidatingSale.codigo_generacion ||
+            `00000000-0000-4000-A000-${String(invalidatingSale.id || '').replace(/[^A-Fa-f0-9]/g, '').padStart(12, '0').slice(-12)}`.toUpperCase(),
+          selloRecibido: matchedTx?.selloRecibido || null,
+          numeroControl:
+            matchedTx?.numeroControl ||
+            `DTE-${tipoDte}-M001P001-${String(invalidatingSale.correlative || '000001').replace(/\D/g, '').padStart(15, '0').slice(-15)}`,
+          fecEmi: String(invalidatingSale.timestamp || invalidatingSale.created_at || new Date().toISOString()).slice(0, 10),
+          montoIva: saleIva,
+          codigoGeneracionR: invalidationReplacementUuid.trim() || null,
+          customerName: invalidatingSale.customer || 'Consumidor Final',
+          customerDocType: tipoDte === '03' ? '36' : '13',
+          customerDocNum: invalidatingSale.nit || invalidatingSale.nrc || '000000000',
+          customerEmail: invalidatingSale.customerEmail || 'cliente@correo.sv',
+        },
+        motivo: {
+          tipoAnulacion: invalidationType,
+          motivoAnulacion: cleanReason,
+          nombreResponsable: authorizedBy,
+          tipDocResponsable: '13',
+          numDocResponsable: '000000000',
+          nombreSolicita: invalidatingSale.customer || 'Cliente',
+          tipDocSolicita: tipoDte === '03' ? '36' : '13',
+          numDocSolicita: invalidatingSale.nit || '000000000',
+        },
+      });
+
+      const mhInvRes = await transmitInvalidationEventToMh({
+        eventJson: invEventJson,
+        originalCorrelative: invalidatingSale.correlative || String(invalidatingSale.id).slice(0, 8),
+        total: saleTotal,
+        accountingReversed,
+        stockRestored,
+        authorizedBy,
+        createdBy: user?.email || 'Cajero',
+      });
+
       await logAuditEvent({
         module: 'FACTURACION',
         action: 'VENTA_INVALIDADA',
         entity: invalidatingSale.correlative || String(invalidatingSale.id).slice(0, 8),
-        summary: `Invalidación de ${invalidatingSale.docType || 'DTE'} ${invalidatingSale.correlative} · Cliente: ${invalidatingSale.customer || 'Consumidor Final'} · Monto: $${Number(invalidatingSale.total || 0).toFixed(2)}`,
+        summary: `Invalidación MH (Tipo ${invalidationType}) de ${invalidatingSale.docType || 'DTE'} ${invalidatingSale.correlative} · Sello MH: ${mhInvRes.record.selloRecibido || 'PEND'} · Contab: ${accountingReversed ? 'Reversada' : 'Manual'} · Stock: ${stockRestored ? 'Reingresado' : 'Sin cambio'}`,
         userEmail: user?.email || 'Cajero',
         severity: 'CRITICAL',
         metadata: {
           reason: cleanReason,
+          tipoAnulacion: invalidationType,
+          replacementUuid: invalidationReplacementUuid.trim() || null,
+          selloInvalidacionMH: mhInvRes.record.selloRecibido,
+          accountingReversed,
+          stockRestored,
           authorizedBy,
           customer: invalidatingSale.customer,
           total: invalidatingSale.total,
@@ -1922,12 +2116,13 @@ export default function BillingPage() {
       });
 
       toast({
-        title: 'Venta Invalidada y Auditada',
-        description: `Documento ${invalidatingSale.correlative} marcado como CANCELADA y guardado en Bitácora.`,
+        title: mhInvRes.ok ? 'DTE Invalidado ante MH ✓' : 'Venta Cancelada (Revisar Evento MH)',
+        description: `${mhInvRes.message}${accountingReversed ? ' · Partida contable reversada' : ''}${stockRestored ? ' · Stock reingresado' : ''}.`,
       });
       setInvalidatingSale(null);
       setInvalidationReason('');
       setInvalidationPin('');
+      setInvalidationReplacementUuid('');
       await loadBillingData();
     } catch (err: any) {
       console.error('Error al invalidar:', err);
@@ -2163,7 +2358,7 @@ export default function BillingPage() {
         supabase.from('journal').select('*').eq('type', 'Ingreso').order('created_at', { ascending: false }).limit(200),
         supabase.from('system_config').select('value').eq('key', 'cash_config').maybeSingle(),
         supabase.from('transfers').select('*').in('status', ['PETICION', 'ENVIADO']).limit(50),
-        supabase.from('inventory').select('*').limit(50),
+        supabase.from('inventory').select('*').limit(1000),
         supabase.from('system_config').select('value').eq('key', 'bank_accounts_registry').maybeSingle(),
         supabase.from('system_config').select('value').eq('key', 'sales_payment_metadata').maybeSingle()
       ]);
@@ -2295,7 +2490,12 @@ export default function BillingPage() {
             id: item.sku,
             sku: item.sku,
             name: item.name,
-            category: item.category,
+            category: item.category || 'General',
+            brand: item.brand || '',
+            location: item.location || '',
+            unit: item.unit || 'Unidad',
+            min_stock: Number(item.min_stock || 0),
+            cost: parseFloat(item.cost) || 0,
             price: parseFloat(item.price) || 0,
             quantity: filteredQty,
             bodegas: bodegasMap
@@ -2305,7 +2505,7 @@ export default function BillingPage() {
         try {
           const sMap: Record<string, number> = {};
           mappedInit.forEach(p => { sMap[p.sku] = p.quantity; });
-          cacheOfflineCatalog(mappedInit, sMap);
+          cacheOfflineCatalog(mappedInit, sMap, whData);
         } catch {}
       }
 
@@ -2315,6 +2515,16 @@ export default function BillingPage() {
       const offlineCat = getOfflineCatalog();
       if (offlineCat.products.length > 0) {
         setInventory(offlineCat.products);
+        if (offlineCat.warehouses.length > 0) {
+          setWarehouses(prev => (prev.length > 0 ? prev : offlineCat.warehouses));
+        }
+        const snapHour = offlineCat.timestamp
+          ? new Date(offlineCat.timestamp).toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit' })
+          : '';
+        toast({
+          title: 'Catálogo Offline Activo ⚡',
+          description: `Cargados ${offlineCat.products.length} productos desde copia local${snapHour ? ` (${snapHour})` : ''}.`,
+        });
       }
     } finally {
       setLoadingData(false);
@@ -3650,8 +3860,56 @@ export default function BillingPage() {
           .then(() => {});
       }
 
-      // --- RUTA DE CONTINGENCIA OFFLINE SI NO HAY RED ---
-      if (typeof window !== 'undefined' && !navigator.onLine) {
+      // --- RUTA DE CONTINGENCIA MH (MODELO DIFERIDO) SI NO HAY RED O MODO CONTINGENCIA ESTÁ ACTIVO ---
+      const isInContingencyFlow =
+        (typeof window !== 'undefined' && !navigator.onLine) || Boolean(activeContingency);
+      if (isInContingencyFlow) {
+        const contCode: MhContingencyCode = activeContingency?.tipoContingencia || 3;
+        const contReason =
+          activeContingency?.motivoContingencia ||
+          'Falla en el suministro de servicio de Internet del emisor';
+
+        // Construir DTE diferido oficial (tipoModelo=2, tipoOperacion=2, tipoContingencia=1..5)
+        const deferredDteJson = buildOfficialDteJson({
+          correlative,
+          docType: docType === 'CCF' ? 'CCF' : 'FACTURA',
+          total: totalCart,
+          ivaRete1: ivaRetention1 || 0,
+          paymentMethod,
+          items: cart.map((i) => ({
+            sku: i.sku,
+            name: i.name,
+            quantity: Number(i.quantity) || 1,
+            unitPrice: Number(i.price) || 0,
+          })),
+          customer: selectedCust
+            ? {
+                name: selectedCust.name,
+                nit: selectedCust.nit,
+                nrc: selectedCust.nrc,
+                dui: selectedCust.dui,
+                giro: selectedCust.giro,
+                departamento: selectedCust.departamento,
+                municipio: selectedCust.municipio,
+                distrito: selectedCust.distrito,
+                address: selectedCust.address,
+                phone: selectedCust.phone,
+                email: customerEmail || selectedCust.email,
+              }
+            : {
+                name: customerName || 'Consumidor Final',
+                email: customerEmail || cashConfig?.catchAllEmail || 'cliente@correo.sv',
+              },
+          ambiente: '00',
+          contingency: {
+            tipoContingencia: contCode,
+            motivoContin: contReason,
+          },
+        });
+
+        const deferredCodGen = deferredDteJson.identificacion.codigoGeneracion;
+        const deferredNumControl = deferredDteJson.identificacion.numeroControl;
+
         enqueueOfflineSale({
           correlative,
           docType: isPreFacturaOnly ? 'PRE_FACTURA' : docType,
@@ -3674,10 +3932,54 @@ export default function BillingPage() {
           stationName: activeStation?.name || null,
           branchId: activeBranchId || null,
           warehouseId: deductWh?.id || null,
-          warehouseName: deductWh?.name || null
+          warehouseName: deductWh?.name || null,
+          codigoGeneracion: deferredCodGen,
+          numeroControl: deferredNumControl,
+          tipoContingencia: contCode,
+          motivoContingencia: contReason,
+          dteJson: deferredDteJson,
         });
 
+        const updatedSession = addDteToActiveContingencySession({
+          id: `cdte_${Date.now()}`,
+          correlative,
+          tipoDoc: docType === 'CCF' ? '03' : '01',
+          codigoGeneracion: deferredCodGen,
+          numeroControl: deferredNumControl,
+          customerName: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
+          customerEmail: customerEmail || selectedCustomer?.email || '',
+          total: totalCart,
+          createdAt: new Date().toISOString(),
+          dteJson: deferredDteJson,
+          status: 'PENDIENTE_EVENTO',
+        });
+        setActiveContingency(updatedSession);
         setOfflineQueue(getOfflineSalesQueue());
+
+        // Descuento local inmediato anti-sobreventa (RAM + caché offline)
+        const soldItemsForDeduct = cart.map(i => ({
+          sku: i.sku,
+          quantity: Number(i.quantity) || 1
+        }));
+        deductOfflineCatalogStock(soldItemsForDeduct, deductWh?.name || null);
+        const soldBySku: Record<string, number> = {};
+        soldItemsForDeduct.forEach(it => {
+          const k = String(it.sku || '').trim();
+          if (k) soldBySku[k] = (soldBySku[k] || 0) + it.quantity;
+        });
+        const whKey = deductWh?.name || null;
+        setInventory(prev =>
+          prev.map(p => {
+            const sold = soldBySku[String(p.sku || '').trim()] || 0;
+            if (sold <= 0) return p;
+            const nextQty = Math.max(0, Number(((Number(p.quantity) || 0) - sold).toFixed(4)));
+            const nextBodegas = p.bodegas ? { ...p.bodegas } : {};
+            if (whKey && typeof nextBodegas[whKey] === 'number') {
+              nextBodegas[whKey] = Math.max(0, Number((nextBodegas[whKey] - sold).toFixed(4)));
+            }
+            return { ...p, quantity: nextQty, bodegas: nextBodegas };
+          })
+        );
 
         const cashVal = parseFloat(cashReceived) || totalCart;
         const changeVal = Math.max(0, cashVal - totalCart);
@@ -3697,12 +3999,19 @@ export default function BillingPage() {
           customerNrc: selectedCustomer?.nrc,
           customerGiro: selectedCustomer?.giro,
           customerAddress: selectedCustomer?.address,
+          codigoGeneracion: deferredCodGen,
+          numeroControl: deferredNumControl,
+          selloRecibido: '',
+          fecEmi: deferredDteJson.identificacion.fecEmi,
+          horEmi: deferredDteJson.identificacion.horEmi,
+          isContingency: true,
+          contingencyReason: contReason,
           items: [...cart]
         });
 
         toast({
-          title: "Venta Guardada Localmente (Modo Offline) ⚡",
-          description: `Comprobante ${correlative} emitido. Se sincronizará automáticamente al regresar la conexión.`
+          title: "DTE Emitido en Contingencia MH (Modelo Diferido) ⚡",
+          description: `Comprobante ${correlative} (${deferredCodGen.slice(0, 8)}...) guardado en sesión de contingencia. Transmite el Evento al volver la conexión (24h).`
         });
 
         setCart([]);
@@ -5321,13 +5630,22 @@ export default function BillingPage() {
             )}
           </div>
 
-          {/* Indicador de Conectividad y Cola Offline */}
+          {/* Indicador de Conectividad, Modo Contingencia MH y Cola Offline */}
           <div className="flex items-center gap-2">
-            {!isOnline ? (
-              <Badge variant="destructive" className="h-8 px-2.5 flex items-center gap-1.5 text-[11px] font-black uppercase rounded-lg shadow-sm animate-pulse">
+            {!isOnline || activeContingency ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                onClick={() => setIsContingencyDialogOpen(true)}
+                className="h-8 px-2.5 flex items-center gap-1.5 text-[11px] font-black uppercase rounded-lg shadow-sm animate-pulse"
+                title="Gestionar sesión activa de Contingencia MH"
+              >
                 <WifiOff size={14} />
-                <span>OFFLINE (CONTINGENCIA)</span>
-              </Badge>
+                <span>
+                  CONTINGENCIA MH ({activeContingency?.dtes?.length || offlineQueue.length} DTE)
+                </span>
+              </Button>
             ) : offlineQueue.length > 0 ? (
               <Button
                 variant="outline"
@@ -5350,10 +5668,15 @@ export default function BillingPage() {
                 )}
               </Button>
             ) : (
-              <span className="hidden md:inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold px-2 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/20">
+              <button
+                type="button"
+                onClick={() => setIsContingencyDialogOpen(true)}
+                className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 font-semibold px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/20 transition-colors"
+                title="Conexión activa · Clic si necesitas activar Modo Contingencia MH manualmente"
+              >
                 <Wifi size={13} />
-                <span>Online</span>
-              </span>
+                <span className="hidden md:inline">Online · MH</span>
+              </button>
             )}
           </div>
 
@@ -7387,6 +7710,62 @@ export default function BillingPage() {
                   })()}
                   <div className="space-y-2">
                     <Label className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                      Tipo de Invalidación MH (Reglamento v2) *
+                    </Label>
+                    <Select
+                      value={String(invalidationType)}
+                      onValueChange={(v) => {
+                        const t = Number(v) as MhInvalidationType;
+                        setInvalidationType(t);
+                        if (t === 1) setInvalidationRestoreStock(false);
+                        if (t === 2) setInvalidationRestoreStock(true);
+                      }}
+                    >
+                      <SelectTrigger className="h-9 rounded-xl text-xs font-bold">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {MH_INVALIDATION_TYPES.map((opt) => (
+                          <SelectItem key={opt.code} value={String(opt.code)} className="text-xs">
+                            {opt.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-[10.5px] text-muted-foreground">
+                      {MH_INVALIDATION_TYPES.find((o) => o.code === invalidationType)?.hint}
+                    </p>
+                  </div>
+
+                  {(invalidationType === 1 || invalidationType === 3) && (
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                        Código de Generación de Reemplazo (UUID · Opcional/MH)
+                      </Label>
+                      <Input
+                        value={invalidationReplacementUuid}
+                        onChange={(e) => setInvalidationReplacementUuid(e.target.value.toUpperCase())}
+                        placeholder="Ej. 46E8BEC7-804A-4BE1-91F6-445DEB6E184E"
+                        className="h-9 rounded-xl font-mono text-xs uppercase"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-muted/35 border border-border">
+                    <div>
+                      <p className="text-xs font-bold text-foreground">Reingresar mercadería a inventario (Kárdex)</p>
+                      <p className="text-[10px] text-muted-foreground">
+                        Además se generará automáticamente la contrapartida contable en Libro Diario y el Evento MH (/fesv/anulardte).
+                      </p>
+                    </div>
+                    <Switch
+                      checked={invalidationRestoreStock}
+                      onCheckedChange={setInvalidationRestoreStock}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
                       Motivo / Justificación de Invalidación *
                     </Label>
                     <Textarea
@@ -7426,6 +7805,130 @@ export default function BillingPage() {
                     {isInvalidatingSubmitting ? 'Registrando...' : 'Confirmar Invalidación'}
                   </Button>
                 </DialogFooter>
+              </DialogContent>
+            </Dialog>
+
+            {/* Modal de Control de Modo Contingencia MH (CAT-005 · 24h Evento / 72h DTEs) */}
+            <Dialog open={isContingencyDialogOpen} onOpenChange={setIsContingencyDialogOpen}>
+              <DialogContent className="max-w-md rounded-2xl border shadow-xl">
+                <DialogHeader>
+                  <DialogTitle className="text-base font-black flex items-center gap-2 text-amber-600 dark:text-amber-400">
+                    <WifiOff size={18} />
+                    Modo Contingencia MH (Reglamento 24h / 72h)
+                  </DialogTitle>
+                  <DialogDescription className="text-xs">
+                    Activa el Modelo Diferido (tipoModelo=2, tipoOperacion=2) si cae Internet, la energía o el portal de Hacienda, sin detener la caja.
+                  </DialogDescription>
+                </DialogHeader>
+
+                {activeContingency ? (
+                  <div className="space-y-3 py-2">
+                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs space-y-1">
+                      <p className="font-black text-rose-600 dark:text-rose-400">
+                        ● Sesión de Contingencia ACTIVA
+                      </p>
+                      <p className="text-muted-foreground">
+                        Inicio: <strong className="font-mono text-foreground">{activeContingency.fInicio} {activeContingency.hInicio}</strong>
+                      </p>
+                      <p className="text-muted-foreground">
+                        Causa CAT-005: <strong className="text-foreground">{activeContingency.motivoContingencia}</strong>
+                      </p>
+                      <p className="text-muted-foreground">
+                        DTEs emitidos en contingencia: <strong className="font-mono text-foreground">{activeContingency.dtes.length}</strong>
+                      </p>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground leading-relaxed">
+                      Al restablecer el servicio, cierra la contingencia aquí y transmite el <strong>Evento de Contingencia (&lt;24h)</strong> y los <strong>DTEs diferidos (&lt;72h)</strong> desde <strong>Contabilidad → Centro Fiscal Hacienda</strong>.
+                    </p>
+                    <DialogFooter className="gap-2 pt-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={async () => {
+                          await closeContingencySessionLocal(activeContingency.id);
+                          setActiveContingency(null);
+                          setIsContingencyDialogOpen(false);
+                          toast({
+                            title: 'Ventana de Contingencia cerrada ✓',
+                            description: 'Ahora transmite el Evento de Contingencia (<24h) desde Contabilidad → Centro Fiscal.',
+                          });
+                        }}
+                        className="rounded-xl text-xs font-bold flex-1"
+                      >
+                        Cerrar Contingencia
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          setIsContingencyDialogOpen(false);
+                          router.push('/accounting?tab=tributario');
+                        }}
+                        className="rounded-xl text-xs font-black bg-indigo-600 hover:bg-indigo-700 text-white flex-1"
+                      >
+                        Ir a Centro Fiscal MH →
+                      </Button>
+                    </DialogFooter>
+                  </div>
+                ) : (
+                  <div className="space-y-3 py-2">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold">Causa Oficial CAT-005 (Hacienda)</Label>
+                      <Select
+                        value={String(contingencyCause)}
+                        onValueChange={(v) => {
+                          const code = Number(v) as MhContingencyCode;
+                          setContingencyCause(code);
+                          const found = MH_CONTINGENCY_TYPES.find((t) => t.code === code);
+                          if (found && code !== 5) setContingencyReason(found.label.replace(/^\d+\s*·\s*/, ''));
+                        }}
+                      >
+                        <SelectTrigger className="h-9 rounded-xl text-xs font-bold">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {MH_CONTINGENCY_TYPES.map((t) => (
+                            <SelectItem key={t.code} value={String(t.code)} className="text-xs">
+                              {t.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold">Detalle / Motivo de Contingencia</Label>
+                      <Textarea
+                        value={contingencyReason}
+                        onChange={(e) => setContingencyReason(e.target.value)}
+                        placeholder="Describe brevemente el incidente (obligatorio para código 5)..."
+                        className="min-h-[72px] text-xs rounded-xl"
+                      />
+                    </div>
+                    <DialogFooter className="gap-2 pt-2">
+                      <Button type="button" variant="outline" onClick={() => setIsContingencyDialogOpen(false)} className="rounded-xl text-xs">
+                        Cancelar
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={async () => {
+                          const sess = await openContingencySession({
+                            tipoContingencia: contingencyCause,
+                            motivoContingencia: contingencyReason,
+                            nombreResponsable: user?.email || 'Encargado POS',
+                          });
+                          setActiveContingency(sess);
+                          setIsContingencyDialogOpen(false);
+                          toast({
+                            title: 'Modo Contingencia MH Activado ⚡',
+                            description: 'Las ventas emitirán DTE diferido (tipoModelo=2, tipoOperacion=2) sin detener la caja.',
+                          });
+                        }}
+                        className="rounded-xl text-xs font-black bg-amber-500 hover:bg-amber-600 text-slate-950"
+                      >
+                        Activar Modo Contingencia
+                      </Button>
+                    </DialogFooter>
+                  </div>
+                )}
               </DialogContent>
             </Dialog>
 
@@ -9861,6 +10364,8 @@ export default function BillingPage() {
                       fecEmi: completedSaleData.fecEmi || undefined,
                       horEmi: completedSaleData.horEmi || undefined,
                       ambiente: completedSaleData.ambiente || '00',
+                      isContingency: Boolean(completedSaleData.isContingency),
+                      contingencyReason: completedSaleData.contingencyReason || undefined,
                       sellerName: appUsersList.find((u) => u.email === selectedSellerEmail)?.full_name || selectedSellerEmail,
                       paymentMethod: completedSaleData.paymentMethod || paymentMethod,
                       creditDays: completedSaleData.creditDays,
@@ -9901,6 +10406,8 @@ export default function BillingPage() {
                       fecEmi: completedSaleData.fecEmi || undefined,
                       horEmi: completedSaleData.horEmi || undefined,
                       ambiente: completedSaleData.ambiente || '00',
+                      isContingency: Boolean(completedSaleData.isContingency),
+                      contingencyReason: completedSaleData.contingencyReason || undefined,
                       sellerName: appUsersList.find((u) => u.email === selectedSellerEmail)?.full_name || selectedSellerEmail,
                       paymentMethod: completedSaleData.paymentMethod || paymentMethod,
                       creditDays: completedSaleData.creditDays,

@@ -68,6 +68,7 @@ import type {
   FiscalTenantUpsertInput,
 } from '@/lib/dte/tenant-types';
 import HaciendaCertificationWizard from './HaciendaCertificationWizard';
+import HaciendaContingencyAndInvalidationTab from './HaciendaContingencyAndInvalidationTab';
 
 const MODE_LABELS: Record<
   DteTransmissionMode,
@@ -99,7 +100,7 @@ export default function HaciendaSandboxPanel() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
-  const [activeSubTab, setActiveSubTab] = useState<'boveda' | 'certificacion' | 'bitacora'>('boveda');
+  const [activeSubTab, setActiveSubTab] = useState<'boveda' | 'certificacion' | 'bitacora' | 'contingencia'>('boveda');
 
   // Estado Multi-Tenant
   const [tenants, setTenants] = useState<FiscalTenantPublicMeta[]>([]);
@@ -777,10 +778,10 @@ export default function HaciendaSandboxPanel() {
 
       {/* Sub-pestañas del Centro Fiscal */}
       <Tabs value={activeSubTab} onValueChange={(v: any) => setActiveSubTab(v)}>
-        <TabsList className="grid w-full grid-cols-3">
+        <TabsList className="grid w-full grid-cols-2 lg:grid-cols-4 h-auto gap-1">
           <TabsTrigger value="boveda" className="text-xs sm:text-sm">
             <Lock className="h-4 w-4 mr-1.5" />
-            1. Empresas y Bóveda Cifrada
+            1. Empresas y Bóveda
           </TabsTrigger>
           <TabsTrigger value="certificacion" className="text-xs sm:text-sm">
             <Rocket className="h-4 w-4 mr-1.5" />
@@ -789,6 +790,10 @@ export default function HaciendaSandboxPanel() {
           <TabsTrigger value="bitacora" className="text-xs sm:text-sm">
             <FileJson className="h-4 w-4 mr-1.5" />
             3. Bitácora DTE ({kpis.total})
+          </TabsTrigger>
+          <TabsTrigger value="contingencia" className="text-xs sm:text-sm">
+            <ShieldAlert className="h-4 w-4 mr-1.5" />
+            4. Contingencia e Invalidaciones
           </TabsTrigger>
         </TabsList>
 
@@ -1291,6 +1296,13 @@ export default function HaciendaSandboxPanel() {
               )}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="contingencia" className="space-y-4 mt-4">
+          <HaciendaContingencyAndInvalidationTab
+            activeTenant={activeTenant}
+            onRefreshParent={loadAll}
+          />
         </TabsContent>
       </Tabs>
 

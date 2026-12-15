@@ -33,8 +33,11 @@ import {
   ShieldCheck,
   FolderKanban,
   Pencil,
-  AlertTriangle
+  AlertTriangle,
+  WifiOff,
+  RefreshCw
 } from 'lucide-react';
+import { cacheOfflineCatalog, getOfflineCatalog } from '@/lib/offline-pos';
 import { useUser } from '@/supabase/use-user';
 import { verifySecurityPin } from '@/lib/credit-authorization';
 import {
@@ -554,6 +557,7 @@ export default function InventoryTab({
   const [loadingInv, setLoadingInv] = useState(true);
   const [loadingCompMappings, setLoadingCompMappings] = useState(true);
   const [isRealDataModalOpen, setIsRealDataModalOpen] = useState(false);
+  const [offlineSnapshotTime, setOfflineSnapshotTime] = useState<string | null>(null);
 
   // Estados para la pestaña de Vinculación de Proveedor
   const [mappingInternalSku, setMappingInternalSku] = useState('');
@@ -706,6 +710,16 @@ export default function InventoryTab({
 
       setInventory(mappedInventory);
 
+      // Guardar copia local completa (existencias, bodegas y ubicaciones/pasillos) para modo contingencia/offline
+      try {
+        const sMap: Record<string, number> = {};
+        mappedInventory.forEach((p: any) => {
+          sMap[p.sku] = Number(p.quantity || 0);
+        });
+        cacheOfflineCatalog(mappedInventory, sMap, whList);
+        setOfflineSnapshotTime(null);
+      } catch {}
+
       // 4. Obtener vinculaciones de proveedores
       const { data: supMapData, error: supMapErr } = await supabase
         .from('supplier_mappings')
@@ -739,7 +753,21 @@ export default function InventoryTab({
 
     } catch (err: any) {
       console.error('Error al cargar datos desde Supabase:', err);
-      if (!err?.message?.includes('JWT expired')) {
+      const offlineCat = getOfflineCatalog();
+      if (offlineCat.products.length > 0) {
+        setInventory(offlineCat.products);
+        if (offlineCat.warehouses.length > 0) {
+          setWarehouses(prev => (prev.length > 0 ? prev : offlineCat.warehouses));
+        }
+        const snapTime = offlineCat.timestamp
+          ? new Date(offlineCat.timestamp).toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit' })
+          : 'Reciente';
+        setOfflineSnapshotTime(snapTime);
+        toast({
+          title: 'Modo Sin Conexión · Copia Local Activa ⚡',
+          description: `Mostrando ${offlineCat.products.length} productos y ubicaciones desde el respaldo local (${snapTime}).`
+        });
+      } else if (!err?.message?.includes('JWT expired')) {
         toast({
           variant: 'destructive',
           title: 'Error de Conexión',
@@ -747,16 +775,20 @@ export default function InventoryTab({
         });
       }
     } finally {
-      // 5. Obtener compras en tránsito (BMS)
-      const { data: transitData, error: transitErr } = await supabase
-        .from('purchases')
-        .select('*, purchase_items(*)')
-        .eq('status', 'PRE-PAGADO_EN_TRANSITO');
-      
-      if (!transitErr && transitData) {
-        setTransitPurchases(transitData);
-      }
-      
+      // 5. Obtener compras en tránsito (BMS) solo si hay red
+      try {
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          const { data: transitData, error: transitErr } = await supabase
+            .from('purchases')
+            .select('*, purchase_items(*)')
+            .eq('status', 'PRE-PAGADO_EN_TRANSITO');
+
+          if (!transitErr && transitData) {
+            setTransitPurchases(transitData);
+          }
+        }
+      } catch {}
+
       setLoadingInv(false);
       setLoadingCompMappings(false);
     }
@@ -771,10 +803,31 @@ export default function InventoryTab({
     loadSupabaseData();
   };
 
-  // Cargar datos en el montaje
+  // Cargar datos en el montaje y refrescar si el POS sincronizó o descontó stock en modo offline
   useEffect(() => {
     seedDemoDataIfEmpty();
     loadSupabaseData();
+    const handleInventoryUpdated = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        loadSupabaseData();
+      }
+    };
+    const handleOfflineStockUpdated = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const offlineCat = getOfflineCatalog();
+        if (offlineCat.products.length > 0) {
+          setInventory(offlineCat.products);
+        }
+      }
+    };
+    window.addEventListener('nexway:inventory-updated', handleInventoryUpdated);
+    window.addEventListener('nexway:offline-stock-updated', handleOfflineStockUpdated);
+    window.addEventListener('online', handleInventoryUpdated);
+    return () => {
+      window.removeEventListener('nexway:inventory-updated', handleInventoryUpdated);
+      window.removeEventListener('nexway:offline-stock-updated', handleOfflineStockUpdated);
+      window.removeEventListener('online', handleInventoryUpdated);
+    };
   }, []);
 
   // ================================================================
@@ -2011,6 +2064,25 @@ export default function InventoryTab({
       </Dialog>
 
       <div className="w-full max-w-[1920px] mx-auto relative z-10">
+        {offlineSnapshotTime && (
+          <div className="mb-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 text-xs text-amber-200">
+              <WifiOff size={15} className="text-amber-400 shrink-0" />
+              <span>
+                <strong className="text-amber-300">Modo Sin Conexión (Contingencia):</strong> Mostrando copia local de existencias, bodegas y pasillos (último snapshot: <span className="font-mono font-bold">{offlineSnapshotTime}</span>). Las ventas en POS descuentan esta existencia en tiempo real y el Kárdex se sincronizará al volver la red.
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => loadSupabaseData()}
+              className="h-7 px-2.5 text-[11px] font-bold rounded-xl border-amber-500/40 text-amber-300 hover:bg-amber-500/20 gap-1.5"
+            >
+              <RefreshCw size={12} /> Reintentar conexión
+            </Button>
+          </div>
+        )}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5">
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-card border border-border/70 shadow-sm p-1.5 rounded-2xl">
             <TabsList className="bg-transparent p-0 h-auto w-full sm:w-auto justify-start overflow-x-auto no-scrollbar gap-1">
