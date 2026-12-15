@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { supabase } from '@/supabase/client';
-import { isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
+import { fetchSystemAppUsers, isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
 import { useUser } from '@/supabase/use-user';
 import {
   buildPayrollSlipDocumentHtml,
@@ -137,13 +137,13 @@ export default function PayrollTab() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [profsRes, cfgRes, salesRes] = await Promise.all([
-        supabase.from('profiles').select('*'),
+      const [appUsers, cfgRes, salesRes] = await Promise.all([
+        fetchSystemAppUsers(),
         supabase.from('system_config').select('value').eq('key', 'payroll_hr_registry').maybeSingle(),
         supabase.from('sales').select('id, total, status, created_at, seller_email, seller_name, cashier_email, created_by, user_id').order('created_at', { ascending: false }).limit(800),
       ]);
 
-      const profs = (profsRes.data || []).filter((p: any) => !isPlatformOwnerHiddenEmail(p?.email));
+      const profs = (appUsers || []).filter((p: any) => !isPlatformOwnerHiddenEmail(p?.email));
       setEmployees(profs);
       setSalesRecords(salesRes.data || []);
 

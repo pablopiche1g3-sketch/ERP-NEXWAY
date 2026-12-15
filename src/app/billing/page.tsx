@@ -55,7 +55,9 @@ import {
   CloudOff,
   FileSpreadsheet,
   Banknote,
-  MessageCircle
+  MessageCircle,
+  UserCog,
+  UserPlus
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import {
@@ -132,6 +134,7 @@ import { es } from 'date-fns/locale';
 import { ModeToggle } from '@/components/mode-toggle';
 import { sendDocumentEmailClient } from '@/lib/mail/client-mail';
 import { CustomerHistoryDialog } from './components/CustomerHistoryDialog';
+import QuickCustomerEditDialog from './components/QuickCustomerEditDialog';
 import { DteEmailSimulationModal, type DteEmailSalePayload } from '@/components/DteEmailSimulationModal';
 import {
   appendDteTransmission,
@@ -229,6 +232,8 @@ export default function BillingPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
   const [isCustomerPopoverOpen, setIsCustomerPopoverOpen] = useState(false);
+  const [isQuickCustomerModalOpen, setIsQuickCustomerModalOpen] = useState(false);
+  const [quickCustomerMode, setQuickCustomerMode] = useState<'edit' | 'new'>('edit');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [productFractionRules, setProductFractionRules] = useState<Record<string, ProductFractionRule>>({});
 
@@ -5670,11 +5675,59 @@ export default function BillingPage() {
                     </PopoverContent>
                   </Popover>
 
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setQuickCustomerMode(selectedCustomer?.id ? 'edit' : 'new');
+                      setIsQuickCustomerModalOpen(true);
+                    }}
+                    title={
+                      selectedCustomer?.id
+                        ? 'Ajustes rápidos del cliente seleccionado (correo DTE, NIT, NRC, giro, crédito)'
+                        : 'Registrar un cliente nuevo rápidamente sin salir del POS'
+                    }
+                    className={`h-9 shrink-0 rounded-xl px-2.5 text-xs font-bold gap-1.5 ${
+                      selectedCustomer?.id
+                        ? 'border-indigo-500/40 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20'
+                        : ''
+                    }`}
+                  >
+                    {selectedCustomer?.id ? <UserCog size={14} /> : <UserPlus size={14} />}
+                    <span className="hidden sm:inline">
+                      {selectedCustomer?.id ? 'Ajustar' : '+ Cliente'}
+                    </span>
+                  </Button>
+
                   <CustomerHistoryDialog
                     customerId={selectedCustomer?.id || null}
                     customerName={selectedCustomer?.name || customerName || ''}
                     onAddToCart={handleAddToCartFromHistory}
                     onAddMultipleToCart={handleAddMultipleToCartFromHistory}
+                  />
+
+                  <QuickCustomerEditDialog
+                    open={isQuickCustomerModalOpen}
+                    onOpenChange={setIsQuickCustomerModalOpen}
+                    customer={quickCustomerMode === 'edit' ? selectedCustomer : null}
+                    initialName={quickCustomerMode === 'new' ? customerName : ''}
+                    canEditCredit={isUserAdmin}
+                    onSaved={(savedCust, isNewCust) => {
+                      setCustomers((prev) =>
+                        isNewCust
+                          ? [savedCust, ...prev]
+                          : prev.map((c) => (c.id === savedCust.id ? { ...c, ...savedCust } : c))
+                      );
+                      setSelectedCustomer(savedCust);
+                      setCustomerName(savedCust.name || '');
+                      setCustomerEmail(savedCust.email || '');
+                      const hasNrc = Boolean(savedCust.nrc && String(savedCust.nrc).trim().length > 0);
+                      const catNorm = String(savedCust.tipo_contribuyente || savedCust.category || '').toLowerCase();
+                      if (hasNrc || catNorm.includes('ccf') || catNorm.includes('contribuyente')) {
+                        setDocType('CCF');
+                      }
+                    }}
                   />
                 </div>
 

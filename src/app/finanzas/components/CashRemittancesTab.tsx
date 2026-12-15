@@ -29,6 +29,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useUser } from '@/supabase/compat';
 import { useToast } from '@/hooks/use-toast';
 import {
+  fetchSystemAppUsers,
+  filterUsersAuthorizedForModule,
+  isPlatformOwnerHiddenEmail,
+  type SystemUserOption,
+} from '@/lib/session-operator';
+import {
   loadBankAccountsForTreasury,
   type TreasuryBankAccount,
 } from '@/lib/treasury-documents';
@@ -63,6 +69,7 @@ export default function CashRemittancesTab() {
   const [closings, setClosings] = useState<NormalizedDailyClosing[]>([]);
   const [remittances, setRemittances] = useState<BankRemittanceRecord[]>([]);
   const [banks, setBanks] = useState<TreasuryBankAccount[]>([]);
+  const [finanzasUsers, setFinanzasUsers] = useState<SystemUserOption[]>([]);
 
   // Selección de días pendientes para el lote de remesa
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
@@ -79,16 +86,36 @@ export default function CashRemittancesTab() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [cl, rems, bankList] = await Promise.all([
+      const [cl, rems, bankList, allUsers] = await Promise.all([
         loadDailyClosingsForRemittance(90),
         loadBankRemittances(),
         loadBankAccountsForTreasury(),
+        fetchSystemAppUsers(),
       ]);
+      const authorizedFinanzasUsers = filterUsersAuthorizedForModule(allUsers, 'finanzas');
       setClosings(cl);
       setRemittances(rems);
       setBanks(bankList);
+      setFinanzasUsers(authorizedFinanzasUsers);
       if (bankList.length > 0 && !bankAccountId) {
         setBankAccountId(bankList[0].id);
+      }
+
+      // Seleccionar responsable por defecto únicamente entre usuarios autorizados del módulo Finanzas
+      if (authorizedFinanzasUsers.length > 0) {
+        setDepositedBy((prev) => {
+          if (prev && authorizedFinanzasUsers.some((u) => u.full_name === prev)) {
+            return prev;
+          }
+          const currentEmail = (user?.email || '').toLowerCase().trim();
+          const matchedSelf =
+            currentEmail && !isPlatformOwnerHiddenEmail(currentEmail)
+              ? authorizedFinanzasUsers.find((u) => u.email.toLowerCase().trim() === currentEmail)
+              : null;
+          return matchedSelf?.full_name || authorizedFinanzasUsers[0].full_name;
+        });
+      } else {
+        setDepositedBy('');
       }
 
       // Preseleccionar los últimos 2 días pendientes de remesa automáticamente
@@ -106,17 +133,7 @@ export default function CashRemittancesTab() {
 
   useEffect(() => {
     loadData();
-  }, []);
-
-  useEffect(() => {
-    if (user?.email && !depositedBy) {
-      setDepositedBy(
-        (user.user_metadata?.full_name as string) ||
-          (user.user_metadata?.name as string) ||
-          user.email.split('@')[0]
-      );
-    }
-  }, [user]);
+  }, [user?.email]);
 
   const remittanceByDate = useMemo(
     () => mapRemittanceByClosingDate(remittances),
@@ -233,6 +250,11 @@ export default function CashRemittancesTab() {
 
     setSubmitting(true);
     try {
+      const safeActor =
+        user?.email && !isPlatformOwnerHiddenEmail(user.email)
+          ? user.email
+          : depositedBy || 'Finanzas';
+
       const created = await registerBankRemittance({
         closings: selectedClosings,
         bankAccountId: bank?.id || 'none',
@@ -240,10 +262,10 @@ export default function CashRemittancesTab() {
         bankAccountNumber: bank?.account_number || '',
         depositDate,
         voucherNumber,
-        depositedBy: depositedBy || user?.email || 'Finanzas',
+        depositedBy: depositedBy || 'Finanzas',
         depositedAmount: parsedDeposited,
         notes,
-        createdBy: user?.email || 'Finanzas',
+        createdBy: safeActor,
       });
 
       toast({
@@ -624,13 +646,28 @@ export default function CashRemittancesTab() {
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-[11px] font-bold uppercase text-muted-foreground">Responsable</Label>
-                  <Input
-                    placeholder="Quien llevó al banco"
-                    value={depositedBy}
-                    onChange={(e) => setDepositedBy(e.target.value)}
-                    className="h-9 rounded-lg text-xs"
-                  />
+                  <Label className="text-[11px] font-bold uppercase text-muted-foreground">Responsable (Finanzas)</Label>
+                  {finanzasUsers.length > 0 ? (
+                    <Select value={depositedBy} onValueChange={setDepositedBy}>
+                      <SelectTrigger className="h-9 rounded-lg text-xs font-semibold">
+                        <SelectValue placeholder="Seleccionar usuario..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {finanzasUsers.map((u) => (
+                          <SelectItem key={u.id} value={u.full_name} className="text-xs">
+                            {u.full_name} <span className="text-muted-foreground">({u.role})</span>
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <Input
+                      placeholder="Asigna permiso Finanzas en Usuarios"
+                      value={depositedBy}
+                      onChange={(e) => setDepositedBy(e.target.value)}
+                      className="h-9 rounded-lg text-xs"
+                    />
+                  )}
                 </div>
               </div>
 

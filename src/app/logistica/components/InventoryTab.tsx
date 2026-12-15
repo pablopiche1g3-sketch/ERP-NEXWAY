@@ -30,10 +30,21 @@ import {
   Save,
   MapPin,
   Lock,
-  ShieldCheck
+  ShieldCheck,
+  FolderKanban,
+  Pencil,
+  AlertTriangle
 } from 'lucide-react';
 import { useUser } from '@/supabase/use-user';
 import { verifySecurityPin } from '@/lib/credit-authorization';
+import {
+  DEFAULT_INVENTORY_CATEGORIES,
+  deleteInventoryCategory,
+  loadInventoryCategories,
+  renameInventoryCategory,
+  saveInventoryCategories,
+} from '@/lib/physical-count';
+import DailyPhysicalCountPanel from './DailyPhysicalCountPanel';
 
 function BarcodePreview({ sku }: { sku: string }) {
   if (!sku) return null;
@@ -116,7 +127,15 @@ export default function InventoryTab({
   const [companySearchTerm, setCompanySearchTerm] = useState('');
   const [selectedWarehouse, setSelectedWarehouse] = useState('Todas');
   const [maestroSubTab, setMaestroSubTab] = useState<'catalogo' | 'empresas'>('catalogo');
-  
+  const [catalogInnerTab, setCatalogInnerTab] = useState<string>('maestro');
+  const [dynamicCategories, setDynamicCategories] = useState<string[]>(DEFAULT_INVENTORY_CATEGORIES);
+  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('ALL');
+  const [stockStatusFilter, setStockStatusFilter] = useState<'ALL' | 'IN_STOCK' | 'LOW' | 'OUT'>('ALL');
+  const [showCategoriesModal, setShowCategoriesModal] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [editingCategoryOld, setEditingCategoryOld] = useState<string | null>(null);
+  const [editingCategoryNew, setEditingCategoryNew] = useState('');
+  const [savingCategory, setSavingCategory] = useState(false);
   const [activeTab, setActiveTab] = useState('existencias');
 
   const tabsList = useMemo(() => [
@@ -1688,41 +1707,176 @@ export default function InventoryTab({
     }
   };
 
-  // Filtrado de existencias considerando la Bodega Seleccionada:
-  // Si es una bodega/sala específica sin búsqueda activa, mostrar SOLO productos con existencia real (> 0) en esa sala.
-  // Si el usuario escribe un código o nombre para verificar precio/disponibilidad, incluir coincidencias del catálogo global marcadas.
+  // Sincronizar categorías dinámicas con el inventario actual
+  useEffect(() => {
+    const usedCats = (inventory || [])
+      .map((i: any) => String(i?.category || '').trim())
+      .filter(Boolean);
+    loadInventoryCategories(usedCats)
+      .then((cats) => setDynamicCategories(cats))
+      .catch(() => {});
+  }, [inventory]);
+
+  const handleAddCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newCategoryName.trim();
+    if (!clean) return;
+    if (dynamicCategories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      toast({ variant: 'destructive', title: 'Categoría duplicada', description: `"${clean}" ya existe.` });
+      return;
+    }
+    setSavingCategory(true);
+    try {
+      const updated = await saveInventoryCategories([...dynamicCategories, clean]);
+      setDynamicCategories(updated);
+      setNewCategoryName('');
+      toast({ title: 'Categoría creada ✓', description: `"${clean}" ya está disponible en Inventario y Catálogo.` });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error', description: err?.message || 'No se pudo crear la categoría.' });
+    } finally {
+      setSavingCategory(false);
+    }
+  };
+
+  const handleRenameCategorySave = async () => {
+    if (!editingCategoryOld || !editingCategoryNew.trim()) return;
+    setSavingCategory(true);
+    try {
+      const updated = await renameInventoryCategory(editingCategoryOld, editingCategoryNew.trim(), dynamicCategories);
+      setDynamicCategories(updated);
+      if (selectedCategoryFilter === editingCategoryOld) setSelectedCategoryFilter(editingCategoryNew.trim());
+      setEditingCategoryOld(null);
+      setEditingCategoryNew('');
+      await loadSupabaseData();
+      toast({ title: 'Categoría renombrada ✓', description: 'Los productos asociados fueron actualizados.' });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error', description: err?.message || 'No se pudo renombrar.' });
+    } finally {
+      setSavingCategory(false);
+    }
+  };
+
+  const handleDeleteCategory = async (catName: string) => {
+    if (catName === 'General') return;
+    if (!window.confirm(`¿Eliminar la categoría "${catName}"? Los productos asignados pasarán a "General".`)) return;
+    setSavingCategory(true);
+    try {
+      const updated = await deleteInventoryCategory(catName, dynamicCategories);
+      setDynamicCategories(updated);
+      if (selectedCategoryFilter === catName) setSelectedCategoryFilter('ALL');
+      await loadSupabaseData();
+      toast({ title: 'Categoría eliminada', description: `Productos movidos a General.` });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error', description: err?.message || 'No se pudo eliminar.' });
+    } finally {
+      setSavingCategory(false);
+    }
+  };
+
+  // KPIs de inventario para la bodega seleccionada
+  const inventoryKpis = useMemo(() => {
+    const list = inventory || [];
+    let total = 0;
+    let inStock = 0;
+    let lowStock = 0;
+    let outOfStock = 0;
+    const categoryCounts: Record<string, number> = {};
+
+    list.forEach((item: any) => {
+      const cat = String(item.category || 'General');
+      categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
+      const qty =
+        selectedWarehouse === 'Todas'
+          ? Number(item.quantity || 0)
+          : Number(item.bodegas?.[selectedWarehouse] || 0);
+      if (selectedWarehouse !== 'Todas' && qty <= 0) {
+        outOfStock++;
+        return;
+      }
+      total++;
+      if (qty <= 0) outOfStock++;
+      else if (qty <= 5) {
+        inStock++;
+        lowStock++;
+      } else {
+        inStock++;
+      }
+    });
+
+    return {
+      total: selectedWarehouse === 'Todas' ? list.length : total,
+      inStock,
+      lowStock,
+      outOfStock,
+      categoryCounts,
+    };
+  }, [inventory, selectedWarehouse]);
+
+  // Filtrado de existencias considerando Bodega, Categoría, Estado de Stock y Búsqueda
   const filteredItems = useMemo(() => {
     if (!inventory) return [];
     const q = searchTerm.trim().toLowerCase();
 
+    const matchesCategoryAndStatus = (item: any, qty: number, allowZeroWhenGlobal = false) => {
+      const cat = String(item.category || 'General');
+      if (selectedCategoryFilter !== 'ALL' && cat !== selectedCategoryFilter) return false;
+      if (allowZeroWhenGlobal) return true;
+      if (stockStatusFilter === 'IN_STOCK' && qty <= 0) return false;
+      if (stockStatusFilter === 'LOW' && (qty <= 0 || qty > 5)) return false;
+      if (stockStatusFilter === 'OUT' && qty > 0) return false;
+      return true;
+    };
+
+    const matchesSearch = (item: any) => {
+      if (!q) return true;
+      return (
+        String(item.sku || '').toLowerCase().includes(q) ||
+        String(item.name || '').toLowerCase().includes(q) ||
+        String(item.category || '').toLowerCase().includes(q) ||
+        String(item.location || '').toLowerCase().includes(q)
+      );
+    };
+
     if (selectedWarehouse === 'Todas') {
-      if (!q) return inventory;
-      return inventory.filter(item =>
-        item.sku.toLowerCase().includes(q) ||
-        item.name.toLowerCase().includes(q)
+      return inventory.filter((item) =>
+        matchesSearch(item) && matchesCategoryAndStatus(item, Number(item.quantity || 0))
       );
     } else {
       const inWarehouseWithStock = inventory.filter(
-        item => Number(item.bodegas?.[selectedWarehouse] || 0) > 0
+        (item) => Number(item.bodegas?.[selectedWarehouse] || 0) > 0
       );
-      if (!q) return inWarehouseWithStock;
 
-      const localMatches = inWarehouseWithStock.filter(item =>
-        item.sku.toLowerCase().includes(q) ||
-        item.name.toLowerCase().includes(q)
+      if (stockStatusFilter === 'OUT') {
+        return inventory.filter(
+          (item) =>
+            Number(item.bodegas?.[selectedWarehouse] || 0) <= 0 &&
+            matchesSearch(item) &&
+            matchesCategoryAndStatus(item, 0)
+        );
+      }
+
+      const localMatches = inWarehouseWithStock.filter(
+        (item) =>
+          matchesSearch(item) &&
+          matchesCategoryAndStatus(item, Number(item.bodegas?.[selectedWarehouse] || 0))
       );
-      const localIds = new Set(localMatches.map(i => i.id));
+
+      if (!q) return localMatches;
+
+      const localIds = new Set(localMatches.map((i) => i.id));
       const globalMatches = inventory
-        .filter(item =>
-          !localIds.has(item.id) &&
-          (item.sku.toLowerCase().includes(q) || item.name.toLowerCase().includes(q))
+        .filter(
+          (item) =>
+            !localIds.has(item.id) &&
+            matchesSearch(item) &&
+            matchesCategoryAndStatus(item, 0, true)
         )
         .slice(0, 40)
-        .map(item => ({ ...item, _isGlobalCatalogMatch: true }));
+        .map((item) => ({ ...item, _isGlobalCatalogMatch: true }));
 
       return [...localMatches, ...globalMatches];
     }
-  }, [searchTerm, inventory, selectedWarehouse]);
+  }, [searchTerm, inventory, selectedWarehouse, selectedCategoryFilter, stockStatusFilter]);
 
   // Filtrar Códigos de Empresas Asociados
   const filteredCompanyMappings = useMemo(() => {
@@ -1748,13 +1902,119 @@ export default function InventoryTab({
         onSuccess={() => loadSupabaseData()}
       />
 
+      {/* MODAL GESTOR DE CATEGORÍAS DINÁMICAS */}
+      <Dialog open={showCategoriesModal} onOpenChange={setShowCategoriesModal}>
+        <DialogContent className="sm:max-w-lg rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-black flex items-center gap-2">
+              <FolderKanban size={16} className="text-primary" />
+              Gestor de Categorías de Inventario ({dynamicCategories.length})
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Crea, renombra o elimina categorías de tu negocio. Al renombrar, todos los productos vinculados se actualizan automáticamente.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleAddCategory} className="flex gap-2">
+            <Input
+              placeholder="Nueva categoría (ej. Pinturas Automotrices, Epóxicos...)"
+              value={newCategoryName}
+              onChange={(e) => setNewCategoryName(e.target.value)}
+              className="h-9 text-xs rounded-xl flex-1"
+            />
+            <Button type="submit" size="sm" disabled={savingCategory || !newCategoryName.trim()} className="h-9 rounded-xl text-xs font-bold gap-1 px-3.5">
+              {savingCategory ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+              Agregar
+            </Button>
+          </form>
+
+          <ScrollArea className="max-h-72 pr-2">
+            <div className="divide-y divide-border rounded-xl border border-border overflow-hidden">
+              {dynamicCategories.map((cat) => {
+                const isEditing = editingCategoryOld === cat;
+                const count = inventoryKpis.categoryCounts[cat] || 0;
+                return (
+                  <div key={cat} className="px-3 py-2 flex items-center justify-between gap-2 bg-card hover:bg-muted/25">
+                    {isEditing ? (
+                      <div className="flex items-center gap-1.5 flex-1">
+                        <Input
+                          value={editingCategoryNew}
+                          onChange={(e) => setEditingCategoryNew(e.target.value)}
+                          className="h-8 text-xs rounded-lg flex-1"
+                          autoFocus
+                        />
+                        <Button type="button" size="sm" disabled={savingCategory} onClick={handleRenameCategorySave} className="h-8 rounded-lg text-xs font-bold">
+                          Guardar
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setEditingCategoryOld(null);
+                            setEditingCategoryNew('');
+                          }}
+                          className="h-8 rounded-lg text-xs"
+                        >
+                          Cancelar
+                        </Button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Tag size={12} className="text-primary shrink-0" />
+                          <span className="text-xs font-bold text-foreground truncate">{cat}</span>
+                          <Badge variant="secondary" className="text-[10px] font-mono">
+                            {count} prod.
+                          </Badge>
+                        </div>
+                        {cat !== 'General' ? (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              onClick={() => {
+                                setEditingCategoryOld(cat);
+                                setEditingCategoryNew(cat);
+                              }}
+                              className="h-7 w-7 text-muted-foreground hover:text-primary rounded-lg"
+                              title="Renombrar categoría"
+                            >
+                              <Pencil size={12} />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              disabled={savingCategory}
+                              onClick={() => handleDeleteCategory(cat)}
+                              className="h-7 w-7 text-muted-foreground hover:text-rose-500 rounded-lg"
+                              title="Eliminar categoría"
+                            >
+                              <Trash2 size={12} />
+                            </Button>
+                          </div>
+                        ) : (
+                          <span className="text-[10px] text-muted-foreground font-semibold">Predeterminada</span>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </ScrollArea>
+        </DialogContent>
+      </Dialog>
+
       <div className="w-full max-w-[1920px] mx-auto relative z-10">
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5">
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-card border border-border/70 shadow-sm p-1.5 rounded-2xl">
             <TabsList className="bg-transparent p-0 h-auto w-full sm:w-auto justify-start overflow-x-auto no-scrollbar gap-1">
               {config?.['inventory_existencia'] !== false && (
                 <TabsTrigger data-tour-id="tab-existencias" value="existencias" className="rounded-xl px-4 py-2 text-xs font-bold data-[state=active]:bg-indigo-600 data-[state=active]:text-white whitespace-nowrap">
-                  <Package size={14} className="mr-1.5" /> Existencias por Bodega
+                  <Package size={14} className="mr-1.5" /> Existencias y Categorías
                 </TabsTrigger>
               )}
               {config?.['inventory_maestro'] !== false && (
@@ -1764,7 +2024,7 @@ export default function InventoryTab({
               )}
               {config?.['inventory_toma_fisica'] !== false && (
                 <TabsTrigger data-tour-id="tab-auditoria" value="auditoria" className="rounded-xl px-4 py-2 text-xs font-bold data-[state=active]:bg-indigo-600 data-[state=active]:text-white whitespace-nowrap">
-                  <ClipboardList size={14} className="mr-1.5" /> Auditoría de Bodegas
+                  <ClipboardList size={14} className="mr-1.5" /> Toma Física Diaria
                 </TabsTrigger>
               )}
             </TabsList>
@@ -1779,164 +2039,358 @@ export default function InventoryTab({
             )}
           </div>
  
-          {/* TAB EXISTENCIAS CON FILTRO DE STOCK POR BODEGA */}
+          {/* TAB EXISTENCIAS MODERNO CON KPIs, BODEGA, CATEGORÍAS Y FILTROS RÁPIDOS */}
           <TabsContent value="existencias" className="space-y-4 outline-none">
-            <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-              <div className="lg:col-span-1 space-y-4">
-                <Card className="bg-card border-border shadow-sm rounded-2xl h-fit hidden lg:block">
-                  <CardHeader>
-                    <CardTitle className="text-sm font-bold flex items-center gap-2">
-                      <Warehouse size={18} className="text-blue-600" /> Bodega de Consulta
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="p-0 pb-4">
-                    <div className="px-4 space-y-1">
-                      <Button 
-                        variant={selectedWarehouse === 'Todas' ? 'default' : 'ghost'} 
-                        className="w-full justify-start rounded-xl h-10 text-xs font-bold animate-in fade-in"
-                        onClick={() => setSelectedWarehouse('Todas')}
+            {/* 4 KPIs ejecutivos interactivos */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <button
+                type="button"
+                onClick={() => setStockStatusFilter('ALL')}
+                className={`text-left p-3.5 rounded-2xl border transition-all ${
+                  stockStatusFilter === 'ALL'
+                    ? 'bg-primary/[0.08] border-primary/40 shadow-sm'
+                    : 'bg-card border-border/70 hover:bg-muted/30'
+                }`}
+              >
+                <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
+                  <span>{selectedWarehouse === 'Todas' ? 'Total Catálogo' : 'SKUs en Bodega'}</span>
+                  <Package size={14} className="text-primary" />
+                </div>
+                <div className="text-2xl font-black font-mono mt-1 text-foreground">{inventoryKpis.total}</div>
+                <p className="text-[10.5px] text-muted-foreground mt-0.5">
+                  {dynamicCategories.length} categorías activas
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setStockStatusFilter('IN_STOCK')}
+                className={`text-left p-3.5 rounded-2xl border transition-all ${
+                  stockStatusFilter === 'IN_STOCK'
+                    ? 'bg-emerald-500/10 border-emerald-500/40 shadow-sm'
+                    : 'bg-card border-border/70 hover:bg-muted/30'
+                }`}
+              >
+                <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 flex items-center justify-between">
+                  <span>Con Existencia</span>
+                  <CheckCircle2 size={14} />
+                </div>
+                <div className="text-2xl font-black font-mono mt-1 text-foreground">{inventoryKpis.inStock}</div>
+                <p className="text-[10.5px] text-muted-foreground mt-0.5">Disponibles para venta/despacho</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setStockStatusFilter('LOW')}
+                className={`text-left p-3.5 rounded-2xl border transition-all ${
+                  stockStatusFilter === 'LOW'
+                    ? 'bg-amber-500/10 border-amber-500/40 shadow-sm'
+                    : 'bg-card border-border/70 hover:bg-muted/30'
+                }`}
+              >
+                <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300 flex items-center justify-between">
+                  <span>Stock Bajo (1–5)</span>
+                  <AlertTriangle size={14} />
+                </div>
+                <div className="text-2xl font-black font-mono mt-1 text-foreground">{inventoryKpis.lowStock}</div>
+                <p className="text-[10.5px] text-muted-foreground mt-0.5">Revisar reposición</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setStockStatusFilter('OUT')}
+                className={`text-left p-3.5 rounded-2xl border transition-all ${
+                  stockStatusFilter === 'OUT'
+                    ? 'bg-rose-500/10 border-rose-500/40 shadow-sm'
+                    : 'bg-card border-border/70 hover:bg-muted/30'
+                }`}
+              >
+                <div className="text-[10px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300 flex items-center justify-between">
+                  <span>Sin Existencia (0)</span>
+                  <Package size={14} />
+                </div>
+                <div className="text-2xl font-black font-mono mt-1 text-foreground">{inventoryKpis.outOfStock}</div>
+                <p className="text-[10.5px] text-muted-foreground mt-0.5">Sin stock en esta vista</p>
+              </button>
+            </div>
+
+            {/* Superficie única unificada: Barra de Herramientas + Tabla de Existencias */}
+            <div className="rounded-2xl border border-border bg-card shadow-sm overflow-hidden">
+              <div className="p-3.5 border-b border-border bg-muted/20 space-y-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+                  {/* Buscador principal */}
+                  <div className="md:col-span-5 relative">
+                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" size={15} />
+                    <Input
+                      placeholder={
+                        selectedWarehouse === 'Todas'
+                          ? 'Buscar por SKU, nombre, categoría o ubicación...'
+                          : `Buscar existencias en "${selectedWarehouse}" (o consultar código global)...`
+                      }
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      className="pl-10 h-10 bg-background border-border rounded-xl text-xs font-medium"
+                    />
+                  </div>
+
+                  {/* Selector de Bodega visible */}
+                  <div className="md:col-span-3">
+                    <Select value={selectedWarehouse} onValueChange={setSelectedWarehouse}>
+                      <SelectTrigger className="h-10 rounded-xl bg-background border-border text-xs font-bold">
+                        <div className="flex items-center gap-1.5 truncate">
+                          <Warehouse size={14} className="text-primary shrink-0" />
+                          <SelectValue placeholder="Bodega" />
+                        </div>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="Todas" className="text-xs font-semibold">
+                          Todas las Bodegas (Consolidado)
+                        </SelectItem>
+                        {warehouses?.map((wh: any) => {
+                          const isAssigned = restrictedWarehouseId && wh.id === restrictedWarehouseId;
+                          return (
+                            <SelectItem key={wh.id} value={wh.name} className="text-xs">
+                              {isAssigned ? '⭐ ' : ''}
+                              {wh.name}
+                            </SelectItem>
+                          );
+                        })}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {/* Selector de Categoría visible */}
+                  <div className="md:col-span-2">
+                    <Select value={selectedCategoryFilter} onValueChange={setSelectedCategoryFilter}>
+                      <SelectTrigger className="h-10 rounded-xl bg-background border-border text-xs font-bold">
+                        <div className="flex items-center gap-1.5 truncate">
+                          <Tag size={13} className="text-primary shrink-0" />
+                          <SelectValue placeholder="Categoría" />
+                        </div>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="ALL" className="text-xs font-semibold">
+                          Todas Categorías
+                        </SelectItem>
+                        {dynamicCategories.map((cat) => (
+                          <SelectItem key={cat} value={cat} className="text-xs">
+                            {cat} ({inventoryKpis.categoryCounts[cat] || 0})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {/* Acciones directas siempre a la vista */}
+                  <div className="md:col-span-2 flex items-center justify-end gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setShowCategoriesModal(true)}
+                      className="h-10 px-3 rounded-xl text-xs font-bold gap-1.5 flex-1 md:flex-initial"
+                      title="Crear, renombrar o eliminar categorías de productos"
+                    >
+                      <FolderKanban size={14} className="text-primary" />
+                      Categorías
+                    </Button>
+                    {config?.['inventory_toma_fisica'] !== false && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => setActiveTab('auditoria')}
+                        className="h-10 px-3 rounded-xl text-xs font-bold gap-1.5 shrink-0"
+                        title="Ir a Toma Física / Conteo Diario"
                       >
-                        Consolidado (Todas)
+                        <ClipboardList size={14} />
+                        Conteo
                       </Button>
-                      {warehouses?.map((wh: any) => {
-                        const isAssigned = restrictedWarehouseId && wh.id === restrictedWarehouseId;
-                        const isForeign = restrictedWarehouseId && wh.id !== restrictedWarehouseId;
-                        return (
-                          <Button 
-                            key={wh.id}
-                            variant={selectedWarehouse === wh.name ? 'default' : 'ghost'} 
-                            className="w-full justify-between rounded-xl h-10 text-xs font-bold truncate"
-                            onClick={() => setSelectedWarehouse(wh.name)}
-                          >
-                            <span className="truncate">{isAssigned ? '⭐ ' : ''}{wh.name}</span>
-                            {isForeign && (
-                              <span className="text-[9px] font-bold opacity-70 ml-1 shrink-0">Consulta</span>
-                            )}
-                          </Button>
-                        );
-                      })}
-                    </div>
-                  </CardContent>
-                </Card>
-                <div className="lg:hidden">
-                  <Select value={selectedWarehouse} onValueChange={setSelectedWarehouse}>
-                    <SelectTrigger className="w-full rounded-xl bg-card border-border shadow-sm h-11 border-none shadow-sm text-xs font-bold">
-                      <SelectValue placeholder="Filtrar por bodega" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="Todas">Consolidado (Todas)</SelectItem>
-                      {warehouses?.map((wh: any) => (
-                        <SelectItem key={wh.id} value={wh.name}>{wh.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    )}
+                  </div>
+                </div>
+
+                {/* Chips rápidos de categorías más usadas */}
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategoryFilter('ALL')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap border transition-colors ${
+                      selectedCategoryFilter === 'ALL'
+                        ? 'bg-primary text-primary-foreground border-primary'
+                        : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                    }`}
+                  >
+                    Todas ({inventory.length})
+                  </button>
+                  {dynamicCategories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategoryFilter(cat)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap border transition-colors ${
+                        selectedCategoryFilter === cat
+                          ? 'bg-primary text-primary-foreground border-primary'
+                          : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                      }`}
+                    >
+                      {cat}
+                      {inventoryKpis.categoryCounts[cat] ? ` (${inventoryKpis.categoryCounts[cat]})` : ''}
+                    </button>
+                  ))}
                 </div>
               </div>
- 
-              <div className="lg:col-span-3 space-y-4">
-                <div className="relative">
-                  <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                  <Input 
-                    placeholder={selectedWarehouse === 'Todas' ? "Buscar por SKU, nombre o ubicación en bodega..." : `Buscar existencias en '${selectedWarehouse}'...`} 
-                    value={searchTerm}
-                    onChange={e => setSearchTerm(e.target.value)}
-                    className="pl-12 h-12 bg-background border-input border-none shadow-sm rounded-2xl text-xs md:text-sm"
-                  />
-                </div>
- 
-                <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
-                  <div className="overflow-x-auto">
-                    <Table>
-                      <TableHeader className="bg-white/10 border-b border-white/10">
-                        <TableRow>
-                          <TableHead className="text-[10px] font-bold uppercase px-4 md:px-6">SKU</TableHead>
-                          <TableHead className="text-[10px] font-bold uppercase">Producto / Ubicación</TableHead>
-                          <TableHead className="text-center text-[10px] font-bold uppercase">Stock en Bodega</TableHead>
-                          {effectiveCanSeeCosts && (
-                            <TableHead className="text-right text-[10px] font-bold uppercase px-4 md:px-6">Precio</TableHead>
-                          )}
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {loadingInv ? (
-                          <TableRow><TableCell colSpan={effectiveCanSeeCosts ? 4 : 3} className="text-center py-12 text-xs">Cargando...</TableCell></TableRow>
-                        ) : filteredItems.length === 0 ? (
-                          <TableRow>
-                            <TableCell colSpan={effectiveCanSeeCosts ? 4 : 3} className="text-center py-16 text-slate-400 italic text-xs">
-                              {selectedWarehouse === 'Todas' 
-                                ? 'No se encontraron productos en el inventario.' 
-                                : `No hay productos asignados a la bodega '${selectedWarehouse}' todavía.`}
+
+              {/* Tabla de existencias limpia */}
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader className="bg-muted/25 border-b border-border">
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="text-[10px] font-bold uppercase px-4 w-32">SKU</TableHead>
+                      <TableHead className="text-[10px] font-bold uppercase">Producto / Categoría / Ubicación</TableHead>
+                      <TableHead className="text-center text-[10px] font-bold uppercase w-36">Stock en Bodega</TableHead>
+                      {effectiveCanSeeCosts && (
+                        <TableHead className="text-right text-[10px] font-bold uppercase w-28">Precio PVP</TableHead>
+                      )}
+                      <TableHead className="text-right text-[10px] font-bold uppercase px-4 w-32">Acciones</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {loadingInv ? (
+                      <TableRow>
+                        <TableCell colSpan={effectiveCanSeeCosts ? 5 : 4} className="text-center py-12 text-xs text-muted-foreground">
+                          <Loader2 size={22} className="animate-spin mx-auto mb-2 text-primary" />
+                          Cargando inventario...
+                        </TableCell>
+                      </TableRow>
+                    ) : filteredItems.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={effectiveCanSeeCosts ? 5 : 4} className="text-center py-14 text-muted-foreground text-xs">
+                          <Package size={28} className="mx-auto mb-2 opacity-30" />
+                          {selectedWarehouse === 'Todas'
+                            ? 'No se encontraron productos con los filtros aplicados.'
+                            : `No hay productos que coincidan en la bodega "${selectedWarehouse}".`}
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      filteredItems.map((item) => {
+                        const stockToShow =
+                          selectedWarehouse === 'Todas'
+                            ? item.quantity
+                            : item.bodegas?.[selectedWarehouse] || 0;
+                        const isGlobalMatch = Boolean((item as any)._isGlobalCatalogMatch);
+                        return (
+                          <TableRow
+                            key={item.id}
+                            className={`border-b border-border/60 hover:bg-muted/30 transition-colors ${
+                              isGlobalMatch ? 'bg-amber-500/[0.04]' : ''
+                            }`}
+                          >
+                            <TableCell className="px-4 font-mono font-bold text-muted-foreground text-[11px] whitespace-nowrap">
+                              {item.sku}
                             </TableCell>
-                          </TableRow>
-                        ) : filteredItems?.map((item) => {
-                          const stockToShow = selectedWarehouse === 'Todas' 
-                            ? item.quantity 
-                            : (item.bodegas?.[selectedWarehouse] || 0);
-                          const isGlobalMatch = Boolean((item as any)._isGlobalCatalogMatch);
-                          return (
-                            <TableRow key={item.id} className={`hover:bg-white/10 border-b border-white/5 transition-colors ${isGlobalMatch ? 'bg-amber-500/[0.04]' : ''}`}>
-                              <TableCell className="px-4 md:px-6 font-mono font-bold text-slate-600 dark:text-muted-foreground text-[10px] md:text-[11px] whitespace-nowrap">{item.sku}</TableCell>
-                              <TableCell className="font-bold text-foreground text-xs min-w-[140px]">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span>{item.name}</span>
-                                  {isGlobalMatch && (
-                                    <Badge variant="outline" className="text-[9px] font-bold border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300">
-                                      Catálogo Global · Sin stock aquí
-                                    </Badge>
-                                  )}
-                                </div>
+                            <TableCell className="py-2.5 min-w-[180px]">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-foreground text-xs">{item.name}</span>
+                                {isGlobalMatch && (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[9px] font-bold border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                                  >
+                                    Catálogo Global · Sin stock aquí
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                <span className="text-[9.5px] font-semibold px-1.5 py-0.2 rounded bg-muted text-muted-foreground">
+                                  {item.category || 'General'}
+                                </span>
                                 {item.location && (
-                                  <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 text-[9.5px] font-bold">
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 text-[9.5px] font-bold">
                                     <MapPin size={9} /> {item.location}
                                   </span>
                                 )}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-center">
+                              <Badge
+                                variant="outline"
+                                className={`font-mono font-black text-[10.5px] px-2.5 py-0.5 ${
+                                  stockToShow <= 0
+                                    ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                                    : stockToShow <= 5
+                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                                    : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                                }`}
+                              >
+                                {stockToShow} un.
+                              </Badge>
+                            </TableCell>
+                            {effectiveCanSeeCosts && (
+                              <TableCell className="text-right font-mono font-bold text-foreground text-xs whitespace-nowrap">
+                                ${(item.price || 0).toFixed(2)}
                               </TableCell>
-                              <TableCell className="text-center">
-                                <div className="inline-flex items-center justify-center gap-1.5">
-                                  <Badge className={`font-black text-[9px] h-5 ${stockToShow <= 0 ? 'bg-rose-50 text-rose-600 border-rose-100' : 'bg-emerald-50 text-emerald-600 border-emerald-100'}`} variant="outline">
-                                    {stockToShow} un.
-                                  </Badge>
-                                  <EntityThreadButton
-                                    compact
-                                    className="h-6 px-1.5 rounded-lg"
-                                    input={{
-                                      category: 'CONSULTA',
-                                      entityType: 'PRODUCTO_SKU',
-                                      entityId: String(item.sku),
-                                      entityLabel: `${item.name} [${item.sku}]`,
-                                      entityRoute: '/logistica?tab=inventario',
-                                      targetArea: 'COMPRAS',
-                                      summaryPayload: {
-                                        sku: item.sku,
-                                        qty: stockToShow,
-                                        notes: `Bodega filtro: ${selectedWarehouse}`,
-                                      },
+                            )}
+                            <TableCell className="text-right px-4">
+                              <div className="inline-flex items-center gap-1">
+                                {effectiveCanSeeCosts && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => {
+                                      handleSelectPriceProduct(item);
+                                      setActiveTab('catalogo');
+                                      setCatalogInnerTab('precios');
                                     }}
-                                  />
-                                </div>
-                              </TableCell>
-                              {effectiveCanSeeCosts && (
-                                <TableCell className="text-right px-4 md:px-6 font-bold text-foreground text-xs whitespace-nowrap">
-                                  ${(item.price || 0).toFixed(2)}
-                                </TableCell>
-                              )}
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                  </div>
-                </Card>
+                                    className="h-7 px-2 rounded-lg text-[11px] font-bold text-muted-foreground hover:text-primary gap-1"
+                                    title="Editar precio, categoría y ficha del producto"
+                                  >
+                                    <Pencil size={11} /> Editar
+                                  </Button>
+                                )}
+                                <EntityThreadButton
+                                  compact
+                                  className="h-7 px-1.5 rounded-lg"
+                                  input={{
+                                    category: 'CONSULTA',
+                                    entityType: 'PRODUCTO_SKU',
+                                    entityId: String(item.sku),
+                                    entityLabel: `${item.name} [${item.sku}]`,
+                                    entityRoute: '/logistica?tab=inventario',
+                                    targetArea: 'COMPRAS',
+                                    summaryPayload: {
+                                      sku: item.sku,
+                                      qty: stockToShow,
+                                      notes: `Bodega filtro: ${selectedWarehouse}`,
+                                    },
+                                  }}
+                                />
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
+                    )}
+                  </TableBody>
+                </Table>
               </div>
             </div>
           </TabsContent>
 
           <TabsContent value="catalogo" className="space-y-4 outline-none">
-            <Tabs defaultValue="maestro" className="w-full space-y-4">
+            <Tabs value={catalogInnerTab} onValueChange={setCatalogInnerTab} className="w-full space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <TabsList className="bg-card border border-border/70 shadow-sm rounded-xl p-1 flex w-fit overflow-x-auto">
-                  <TabsTrigger value="maestro" onClick={() => setMaestroSubTab('catalogo')} className="rounded-lg text-xs font-bold data-[state=active]:bg-indigo-600 data-[state=active]:text-white">
-                    Listado Maestro
+                <TabsList className="bg-card border border-border/70 shadow-sm rounded-xl p-1 flex flex-wrap h-auto w-fit gap-1">
+                  <TabsTrigger
+                    value="maestro"
+                    onClick={() => setMaestroSubTab('catalogo')}
+                    className={`rounded-lg text-xs font-bold ${
+                      catalogInnerTab === 'maestro' && maestroSubTab === 'catalogo'
+                        ? 'bg-indigo-600 text-white'
+                        : ''
+                    }`}
+                  >
+                    Catálogo y Categorías
                   </TabsTrigger>
                   {effectiveCanSeeCosts && (
                     <TabsTrigger value="precios" className="rounded-lg text-xs font-bold data-[state=active]:bg-emerald-600 data-[state=active]:text-white">
@@ -1951,26 +2405,32 @@ export default function InventoryTab({
                   <TabsTrigger value="vinculacion" className="rounded-lg text-xs font-bold data-[state=active]:bg-amber-600 data-[state=active]:text-white">
                     Vincular Proveedores
                   </TabsTrigger>
-                </TabsList>
-
-                <div className="flex gap-1 bg-card border border-border/70 shadow-sm p-1 rounded-xl w-fit">
-                  <Button 
-                    variant={maestroSubTab === 'catalogo' ? 'default' : 'ghost'} 
-                    size="sm" 
-                    className="rounded-lg text-xs h-7 px-3 font-bold"
-                    onClick={() => setMaestroSubTab('catalogo')}
-                  >
-                    Catálogo General
-                  </Button>
-                  <Button 
-                    variant={maestroSubTab === 'empresas' ? 'default' : 'ghost'} 
-                    size="sm" 
-                    className="rounded-lg text-xs h-7 px-3 font-bold"
-                    onClick={() => setMaestroSubTab('empresas')}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCatalogInnerTab('maestro');
+                      setMaestroSubTab('empresas');
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                      catalogInnerTab === 'maestro' && maestroSubTab === 'empresas'
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
                   >
                     Códigos de Empresas
-                  </Button>
-                </div>
+                  </button>
+                </TabsList>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowCategoriesModal(true)}
+                  className="h-9 px-3 rounded-xl text-xs font-bold gap-1.5"
+                >
+                  <FolderKanban size={14} className="text-primary" />
+                  Gestionar Categorías ({dynamicCategories.length})
+                </Button>
               </div>
               <TabsContent value="maestro" className="space-y-4 outline-none">
 
@@ -2024,7 +2484,16 @@ export default function InventoryTab({
                         </div>
  
                         <div className="space-y-2">
-                          <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Categoría</Label>
+                          <div className="flex items-center justify-between">
+                            <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Categoría</Label>
+                            <button
+                              type="button"
+                              onClick={() => setShowCategoriesModal(true)}
+                              className="text-[10px] font-bold text-primary hover:underline"
+                            >
+                              + Gestionar
+                            </button>
+                          </div>
                           <Select 
                             value={productForm.category} 
                             onValueChange={(val) => setProductForm({...productForm, category: val})}
@@ -2033,16 +2502,11 @@ export default function InventoryTab({
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              <SelectItem value="General" className="text-xs">General</SelectItem>
-                              <SelectItem value="Ferretería" className="text-xs">Ferretería</SelectItem>
-                              <SelectItem value="Fontanería" className="text-xs">Fontanería</SelectItem>
-                              <SelectItem value="Electricidad" className="text-xs">Electricidad</SelectItem>
-                              <SelectItem value="Herramientas" className="text-xs">Herramientas</SelectItem>
-                              <SelectItem value="Mantenimiento" className="text-xs">Mantenimiento</SelectItem>
-                              <SelectItem value="Automotriz" className="text-xs">Automotriz</SelectItem>
-                              <SelectItem value="Repuestos de Vehículos" className="text-xs">Repuestos de Vehículos</SelectItem>
-                              <SelectItem value="Accesorios" className="text-xs">Accesorios</SelectItem>
-                              <SelectItem value="Lubricantes" className="text-xs">Lubricantes</SelectItem>
+                              {dynamicCategories.map((cat) => (
+                                <SelectItem key={cat} value={cat} className="text-xs">
+                                  {cat}
+                                </SelectItem>
+                              ))}
                             </SelectContent>
                           </Select>
                         </div>
@@ -2390,15 +2854,30 @@ export default function InventoryTab({
                             </Select>
                           </div>
                           <div className="space-y-2">
-                            <Label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Categoría / Área Contable</Label>
+                            <div className="flex items-center justify-between">
+                              <Label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Categoría</Label>
+                              <button
+                                type="button"
+                                onClick={() => setShowCategoriesModal(true)}
+                                className="text-[10px] font-bold text-primary hover:underline"
+                              >
+                                + Gestionar
+                              </button>
+                            </div>
                             <Select value={selectedPriceCategory} onValueChange={setSelectedPriceCategory}>
                               <SelectTrigger className="h-11 bg-background border-input rounded-xl text-xs font-bold"><SelectValue /></SelectTrigger>
-                              <SelectContent className="rounded-xl">
-                                <SelectItem value="Inventario de Mercadería">Inventario</SelectItem>
-                                <SelectItem value="Gastos de Administración">Gtos. Admin</SelectItem>
-                                <SelectItem value="Gastos de Venta">Gtos. Venta</SelectItem>
-                                <SelectItem value="Propiedad, Planta y Equipo">Propiedad y Equipo</SelectItem>
-                                <SelectItem value="General">General</SelectItem>
+                              <SelectContent className="rounded-xl max-h-64">
+                                {Array.from(
+                                  new Set([
+                                    ...dynamicCategories,
+                                    selectedPriceCategory,
+                                    'Inventario de Mercadería',
+                                  ].filter(Boolean))
+                                ).map((cat) => (
+                                  <SelectItem key={cat} value={cat} className="text-xs">
+                                    {cat}
+                                  </SelectItem>
+                                ))}
                               </SelectContent>
                             </Select>
                           </div>
@@ -3039,488 +3518,17 @@ export default function InventoryTab({
                 <TabsTrigger value="toma-fisica" className="rounded-lg text-xs font-bold data-[state=active]:bg-blue-600 data-[state=active]:text-white">Toma Física</TabsTrigger>
                 <TabsTrigger value="config" className="rounded-lg text-xs font-bold data-[state=active]:bg-blue-600 data-[state=active]:text-white">Mapeo de Bodegas</TabsTrigger>
               </TabsList>
-              <TabsContent value="toma-fisica" className="space-y-0 outline-none animate-in fade-in duration-300">
-              {/* Container estilo hoja de cálculo neón oscuro */}
-              <div
-                style={{ background: 'linear-gradient(135deg, #0b0d19 0%, #0f1128 60%, #0b0f24 100%)' }}
-                className="rounded-2xl border border-slate-800/60 overflow-hidden shadow-2xl shadow-black/60"
-              >
-                {/* ── Barra de herramientas superior ── */}
-                <div
-                  style={{ background: 'rgba(15,17,40,0.95)', borderBottom: '1px solid rgba(99,102,241,0.20)' }}
-                  className="px-5 py-4 flex flex-wrap items-center gap-3"
-                >
-                  {/* Título */}
-                  <div className="flex items-center gap-2 mr-2">
-                    <div style={{ background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', boxShadow: '0 0 12px rgba(99,102,241,0.5)' }}
-                      className="p-1.5 rounded-lg">
-                      <ClipboardList size={15} className="text-white" />
-                    </div>
-                    <div>
-                      <p className="text-[11px] font-black text-white tracking-wide leading-none">TOMA FÍSICA</p>
-                      <p className="text-[9px] text-indigo-400/70 font-medium mt-0.5">Hoja de Conteo de Inventario</p>
-                    </div>
-                  </div>
-
-                  {/* Bodega a auditar (filtrada según usuario) */}
-                  <div className="flex items-center gap-2 border border-slate-700/60 rounded-xl px-3 py-1.5 bg-slate-900/60">
-                    <span className="text-[9px] font-black uppercase tracking-widest text-slate-500">Bodega</span>
-                    {restrictedWarehouseId ? (
-                      <span className="text-[11px] font-black text-emerald-400">
-                        {warehouses?.find((w: any) => w.id === restrictedWarehouseId)?.name || 'Mi Bodega Asignada'}
-                      </span>
-                    ) : (
-                      <select
-                        value={tomaFisicaWarehouseId}
-                        onChange={(e) => {
-                          const nextWh = e.target.value;
-                          setTomaFisicaWarehouseId(nextWh);
-                          void fetchTomaFisicaItems(nextWh);
-                        }}
-                        className="bg-slate-900 text-[11px] font-bold text-cyan-400 border-none outline-none cursor-pointer"
-                      >
-                        <option value="ALL">Todas (Consolidado)</option>
-                        {(warehouses || []).map((w: any) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-
-                  {/* Fecha de corte */}
-                  <div className="flex items-center gap-2 border border-slate-700/60 rounded-xl px-3 py-1.5 bg-slate-900/60">
-                    <span className="text-[9px] font-black uppercase tracking-widest text-slate-500">Fecha Corte</span>
-                    <input
-                      type="date"
-                      value={tomaFisicaFechaCorte}
-                      onChange={e => setTomaFisicaFechaCorte(e.target.value)}
-                      className="bg-transparent text-[11px] font-bold text-cyan-400 border-none outline-none cursor-pointer"
-                    />
-                  </div>
-
-                  {/* Buscador */}
-                  <div className="flex-1 min-w-[180px] max-w-xs flex items-center gap-2 border border-slate-700/60 rounded-xl px-3 py-1.5 bg-slate-900/60">
-                    <Search size={12} className="text-slate-500 shrink-0" />
-                    <input
-                      type="text"
-                      placeholder="Buscar SKU o producto..."
-                      value={tomaFisicaSearch}
-                      onChange={e => setTomaFisicaSearch(e.target.value)}
-                      className="bg-transparent text-[11px] text-white placeholder:text-slate-600 border-none outline-none w-full"
-                    />
-                  </div>
-
-                  {/* Botón recargar */}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => fetchTomaFisicaItems()}
-                    disabled={loadingTomaFisica}
-                    className="h-8 px-3 text-slate-400 hover:text-cyan-400 hover:bg-cyan-400/10 rounded-xl border border-slate-700/50 text-[10px] font-bold gap-1.5 transition-all"
-                  >
-                    {loadingTomaFisica
-                      ? <Loader2 size={12} className="animate-spin" />
-                      : <ArrowRight size={12} className="rotate-[-90deg]" />}
-                    Recargar
-                  </Button>
-
-                  {/* Spacer */}
-                  <div className="flex-1" />
-
-                  {/* Contador de ítems */}
-                  <div className="text-[10px] font-bold text-slate-500">
-                    {tomaFisicaFiltered.length} de {tomaFisicaGrid.length} ítems
-                  </div>
-
-                  {/* Botón Finalizar Conteo */}
-                  <Button
-                    onClick={handleFinalizarConteo}
-                    disabled={tomaFisicaSaving || loadingTomaFisica}
-                    className="h-9 px-5 font-black text-[11px] rounded-xl gap-2 transition-all active:scale-95"
-                    style={{
-                      background: tomaFisicaSaving
-                        ? 'rgba(99,102,241,0.3)'
-                        : 'linear-gradient(135deg,#6366f1,#8b5cf6)',
-                      boxShadow: '0 0 20px rgba(99,102,241,0.45)',
-                      color: 'white'
-                    }}
-                  >
-                    {tomaFisicaSaving
-                      ? <><Loader2 size={13} className="animate-spin" /> Guardando...</>
-                      : isBlindCountMode
-                        ? <><Lock size={13} /> ENVIAR CONTEO CIEGO</>
-                        : <><Save size={13} /> FINALIZAR CONTEO</>
-                    }
-                  </Button>
-                </div>
-
-                {/* ── Banda de estadísticas en tiempo real ── */}
-                <div
-                  style={{ background: 'rgba(11,13,25,0.8)', borderBottom: '1px solid rgba(30,41,59,0.8)' }}
-                  className="px-5 py-2 flex items-center gap-6 overflow-x-auto"
-                >
-                  {isBlindCountMode && (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-black shrink-0">
-                      <Lock size={11} /> CONTEO CIEGO ACTIVO (Stock del sistema oculto · Requiere PIN de Supervisor)
-                    </span>
-                  )}
-                  {(isBlindCountMode
-                    ? [
-                        {
-                          label: 'Contados',
-                          value: tomaFisicaStats.contados,
-                          color: '#6366f1',
-                          bg: 'rgba(99,102,241,0.12)',
-                          glow: 'rgba(99,102,241,0.35)'
-                        },
-                        {
-                          label: 'Total Catálogo',
-                          value: tomaFisicaGrid.length,
-                          color: '#38bdf8',
-                          bg: 'rgba(56,189,248,0.08)',
-                          glow: 'transparent'
-                        }
-                      ]
-                    : [
-                        {
-                          label: 'Contados',
-                          value: tomaFisicaStats.contados,
-                          color: '#6366f1',
-                          bg: 'rgba(99,102,241,0.12)',
-                          glow: 'rgba(99,102,241,0.35)'
-                        },
-                        {
-                          label: 'Sobrantes ▲',
-                          value: tomaFisicaStats.sobrantes,
-                          color: '#10b981',
-                          bg: 'rgba(16,185,129,0.10)',
-                          glow: 'rgba(16,185,129,0.30)'
-                        },
-                        {
-                          label: 'Faltantes ▼',
-                          value: tomaFisicaStats.faltantes,
-                          color: '#f43f5e',
-                          bg: 'rgba(244,63,94,0.10)',
-                          glow: 'rgba(244,63,94,0.30)'
-                        },
-                        {
-                          label: 'Sin Diferencia ●',
-                          value: tomaFisicaStats.exactos,
-                          color: '#94a3b8',
-                          bg: 'rgba(148,163,184,0.08)',
-                          glow: 'transparent'
-                        },
-                        {
-                          label: 'Total Catálogo',
-                          value: tomaFisicaGrid.length,
-                          color: '#38bdf8',
-                          bg: 'rgba(56,189,248,0.08)',
-                          glow: 'transparent'
-                        }
-                      ]
-                  ).map(stat => (
-                    <div key={stat.label} className="flex items-center gap-2 shrink-0">
-                      <div
-                        style={{ background: stat.bg, border: `1px solid ${stat.color}30`, boxShadow: `0 0 8px ${stat.glow}` }}
-                        className="px-2.5 py-0.5 rounded-lg"
-                      >
-                        <span style={{ color: stat.color }} className="text-base font-black tabular-nums">
-                          {stat.value}
-                        </span>
-                      </div>
-                      <span className="text-[9px] font-bold uppercase tracking-widest text-slate-600">{stat.label}</span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* ── Cabecera de columnas tipo Excel ── */}
-                <div
-                  style={{
-                    gridTemplateColumns: isBlindCountMode
-                      ? '48px 120px 1fr 160px'
-                      : '48px 120px 1fr 110px 150px 110px',
-                    background: 'rgba(15,17,40,0.98)',
-                    borderBottom: '1px solid rgba(30,41,59,1)',
-                    display: 'grid',
-                    gap: 0,
-                  }}
-                  className="sticky top-0 z-10"
-                >
-                  {/* Número de fila */}
-                  <div className="px-3 py-2.5 text-center border-r border-slate-800/80">
-                    <span className="text-[9px] font-black uppercase tracking-widest text-slate-600">#</span>
-                  </div>
-                  {/* SKU */}
-                  <div className="px-3 py-2.5 border-r border-slate-800/80">
-                    <span
-                      style={{ color: '#38bdf8', textShadow: '0 0 10px rgba(56,189,248,0.6)' }}
-                      className="text-[9px] font-black uppercase tracking-widest"
-                    >
-                      SKU
-                    </span>
-                  </div>
-                  {/* Descripción */}
-                  <div className="px-4 py-2.5 border-r border-slate-800/80">
-                    <span
-                      style={{ color: '#38bdf8', textShadow: '0 0 10px rgba(56,189,248,0.6)' }}
-                      className="text-[9px] font-black uppercase tracking-widest"
-                    >
-                      Descripción del Producto / Ubicación
-                    </span>
-                  </div>
-                  {/* Sistema (oculto en Conteo Ciego) */}
-                  {!isBlindCountMode && (
-                    <div className="px-3 py-2.5 text-right border-r border-slate-800/80">
-                      <span
-                        style={{ color: '#818cf8', textShadow: '0 0 8px rgba(129,140,248,0.5)' }}
-                        className="text-[9px] font-black uppercase tracking-widest"
-                      >
-                        Sistema
-                      </span>
-                    </div>
-                  )}
-                  {/* Conteo Real */}
-                  <div className={`px-3 py-2.5 text-center ${!isBlindCountMode ? 'border-r border-slate-800/80' : ''}`}>
-                    <span
-                      style={{ color: '#34d399', textShadow: '0 0 10px rgba(52,211,153,0.6)' }}
-                      className="text-[9px] font-black uppercase tracking-widest"
-                    >
-                      ✏ Conteo Físico
-                    </span>
-                  </div>
-                  {/* Diferencia (oculta en Conteo Ciego) */}
-                  {!isBlindCountMode && (
-                    <div className="px-3 py-2.5 text-right">
-                      <span
-                        style={{ color: '#f59e0b', textShadow: '0 0 8px rgba(245,158,11,0.5)' }}
-                        className="text-[9px] font-black uppercase tracking-widest"
-                      >
-                        Δ Diferencia
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {/* ── Cuerpo de la hoja de cálculo ── */}
-                <div className="overflow-y-auto" style={{ maxHeight: '58vh' }}>
-                  {loadingTomaFisica ? (
-                    <div className="flex flex-col items-center justify-center py-24 gap-4">
-                      <Loader2 size={36} className="animate-spin text-indigo-500" style={{ filter: 'drop-shadow(0 0 12px rgba(99,102,241,0.7))' }} />
-                      <p className="text-[11px] text-slate-500 font-bold tracking-wider">Cargando catálogo desde Supabase...</p>
-                    </div>
-                  ) : tomaFisicaFiltered.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-24 gap-3">
-                      <Package size={40} className="text-slate-700" />
-                      <p className="text-[12px] text-slate-600 font-bold">
-                        {tomaFisicaSearch ? 'Sin resultados para tu búsqueda.' : 'No hay productos en el catálogo.'}
-                      </p>
-                    </div>
-                  ) : (
-                    tomaFisicaFiltered.map((row, idx) => {
-                      const tieneConteo = row.conteoReal !== '';
-                      const difNumerica = tieneConteo ? row.diferencia : null;
-                      const esSobrante = difNumerica !== null && difNumerica > 0;
-                      const esFaltante = difNumerica !== null && difNumerica < 0;
-                      const esExacto   = difNumerica !== null && difNumerica === 0;
-
-                      const colorDif = esSobrante ? '#10b981' : esFaltante ? '#f43f5e' : esExacto ? '#94a3b8' : '#334155';
-                      const glowDif  = esSobrante ? 'rgba(16,185,129,0.5)' : esFaltante ? 'rgba(244,63,94,0.5)' : 'transparent';
-
-                      return (
-                        <div
-                          key={row.sku}
-                          className="grid gap-0 border-b transition-colors duration-100 group"
-                          style={{
-                            gridTemplateColumns: isBlindCountMode
-                              ? '48px 120px 1fr 160px'
-                              : '48px 120px 1fr 110px 150px 110px',
-                            borderColor: 'rgba(30,41,59,0.6)',
-                            background: tieneConteo
-                              ? `rgba(15,17,40,0.9)`
-                              : idx % 2 === 0 ? 'rgba(11,13,25,0.6)' : 'rgba(15,17,40,0.4)'
-                          }}
-                          onMouseEnter={e => {
-                            (e.currentTarget as HTMLDivElement).style.background = 'rgba(99,102,241,0.06)';
-                          }}
-                          onMouseLeave={e => {
-                            (e.currentTarget as HTMLDivElement).style.background = tieneConteo
-                              ? 'rgba(15,17,40,0.9)'
-                              : idx % 2 === 0 ? 'rgba(11,13,25,0.6)' : 'rgba(15,17,40,0.4)';
-                          }}
-                        >
-                          {/* Número de fila */}
-                          <div className="flex items-center justify-center px-2 py-2.5 border-r border-slate-800/40">
-                            <span className="text-[9px] font-mono text-slate-700 tabular-nums">
-                              {(idx + 1).toString().padStart(3, '0')}
-                            </span>
-                          </div>
-
-                          {/* SKU */}
-                          <div className="flex items-center px-3 py-2.5 border-r border-slate-800/40">
-                            <span
-                              className="text-[10px] font-mono font-black truncate"
-                              style={{ color: '#38bdf8', textShadow: tieneConteo ? '0 0 8px rgba(56,189,248,0.4)' : 'none' }}
-                            >
-                              {row.sku}
-                            </span>
-                          </div>
-
-                          {/* Descripción + Ubicación */}
-                          <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-r border-slate-800/40 min-w-0">
-                            <span className="text-[11px] text-slate-300 font-medium truncate group-hover:text-white transition-colors">
-                              {row.name}
-                            </span>
-                            {row.location && (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[9px] font-bold shrink-0">
-                                <MapPin size={9} /> {row.location}
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Sistema (oculto en Conteo Ciego) */}
-                          {!isBlindCountMode && (
-                            <div className="flex items-center justify-end px-3 py-2.5 border-r border-slate-800/40">
-                              <span className="text-[11px] font-bold tabular-nums text-slate-400">
-                                {row.sistemaStock}
-                              </span>
-                            </div>
-                          )}
-
-                          {/* Conteo Real (Editable) */}
-                          <div className={`flex items-center justify-center px-2 py-1.5 ${!isBlindCountMode ? 'border-r border-slate-800/40' : ''}`}>
-                            <input
-                              id={`conteo-${row.sku}`}
-                              type="number"
-                              min="0"
-                              step="1"
-                              placeholder="—"
-                              value={row.conteoReal}
-                              onChange={e => handleConteoRealChange(row.sku, e.target.value)}
-                              className="w-full h-7 text-center text-[12px] font-black rounded-lg border outline-none tabular-nums transition-all"
-                              style={{
-                                background: tieneConteo
-                                  ? 'rgba(52,211,153,0.08)'
-                                  : 'rgba(30,41,59,0.5)',
-                                border: tieneConteo
-                                  ? '1px solid rgba(52,211,153,0.35)'
-                                  : '1px solid rgba(30,41,59,0.8)',
-                                color: tieneConteo ? '#34d399' : '#64748b',
-                                boxShadow: tieneConteo ? '0 0 8px rgba(52,211,153,0.2)' : 'none',
-                              }}
-                              onFocus={e => {
-                                (e.target as HTMLInputElement).style.border = '1px solid rgba(52,211,153,0.7)';
-                                (e.target as HTMLInputElement).style.boxShadow = '0 0 12px rgba(52,211,153,0.35)';
-                              }}
-                              onBlur={e => {
-                                const hasVal = (e.target as HTMLInputElement).value !== '';
-                                (e.target as HTMLInputElement).style.border = hasVal
-                                  ? '1px solid rgba(52,211,153,0.35)'
-                                  : '1px solid rgba(30,41,59,0.8)';
-                                (e.target as HTMLInputElement).style.boxShadow = hasVal ? '0 0 8px rgba(52,211,153,0.2)' : 'none';
-                              }}
-                            />
-                          </div>
-
-                          {/* Diferencia (oculta en Conteo Ciego) */}
-                          {!isBlindCountMode && (
-                            <div className="flex items-center justify-end px-3 py-2.5">
-                              {tieneConteo ? (
-                                <span
-                                  className="text-[12px] font-black tabular-nums"
-                                  style={{
-                                    color: colorDif,
-                                    textShadow: `0 0 10px ${glowDif}`,
-                                  }}
-                                >
-                                  {esSobrante ? '+' : ''}{row.diferencia}
-                                </span>
-                              ) : (
-                                <span className="text-[11px] font-bold text-slate-800">—</span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-
-                {/* Modal de Autorización con PIN de Supervisor para Conteo Ciego */}
-                <Dialog open={showTomaPinDialog} onOpenChange={setShowTomaPinDialog}>
-                  <DialogContent className="sm:max-w-md rounded-2xl">
-                    <DialogHeader>
-                      <DialogTitle className="text-sm font-black flex items-center gap-2">
-                        <ShieldCheck size={16} className="text-indigo-500" />
-                        Confirmar Conteo Físico Ciego ({tomaFisicaStats.contados} ítems)
-                      </DialogTitle>
-                      <DialogDescription className="text-xs">
-                        Tu usuario opera en modo Conteo Ciego. Un Supervisor/Administrador puede aprobarlo ahora con su PIN Interno, o puedes enviarlo como pendiente de revisión.
-                      </DialogDescription>
-                    </DialogHeader>
-                    <div className="space-y-3 py-2">
-                      <div className="space-y-1.5">
-                        <Label className="text-[11px] font-bold">PIN Interno de Supervisor (opcional para aprobar al instante)</Label>
-                        <Input
-                          type="password"
-                          maxLength={8}
-                          value={supervisorPinInput}
-                          onChange={(e) => setSupervisorPinInput(e.target.value)}
-                          placeholder="••••"
-                          className="h-10 text-center font-mono text-base tracking-[6px]"
-                        />
-                      </div>
-                    </div>
-                    <DialogFooter className="flex-col sm:flex-row gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        disabled={tomaFisicaSaving}
-                        onClick={() => executeSaveTomaFisica({ status: 'PENDIENTE_APROBACION' })}
-                        className="h-9 rounded-xl text-xs font-bold"
-                      >
-                        Guardar Pendiente de Revisión
-                      </Button>
-                      <Button
-                        type="button"
-                        disabled={tomaFisicaSaving || supervisorPinInput.trim().length < 4}
-                        onClick={handleApproveBlindCountWithPin}
-                        className="h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold gap-1.5"
-                      >
-                        <Lock size={13} /> Aprobar con PIN
-                      </Button>
-                    </DialogFooter>
-                  </DialogContent>
-                </Dialog>
-
-                {/* ── Barra de pie / resumen ── */}
-                <div
-                  style={{ background: 'rgba(10,12,22,0.95)', borderTop: '1px solid rgba(30,41,59,0.8)' }}
-                  className="px-5 py-3 flex flex-wrap items-center gap-4"
-                >
-                  <span className="text-[9px] font-black uppercase tracking-widest text-slate-600">Leyenda:</span>
-                  {[
-                    { color: '#34d399', glow: 'rgba(52,211,153,0.5)', label: 'Conteo ingresado' },
-                    { color: '#10b981', glow: 'rgba(16,185,129,0.4)', label: 'Sobrante (+)' },
-                    { color: '#f43f5e', glow: 'rgba(244,63,94,0.4)',  label: 'Faltante (−)' },
-                    { color: '#94a3b8', glow: 'transparent',           label: 'Sin diferencia' },
-                  ].map(l => (
-                    <div key={l.label} className="flex items-center gap-1.5">
-                      <div
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ background: l.color, boxShadow: `0 0 6px ${l.glow}` }}
-                      />
-                      <span className="text-[9px] text-slate-600 font-medium">{l.label}</span>
-                    </div>
-                  ))}
-                  <div className="flex-1" />
-                  <span className="text-[9px] text-slate-700 font-mono">
-                    Fórmula: <span className="text-indigo-500">Δ = Conteo Real − Sistema</span>
-                  </span>
-                </div>
-              </div>
-            </TabsContent>
+              <TabsContent value="toma-fisica" className="space-y-4 outline-none animate-in fade-in duration-300">
+                <DailyPhysicalCountPanel
+                  warehouses={warehouses || []}
+                  restrictedWarehouseId={restrictedWarehouseId}
+                  defaultWarehouseName={selectedWarehouse}
+                  categories={dynamicCategories}
+                  isBlindCountMode={isBlindCountMode}
+                  userEmail={user?.email}
+                  onStockAdjusted={() => loadSupabaseData()}
+                />
+              </TabsContent>
               <TabsContent value="config" className="space-y-6 outline-none">
              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                

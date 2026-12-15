@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/supabase/client';
-import { isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
+import { fetchSystemAppUsers, isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
 import { useToast } from '@/hooks/use-toast';
 import { Landmark, Plus, Users, Loader2, CheckCircle2, UserCheck, Calendar } from 'lucide-react';
 
@@ -28,9 +28,9 @@ export default function AdvancesTab() {
   const loadData = async () => {
     setLoading(true);
     try {
-      // 1. Obtener empleados
-      const { data: profs } = await supabase.from('profiles').select('id, email, role');
-      const filteredProfs = (profs || []).filter((p: any) => !isPlatformOwnerHiddenEmail(p?.email));
+      // 1. Obtener empleados reconciliados (excluyendo cuentas ocultas de plataforma)
+      const allUsers = await fetchSystemAppUsers();
+      const filteredProfs = (allUsers || []).filter((p: any) => !isPlatformOwnerHiddenEmail(p?.email));
       setEmployees(filteredProfs);
       if (filteredProfs.length > 0) setSelectedEmpId(filteredProfs[0].id);
 
