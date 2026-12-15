@@ -2,6 +2,7 @@ import { supabase } from '@/supabase/client';
 import { parseCoordsFromText, type SellerRouteStop } from '@/components/CrmMap';
 
 export const MOTO_ROUTES_CONFIG_KEY = 'erp_moto_routes_state';
+export const MOTO_HISTORY_CONFIG_KEY = 'erp_moto_routes_history';
 
 export type MotoPriorityLevel = 'URGENTE' | 'ALTA' | 'NORMAL';
 
@@ -35,7 +36,46 @@ export interface MotoRouteStop {
   source?: 'MANUAL' | 'POS_INVOICE';
   delivered: boolean;
   deliveredAt?: string;
+  /** Persona que recibió o constancia de factura firmada */
+  receivedBy?: string;
   createdAt: string;
+}
+
+export interface MotoRouteHistoryStop {
+  id: string;
+  customerId?: string;
+  customerName: string;
+  address: string;
+  lat: number;
+  lng: number;
+  priority: MotoPriorityLevel;
+  invoiceCorrelative?: string;
+  invoiceTotal?: number;
+  notes?: string;
+  delivered: boolean;
+  createdAt: string;
+  deliveredAt?: string;
+  receivedBy?: string;
+  deliveryMinutes?: number | null;
+}
+
+export interface MotoRouteHistoryEntry {
+  id: string;
+  dateStr: string;
+  closedAt: string;
+  motoId: string;
+  motoName: string;
+  motoPlate?: string;
+  originLabel: string;
+  originCoords?: { lat: number; lng: number } | null;
+  totalStops: number;
+  deliveredStops: number;
+  urgentStops: number;
+  totalInvoiceAmount: number;
+  estimatedKm: number;
+  estimatedMinutes: number;
+  avgDeliveryMinutes?: number | null;
+  stops: MotoRouteHistoryStop[];
 }
 
 export interface MotoRoutesPersistedState {
@@ -108,6 +148,55 @@ export async function saveMotoRoutesState(state: MotoRoutesPersistedState): Prom
     .upsert({ key: MOTO_ROUTES_CONFIG_KEY, value: state }, { onConflict: 'key' });
   if (error) {
     console.error('Error guardando erp_moto_routes_state:', error);
+  }
+}
+
+/**
+ * Carga el historial de jornadas/recorridos de motociclistas (sin GPS, basado en facturas y entregas).
+ */
+export async function loadMotoRoutesHistory(): Promise<MotoRouteHistoryEntry[]> {
+  let localEntries: MotoRouteHistoryEntry[] = [];
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(MOTO_HISTORY_CONFIG_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) localEntries = parsed;
+      }
+    } catch {}
+  }
+
+  try {
+    const { data } = await supabase
+      .from('system_config')
+      .select('value')
+      .eq('key', MOTO_HISTORY_CONFIG_KEY)
+      .maybeSingle();
+
+    if (Array.isArray(data?.value)) {
+      return data.value as MotoRouteHistoryEntry[];
+    }
+  } catch {}
+
+  return localEntries;
+}
+
+/**
+ * Guarda el historial de jornadas de motociclistas en localStorage y Supabase system_config ({ key, value }).
+ * Conserva las últimas 180 jornadas para mantener la carga rápida.
+ */
+export async function saveMotoRoutesHistory(entries: MotoRouteHistoryEntry[]): Promise<void> {
+  const trimmed = (entries || []).slice(0, 180);
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(MOTO_HISTORY_CONFIG_KEY, JSON.stringify(trimmed));
+    } catch {}
+  }
+  const { error } = await supabase
+    .from('system_config')
+    .upsert({ key: MOTO_HISTORY_CONFIG_KEY, value: trimmed }, { onConflict: 'key' });
+  if (error) {
+    console.error('Error guardando erp_moto_routes_history:', error);
   }
 }
 

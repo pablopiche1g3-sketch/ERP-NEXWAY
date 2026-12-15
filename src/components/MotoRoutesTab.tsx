@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Clock,
   Crosshair,
+  History,
   Loader2,
   Map as MapIcon,
   MapPin,
@@ -22,10 +23,12 @@ import {
   RefreshCw,
   RotateCcw,
   Route,
+  Save,
   Search,
   Sparkles,
   Store,
   Trash2,
+  UserCheck,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -41,13 +44,17 @@ import {
 import {
   MOTO_ROUTES_CONFIG_KEY,
   fetchRoadRoute,
+  loadMotoRoutesHistory,
   priorityRank,
   resolveStopPriority,
+  saveMotoRoutesHistory,
   type MotoPriorityLevel,
+  type MotoRouteHistoryEntry,
   type MotoRouteStop,
   type MotoRoutesPersistedState,
   type MotoUnit,
 } from '@/lib/moto-dispatch';
+import MotoRouteHistoryView from '@/components/MotoRouteHistoryView';
 
 export { MOTO_ROUTES_CONFIG_KEY };
 export type { MotoUnit, MotoRouteStop, MotoPriorityLevel };
@@ -162,9 +169,28 @@ export default function MotoRoutesTab({
 
   const [units, setUnits] = useState<MotoUnit[]>([]);
   const [stops, setStops] = useState<MotoRouteStop[]>([]);
+  const [historyEntries, setHistoryEntries] = useState<MotoRouteHistoryEntry[]>([]);
+  const [subView, setSubView] = useState<'active' | 'history'>('active');
   const [selectedMotoId, setSelectedMotoId] = useState<string>('');
   const [focusedStopId, setFocusedStopId] = useState<string | null>(null);
   const [mobileView, setMobileView] = useState<'mapa' | 'lista'>('mapa');
+
+  useEffect(() => {
+    loadMotoRoutesHistory()
+      .then((list) => setHistoryEntries(list))
+      .catch(() => {});
+  }, []);
+
+  // Limpiar instancia Leaflet al cambiar a vista de historial para remontar limpio al volver
+  useEffect(() => {
+    if (subView !== 'active' && mapInstanceRef.current) {
+      try {
+        mapInstanceRef.current.remove();
+      } catch {}
+      mapInstanceRef.current = null;
+      layersRef.current = [];
+    }
+  }, [subView]);
 
   // Métricas reales por carretera devueltas por OSRM
   const [roadMetrics, setRoadMetrics] = useState<{
@@ -736,6 +762,147 @@ export default function MotoRoutesTab({
     toast({ title: 'Parada removida', description: 'Se quitó el cliente de la ruta de motocicleta.' });
   };
 
+  const handleUpdateReceivedBy = async (stopId: string, receivedBy: string) => {
+    const clean = receivedBy.trim();
+    const nextStops = stops.map((s) =>
+      s.id === stopId ? { ...s, receivedBy: clean || undefined } : s
+    );
+    await persistState(units, nextStops);
+  };
+
+  const handleCloseAndArchiveDay = async () => {
+    if (motoStops.length === 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Sin paradas para archivar',
+        description: 'No hay entregas en esta ruta para cerrar la jornada.',
+      });
+      return;
+    }
+
+    const now = new Date();
+    const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+
+    // Agrupar por motocicleta para crear una bitácora limpia por motorista
+    const byMoto = new Map<string, MotoRouteStop[]>();
+    motoStops.forEach((st) => {
+      const list = byMoto.get(st.motoId) || [];
+      list.push(st);
+      byMoto.set(st.motoId, list);
+    });
+
+    const newEntries: MotoRouteHistoryEntry[] = [];
+    byMoto.forEach((list, mId) => {
+      const u = units.find((x) => x.id === mId);
+      const deliveredList = list.filter((s) => s.delivered);
+
+      // Calcular distancia estimada de esta moto (OSRM legs si existen, o haversine)
+      let motoKm = 0;
+      let motoMin = 0;
+      let prevPt = effectiveOrigin ? { lat: effectiveOrigin.lat, lng: effectiveOrigin.lng } : null;
+      list.forEach((s) => {
+        const leg = roadMetrics?.legByStopId?.[s.id];
+        if (leg) {
+          motoKm += leg.distanceKm;
+          motoMin += leg.durationMin;
+        } else if (prevPt) {
+          const d = calculateDistanceKm(prevPt.lat, prevPt.lng, s.lat, s.lng);
+          motoKm += d;
+          motoMin += Math.max(1, Math.round((d / 26) * 60));
+        }
+        prevPt = { lat: s.lat, lng: s.lng };
+      });
+
+      const deliveryDurations: number[] = [];
+      const archivedStops = list.map((s) => {
+        let mins: number | null = null;
+        if (s.delivered && s.deliveredAt && s.createdAt) {
+          const diff = Math.round(
+            (new Date(s.deliveredAt).getTime() - new Date(s.createdAt).getTime()) / 60000
+          );
+          if (Number.isFinite(diff) && diff >= 0 && diff <= 1440) {
+            mins = diff;
+            deliveryDurations.push(diff);
+          }
+        }
+        return {
+          id: s.id,
+          customerId: s.customerId,
+          customerName: s.customerName,
+          address: s.address,
+          lat: s.lat,
+          lng: s.lng,
+          priority: resolveStopPriority(s),
+          invoiceCorrelative: s.invoiceCorrelative,
+          invoiceTotal: s.invoiceTotal,
+          notes: s.notes,
+          delivered: s.delivered,
+          createdAt: s.createdAt,
+          deliveredAt: s.deliveredAt,
+          receivedBy: s.receivedBy,
+          deliveryMinutes: mins,
+        };
+      });
+
+      const avgDeliveryMinutes =
+        deliveryDurations.length > 0
+          ? Math.round(deliveryDurations.reduce((a, b) => a + b, 0) / deliveryDurations.length)
+          : null;
+
+      const totalInvoiceAmount = Number(
+        list.reduce((sum, s) => sum + (Number(s.invoiceTotal) || 0), 0).toFixed(2)
+      );
+
+      newEntries.push({
+        id: `mhist-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        dateStr,
+        closedAt: now.toISOString(),
+        motoId: mId,
+        motoName: u?.name || 'Motocicleta',
+        motoPlate: u?.plate,
+        originLabel: effectiveOriginLabel,
+        originCoords: effectiveOrigin,
+        totalStops: list.length,
+        deliveredStops: deliveredList.length,
+        urgentStops: list.filter((s) => resolveStopPriority(s) === 'URGENTE').length,
+        totalInvoiceAmount,
+        estimatedKm: Number(motoKm.toFixed(1)),
+        estimatedMinutes: Math.round(motoMin),
+        avgDeliveryMinutes,
+        stops: archivedStops,
+      });
+    });
+
+    const nextHistory = [...newEntries, ...historyEntries];
+    setHistoryEntries(nextHistory);
+    await saveMotoRoutesHistory(nextHistory);
+
+    // Remover las entregas ya completadas de la ruta activa (las pendientes siguen disponibles si quedaron)
+    const archivedDeliveredIds = new Set(
+      motoStops.filter((s) => s.delivered).map((s) => s.id)
+    );
+    const remainingStops =
+      archivedDeliveredIds.size > 0
+        ? stops.filter((s) => !archivedDeliveredIds.has(s.id))
+        : stops.filter((s) => selectedMotoId !== 'all' && s.motoId !== selectedMotoId);
+
+    await persistState(units, remainingStops);
+
+    toast({
+      title: '📜 Jornada archivada en el Historial',
+      description: `Se guardó el recorrido del ${dateStr} (${newEntries.length} unidad(es)). Ya puedes consultarlo en "Historial de Recorridos".`,
+    });
+  };
+
+  const handleDeleteHistoryEntry = async (entryId: string) => {
+    const next = historyEntries.filter((e) => e.id !== entryId);
+    setHistoryEntries(next);
+    await saveMotoRoutesHistory(next);
+    toast({ title: 'Jornada eliminada del historial' });
+  };
+
   const handleResetMotoDay = async () => {
     const nextStops = stops.map((s) =>
       selectedMotoId === 'all' || s.motoId === selectedMotoId
@@ -828,7 +995,7 @@ export default function MotoRoutesTab({
 
   // Renderizado del Mapa con Trazado Real Sugerido por Carreteras (OSRM) + Prioridades Visuales
   useEffect(() => {
-    if (typeof window === 'undefined' || !mapContainerRef.current) return;
+    if (subView !== 'active' || typeof window === 'undefined' || !mapContainerRef.current) return;
     let cancelled = false;
 
     const renderMap = async () => {
@@ -1124,13 +1291,61 @@ export default function MotoRoutesTab({
     return () => {
       cancelled = true;
     };
-  }, [motoStops, units, effectiveOrigin, effectiveOriginLabel, pickingMode, draftCoords, draftName, focusedStopId, onSetManualOrigin]);
+  }, [subView, motoStops, units, effectiveOrigin, effectiveOriginLabel, pickingMode, draftCoords, draftName, focusedStopId, onSetManualOrigin]);
 
   const displayTotalKm = roadMetrics ? roadMetrics.totalKm : fallbackRouteStats.totalKm;
   const displayEstMin = roadMetrics ? roadMetrics.durationMin : fallbackRouteStats.estMinutes;
 
   return (
     <div className="space-y-4">
+      {/* Selector superior: Ruta Activa de Hoy vs. Historial de Recorridos */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-1.5 bg-card border border-border p-1 rounded-2xl shadow-sm">
+          <Button
+            type="button"
+            size="sm"
+            variant={subView === 'active' ? 'default' : 'ghost'}
+            onClick={() => setSubView('active')}
+            className={`h-8 rounded-xl text-xs font-black gap-1.5 ${
+              subView === 'active' ? 'bg-red-600 hover:bg-red-700 text-white' : ''
+            }`}
+          >
+            <Bike size={13} /> Ruta Activa de Hoy ({motoStops.length})
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={subView === 'history' ? 'default' : 'ghost'}
+            onClick={() => setSubView('history')}
+            className={`h-8 rounded-xl text-xs font-black gap-1.5 ${
+              subView === 'history' ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : ''
+            }`}
+          >
+            <History size={13} /> Historial de Recorridos ({historyEntries.length})
+          </Button>
+        </div>
+
+        {subView === 'active' && motoStops.length > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            onClick={handleCloseAndArchiveDay}
+            className="h-9 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 shadow-sm"
+            title="Guarda el recorrido de hoy en la bitácora histórica (km, facturas y tiempos)"
+          >
+            <Save size={13} /> Cerrar y Archivar Jornada
+          </Button>
+        )}
+      </div>
+
+      {subView === 'history' ? (
+        <MotoRouteHistoryView
+          history={historyEntries}
+          units={units}
+          onDeleteEntry={handleDeleteHistoryEntry}
+        />
+      ) : (
+        <>
       {/* Barra Superior de Flota, Tienda de Salida y Controles de Ruta Sugerida */}
       <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -1792,9 +2007,29 @@ export default function MotoRoutesTab({
                         </div>
                         {st.notes && <p className="italic text-foreground/85">“{st.notes}”</p>}
                         {st.delivered && st.deliveredAt && (
-                          <p className="text-emerald-600 dark:text-emerald-400 font-bold">
-                            Completado a las {new Date(st.deliveredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </p>
+                          <div className="space-y-1 pt-0.5" onClick={(e) => e.stopPropagation()}>
+                            <p className="text-emerald-600 dark:text-emerald-400 font-bold">
+                              Completado a las {new Date(st.deliveredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </p>
+                            <div className="flex items-center gap-1.5">
+                              <UserCheck size={11} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              <Input
+                                defaultValue={st.receivedBy || ''}
+                                placeholder="¿Quién recibió / constancia firmada?"
+                                onBlur={(e) => {
+                                  if (e.target.value.trim() !== (st.receivedBy || '')) {
+                                    handleUpdateReceivedBy(st.id, e.target.value);
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    (e.target as HTMLInputElement).blur();
+                                  }
+                                }}
+                                className="h-6 text-[10px] rounded-lg px-2 bg-background/80 border-emerald-500/30"
+                              />
+                            </div>
+                          </div>
                         )}
                       </div>
 
@@ -1913,6 +2148,8 @@ export default function MotoRoutesTab({
           <div ref={mapContainerRef} className="w-full h-full z-10 min-h-[460px]" />
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }
