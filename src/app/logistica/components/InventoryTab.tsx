@@ -46,6 +46,7 @@ import {
 } from '@/lib/physical-count';
 import DailyPhysicalCountPanel from './DailyPhysicalCountPanel';
 import { CodeMappingUnifiedPanel } from './CodeMappingUnifiedPanel';
+import { CatalogAndCategoriesPanel } from './CatalogAndCategoriesPanel';
 
 function BarcodePreview({ sku }: { sku: string }) {
   if (!sku) return null;
@@ -2415,199 +2416,18 @@ export default function InventoryTab({
                 </Button>
               </div>
               <TabsContent value="maestro" className="space-y-4 outline-none">
-              {/* CATÁLOGO MAESTRO */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <div className="lg:col-span-4 space-y-6">
-                  <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
-                    <CardHeader className="border-b border-border text-foreground bg-muted/30 p-5">
-                      <CardTitle className="text-sm font-bold flex items-center gap-2">
-                        <Plus className="text-blue-400" size={18} /> Registro de Códigos Autorizados
-                      </CardTitle>
-                      <CardDescription className="text-slate-400 text-xs">Añada productos al catálogo maestro del sistema.</CardDescription>
-                    </CardHeader>
-                    <CardContent className="p-6 space-y-4">
-                      <form onSubmit={handleCreateProduct} className="space-y-4">
-                        <div className="space-y-2">
-                          <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Código Interno (SKU)</Label>
-                          <div className="flex gap-2">
-                            <div className="relative flex-1">
-                              <Hash className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
-                              <Input 
-                                placeholder="EJ: ACC-001" 
-                                value={productForm.sku}
-                                onChange={e => setProductForm({...productForm, sku: e.target.value.toUpperCase()})}
-                                className="pl-9 h-11 bg-background border-input rounded-xl font-bold text-xs"
-                              />
-                            </div>
-                            <Button 
-                              type="button"
-                              onClick={generateAutoSku}
-                              className="h-11 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold px-3 shrink-0 flex items-center gap-1.5"
-                            >
-                              <Zap size={13} className="text-amber-400 animate-pulse" />
-                              Generar
-                            </Button>
-                          </div>
-                          {productForm.sku && (
-                            <BarcodePreview sku={productForm.sku} />
-                          )}
-                        </div>
- 
-                        <div className="space-y-2">
-                          <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Nombre del Producto</Label>
-                          <Input 
-                            placeholder="Descripción completa..." 
-                            value={productForm.name}
-                            onChange={e => setProductForm({...productForm, name: e.target.value})}
-                            className="h-11 bg-background border-input rounded-xl text-xs"
-                          />
-                        </div>
- 
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between">
-                            <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Categoría</Label>
-                            <button
-                              type="button"
-                              onClick={() => setShowCategoriesModal(true)}
-                              className="text-[10px] font-bold text-primary hover:underline"
-                            >
-                              + Gestionar
-                            </button>
-                          </div>
-                          <Select 
-                            value={productForm.category} 
-                            onValueChange={(val) => setProductForm({...productForm, category: val})}
-                          >
-                            <SelectTrigger className="h-11 bg-background border-input rounded-xl text-xs">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {dynamicCategories.map((cat) => (
-                                <SelectItem key={cat} value={cat} className="text-xs">
-                                  {cat}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-
-                        {effectiveCanSeeCosts && (
-                          <div className="grid grid-cols-3 gap-2">
-                            <div className="space-y-2">
-                              <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Costo Base</Label>
-                              <Input 
-                                type="number" step="0.01"
-                                placeholder="0.00" 
-                                value={(productForm as any).cost}
-                                onChange={e => handleBmsChange('cost', e.target.value)}
-                                className="h-11 bg-background border-input rounded-xl text-xs"
-                              />
-                            </div>
-                            <div className="space-y-2">
-                              <Label className="text-[10px] font-black uppercase text-amber-500 tracking-widest">% Ganancia</Label>
-                              <Input 
-                                type="number" step="0.01"
-                                placeholder="0.00" 
-                                value={(productForm as any).margin}
-                                onChange={e => handleBmsChange('margin', e.target.value)}
-                                className="h-11 bg-background border-input rounded-xl text-xs border-amber-500/30"
-                              />
-                            </div>
-                            <div className="space-y-2">
-                              <Label className="text-[10px] font-black uppercase text-emerald-400 tracking-widest">Precio Final</Label>
-                              <Input 
-                                type="number" step="0.01"
-                                placeholder="0.00" 
-                                value={(productForm as any).price}
-                                onChange={e => handleBmsChange('price', e.target.value)}
-                                className="h-11 bg-background border-input rounded-xl text-xs border-emerald-500/30 font-bold"
-                              />
-                            </div>
-                          </div>
-                        )}
- 
-                        <Button 
-                          type="submit" 
-                          className="w-full h-12 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-lg text-xs"
-                          disabled={loading}
-                        >
-                          {loading ? <Loader2 className="animate-spin mr-2" /> : <Tag className="mr-2" size={16} />}
-                          AUTORIZAR CÓDIGO
-                        </Button>
-                      </form>
-                    </CardContent>
-                  </Card>
- 
-                  <div className="bg-blue-500/15 border border-blue-500/20 text-blue-300 p-5 rounded-2xl space-y-2">
-                    <div className="flex items-center gap-2 text-blue-800 dark:text-blue-300 font-bold">
-                      <Info size={16} />
-                      <span className="text-xs uppercase tracking-tight">Catálogo Único</span>
-                    </div>
-                    <p className="text-[10px] md:text-xs text-blue-700 dark:text-blue-400 leading-relaxed font-medium">
-                      Todos los productos deben ser creados aquí primero. Los módulos de **Ventas**, **Compras** e **Institucional** solo reconocen códigos que ya existen en este Maestro.
-                    </p>
-                  </div>
-                </div>
- 
-                <div className="lg:col-span-8 space-y-4">
-                  <div className="relative">
-                    <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-                    <Input 
-                      placeholder="Buscar en el catálogo maestro..." 
-                      value={searchTerm}
-                      onChange={e => setSearchTerm(e.target.value)}
-                      className="pl-12 h-12 bg-card border-border shadow-sm border-none shadow-sm rounded-2xl text-xs"
-                    />
-                  </div>
- 
-                  <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
-                    <ScrollArea className="h-[500px]">
-                      <Table>
-                        <TableHeader className="bg-white/10 border-b border-white/10 sticky top-0 z-10 shadow-sm">
-                          <TableRow>
-                            <TableHead className="px-6 text-[10px] font-black uppercase">SKU Autorizado</TableHead>
-                            <TableHead className="text-[10px] font-black uppercase">Descripción</TableHead>
-                            <TableHead className="text-[10px] font-black uppercase">Categoría</TableHead>
-                            <TableHead className="w-10"></TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {loadingInv ? (
-                            <TableRow><TableCell colSpan={4} className="text-center py-20 text-slate-400"><Loader2 className="animate-spin mx-auto mb-2" /> Sincronizando catálogo...</TableCell></TableRow>
-                          ) : filteredItems.length === 0 ? (
-                            <TableRow><TableCell colSpan={4} className="text-center py-20 text-slate-400 italic text-xs">No hay productos en el maestro.</TableCell></TableRow>
-                          ) : filteredItems.map((item) => (
-                            <TableRow key={item.id} className="hover:bg-white/10 border-b border-white/5">
-                              <TableCell className="px-6 py-4">
-                                <Badge variant="outline" className="font-mono font-black text-[10px] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-muted-foreground">
-                                  {item.sku}
-                                </Badge>
-                              </TableCell>
-                              <TableCell className="font-bold text-foreground text-xs">
-                                <div>{item.name}</div>
-                                {item.location && (
-                                  <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[9px] font-bold">
-                                    <MapPin size={9} /> {item.location}
-                                  </span>
-                                )}
-                              </TableCell>
-                              <TableCell><Badge variant="secondary" className="text-[8px] font-bold uppercase">{item.category}</Badge></TableCell>
-                              <TableCell className="px-4">
-                                {effectiveCanApproveAdjustments && (
-                                  <Button variant="ghost" size="icon" className="h-8 w-8 text-slate-300 hover:text-rose-500" onClick={() => handleDeleteProduct(item.id)}>
-                                    <Trash2 size={14} />
-                                  </Button>
-                                )}
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </ScrollArea>
-                  </Card>
-                </div>
-              </div>
-          </TabsContent>
+                <CatalogAndCategoriesPanel
+                  inventory={inventory}
+                  dynamicCategories={dynamicCategories}
+                  suppliers={suppliersList}
+                  loading={loadingInv}
+                  canSeeCosts={effectiveCanSeeCosts}
+                  canDelete={effectiveCanApproveAdjustments}
+                  onOpenCategoriesModal={() => setShowCategoriesModal(true)}
+                  onRefresh={loadSupabaseData}
+                  onDeleteProduct={handleDeleteProduct}
+                />
+              </TabsContent>
               <TabsContent value="precios" className="space-y-4 outline-none">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-card border border-border rounded-2xl p-3 px-4 shadow-sm">
                   <div>
