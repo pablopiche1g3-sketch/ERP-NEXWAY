@@ -199,6 +199,7 @@ export function CrmMap({
 
   useEffect(() => {
     if (typeof window === 'undefined' || !mapContainerRef.current) return;
+    let cancelled = false;
 
     const loadLeaflet = async () => {
       if (!(window as any).L) {
@@ -346,18 +347,54 @@ export function CrmMap({
         }
       });
 
-      // Dibujar línea punteada conectando desde el origen actual hacia las paradas pendientes
+      // Dibujar ruta sugerida por carretera (OSRM) desde el origen actual hacia las paradas pendientes
       if (latLngs.length >= 2) {
+        // Primero trazo inmediato de referencia; luego se reemplaza suavemente por la ruta real sobre calles
         polylineRef.current = L.polyline(latLngs, {
           color: '#6366f1',
           weight: 3.5,
-          opacity: 0.85,
+          opacity: 0.55,
           dashArray: '8, 8'
         }).addTo(map);
+
+        try {
+          const res = await fetch('/api/routing/road', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              points: latLngs.map(([lat, lng]) => ({ lat, lng })),
+            }),
+          });
+          if (!cancelled && res.ok) {
+            const road = await res.json();
+            if (road?.ok && Array.isArray(road.coordinates) && road.coordinates.length >= 2) {
+              if (polylineRef.current) {
+                polylineRef.current.remove();
+              }
+              polylineRef.current = L.polyline(road.coordinates, {
+                color: '#4f46e5',
+                weight: 4.5,
+                opacity: 0.88,
+                lineCap: 'round',
+                lineJoin: 'round',
+              })
+                .addTo(map)
+                .bindTooltip(
+                  `Ruta sugerida por carretera: ${road.distanceKm} km · ~${road.durationMin} min`,
+                  { sticky: true }
+                );
+            }
+          }
+        } catch {
+          // Mantener línea punteada de respaldo si falla la red
+        }
       }
     };
 
     loadLeaflet();
+    return () => {
+      cancelled = true;
+    };
   }, [locations, userLocation, originLabel, mapMode, onSelectLocation, onSetManualOrigin]);
 
   const handleSaveNewLocation = () => {

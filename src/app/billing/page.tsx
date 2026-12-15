@@ -117,6 +117,12 @@ import {
   syncOfflineSalesQueue,
   OfflineSaleRecord
 } from '@/lib/offline-pos';
+import {
+  enqueueInvoiceToMotoRoute,
+  loadMotoRoutesState,
+  type MotoPriorityLevel,
+  type MotoUnit,
+} from '@/lib/moto-dispatch';
 import { FocoVentaKPI } from '@/components/FocoVentaKPI';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -1561,6 +1567,22 @@ export default function BillingPage() {
 
   // Checkout Modal States
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+  const [sendToMotoRoute, setSendToMotoRoute] = useState(false);
+  const [motoRoutePriority, setMotoRoutePriority] = useState<MotoPriorityLevel>('NORMAL');
+  const [motoRouteUnitId, setMotoRouteUnitId] = useState<string>('');
+  const [availableMotoUnits, setAvailableMotoUnits] = useState<MotoUnit[]>([]);
+
+  useEffect(() => {
+    if (!isCheckoutOpen) return;
+    loadMotoRoutesState()
+      .then((st) => {
+        setAvailableMotoUnits(st.units || []);
+        if (!motoRouteUnitId && st.units?.length > 0) {
+          setMotoRouteUnitId(st.units[0].id);
+        }
+      })
+      .catch(() => {});
+  }, [isCheckoutOpen]);
   const [paymentReference, setPaymentReference] = useState('');
   const [posCreditDays, setPosCreditDays] = useState<string>('30');
   const [creditOverrideAuth, setCreditOverrideAuth] = useState<CreditOverrideAuthorization | null>(null);
@@ -4516,6 +4538,37 @@ export default function BillingPage() {
       }
 
       toast({ title: "Venta Registrada Exitosamente", description: `DTE: ${correlative}` });
+
+      // Enviar automáticamente a Ruta de Motociclista en CRM si el cajero activó el despacho
+      if (sendToMotoRoute && selectedCustomer && !isPreFacturaOnly) {
+        enqueueInvoiceToMotoRoute({
+          correlative,
+          total: totalCart,
+          customerId: selectedCustomer.id,
+          customerName: selectedCustomer.name,
+          customerAddress: selectedCustomer.address || '',
+          customerPhone: selectedCustomer.phone || '',
+          customerObject: selectedCustomer,
+          motoId: motoRouteUnitId || undefined,
+          priority: motoRoutePriority,
+        })
+          .then((res) => {
+            if (res.ok) {
+              toast({
+                title: '🏍️ Enviado a Ruta de Motociclista',
+                description: `${selectedCustomer.name} agregado a ${res.motoName || 'ruta activa'} (${motoRoutePriority}). La línea sugerida por carretera ya está disponible en /crm.`,
+              });
+            } else if (res.needsCoords) {
+              toast({
+                title: '📍 Cliente sin GPS guardado',
+                description: `La factura ${correlative} aparece en "Facturas del Día" dentro de CRM → Motociclistas para ubicarlo en el mapa en 1 clic.`,
+              });
+            }
+          })
+          .catch(() => {});
+      }
+      setSendToMotoRoute(false);
+      setMotoRoutePriority('NORMAL');
       setCart([]);
       setCustomerName('');
       setCustomerEmail('');
@@ -10054,6 +10107,74 @@ export default function BillingPage() {
               <div className="space-y-2">
                 <Label className="text-[10px] font-black uppercase text-muted-foreground">Referencia ({paymentMethod})</Label>
                 <Input placeholder="ID Transacción..." value={paymentReference} onChange={e => setPaymentReference(e.target.value)} className="h-12 rounded-xl" />
+              </div>
+            )}
+
+            {/* Despacho opcional a Ruta de Motociclista (CRM) para clientes registrados */}
+            {selectedCustomer && activeStation?.station_role !== 'PREFACTURACION_ONLY' && (
+              <div className="p-3 rounded-2xl border border-red-500/25 bg-red-500/[0.04] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-black text-foreground flex items-center gap-1.5">
+                      🏍️ Enviar a Ruta de Motociclista
+                      {(typeof selectedCustomer.lat === 'number' && typeof selectedCustomer.lng === 'number') || selectedCustomer.maps_url ? (
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                          GPS ✓
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="text-[10px] text-muted-foreground truncate">
+                      Genera la línea sugerida por carretera desde la tienda en CRM → Rutas
+                    </p>
+                  </div>
+                  <Switch checked={sendToMotoRoute} onCheckedChange={setSendToMotoRoute} />
+                </div>
+
+                {sendToMotoRoute && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-red-500/15">
+                    <div className="space-y-1">
+                      <Label className="text-[9.5px] font-bold uppercase text-muted-foreground">Prioridad de Entrega</Label>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(['URGENTE', 'ALTA', 'NORMAL'] as MotoPriorityLevel[]).map((lvl) => (
+                          <button
+                            key={lvl}
+                            type="button"
+                            onClick={() => setMotoRoutePriority(lvl)}
+                            className={`h-7 rounded-lg text-[10px] font-black border transition-all ${
+                              motoRoutePriority === lvl
+                                ? lvl === 'URGENTE'
+                                  ? 'bg-red-600 text-white border-red-600'
+                                  : lvl === 'ALTA'
+                                  ? 'bg-amber-500 text-slate-950 border-amber-500'
+                                  : 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-background text-muted-foreground border-border hover:border-foreground/40'
+                            }`}
+                          >
+                            {lvl === 'URGENTE' ? '🚨 Urg.' : lvl === 'ALTA' ? '🟠 Alta' : '🔵 Norm.'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {availableMotoUnits.length > 0 && (
+                      <div className="space-y-1">
+                        <Label className="text-[9.5px] font-bold uppercase text-muted-foreground">Unidad / Motorista</Label>
+                        <Select value={motoRouteUnitId || availableMotoUnits[0]?.id} onValueChange={setMotoRouteUnitId}>
+                          <SelectTrigger className="h-7 text-[11px] font-bold rounded-lg">
+                            <SelectValue placeholder="Elegir moto..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {availableMotoUnits.map((u) => (
+                              <SelectItem key={u.id} value={u.id} className="text-xs">
+                                🏍️ {u.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -262,6 +262,7 @@ export default function CRMPage() {
         branchesRes,
         oppsRes,
         custsRes,
+        custMetaRes,
         invRes,
         stocksRes,
         salesRes
@@ -271,6 +272,7 @@ export default function CRMPage() {
         supabase.from('branches').select('id, name').order('name'),
         supabase.from('crm_opportunities').select('*').order('created_at', { ascending: false }).limit(200),
         supabase.from('customers').select('id, name, email, phone, address, credit_limit').order('name').limit(300),
+        supabase.from('system_config').select('value').eq('key', 'customers_extended_metadata').maybeSingle(),
         supabase.from('inventory').select('sku, name, price'),
         supabase.from('inventory_stock').select('sku, quantity'),
         supabase.from('sales_items').select('sku, sales!inner(created_at, status)').neq('sales.status', 'CANCELADA').gte('sales.created_at', limit30d.toISOString()).limit(500)
@@ -279,7 +281,22 @@ export default function CRMPage() {
       setCrmSellers(usersList.map(u => ({ id: u.id, full_name: u.full_name, email: u.email, role: u.role })));
       setCrmBranches((branchesRes.data || []).map((b: any) => ({ id: b.id, name: b.name })));
       setOpportunities(oppsRes.data || []);
-      const custs = custsRes.data || [];
+
+      let localCustMeta: Record<string, any> = {};
+      if (typeof window !== 'undefined') {
+        try {
+          const raw = localStorage.getItem('nexway_customers_extended_meta');
+          if (raw) localCustMeta = JSON.parse(raw);
+        } catch {}
+      }
+      const remoteCustMeta: Record<string, any> =
+        custMetaRes?.data?.value && typeof custMetaRes.data.value === 'object' ? custMetaRes.data.value : {};
+      const combinedCustMeta = { ...localCustMeta, ...remoteCustMeta };
+
+      const custs = (custsRes.data || []).map((c: any) => ({
+        ...c,
+        ...(combinedCustMeta[c.id] || {}),
+      }));
       setCustomers(custs);
 
       // Cargar rutas persistidas o inicializar desde clientes reales
@@ -1050,6 +1067,9 @@ export default function CRMPage() {
                 existingStops={sellerRouteStops}
                 userLocation={userLocation}
                 originLabel={originLabel}
+                onSetManualOrigin={handleSetManualOrigin}
+                onRequestGps={() => requestLiveGps(false)}
+                gpsLoading={gpsLoading}
                 toast={toast}
               />
             ) : (() => {

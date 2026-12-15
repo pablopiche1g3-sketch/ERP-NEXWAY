@@ -62,6 +62,7 @@ import {
   findMunicipalityList,
   validateContribuyenteMH
 } from '@/lib/hacienda-sv-catalogs';
+import { parseCoordsFromText } from '@/components/CrmMap';
 import * as XLSX from 'xlsx';
 
 export interface CustomerRecord {
@@ -75,6 +76,9 @@ export interface CustomerRecord {
   email?: string;
   phone?: string;
   address?: string;
+  maps_url?: string;
+  lat?: number | null;
+  lng?: number | null;
   department?: string;
   department_code?: string;
   municipality?: string;
@@ -114,6 +118,7 @@ export default function CustomersTab() {
     email: '',
     phone: '',
     address: '',
+    maps_url: '',
     department: 'San Salvador',
     department_code: '06',
     municipality: 'San Salvador Centro (San Salvador / Mejicanos / Cuscatancingo / Ayutuxtepeque)',
@@ -141,6 +146,7 @@ export default function CustomersTab() {
     email: '',
     phone: '',
     address: '',
+    maps_url: '',
     department: 'San Salvador',
     department_code: '06',
     municipality: 'San Salvador Centro (San Salvador / Mejicanos / Cuscatancingo / Ayutuxtepeque)',
@@ -355,6 +361,7 @@ export default function CustomersTab() {
       if (error) throw error;
 
       if (insertedCust?.id) {
+        const parsedGps = parseCoordsFromText(form.maps_url);
         await saveCustomerExtendedMetadata(insertedCust.id, {
           commercial_name: form.commercial_name.trim() || null,
           cod_actividad: form.cod_actividad.trim() || null,
@@ -363,6 +370,9 @@ export default function CustomersTab() {
           municipality: form.municipality || 'San Salvador Centro (San Salvador / Mejicanos / Cuscatancingo / Ayutuxtepeque)',
           municipality_code: form.municipality_code || '23',
           is_gran_contribuyente: form.is_gran_contribuyente,
+          maps_url: form.maps_url.trim() || null,
+          lat: parsedGps ? parsedGps.lat : null,
+          lng: parsedGps ? parsedGps.lng : null,
           notes: form.notes.trim() || null
         });
       }
@@ -382,6 +392,7 @@ export default function CustomersTab() {
         email: '',
         phone: '',
         address: '',
+        maps_url: '',
         department: 'San Salvador',
         department_code: '06',
         municipality: 'San Salvador Centro (San Salvador / Mejicanos / Cuscatancingo / Ayutuxtepeque)',
@@ -431,6 +442,7 @@ export default function CustomersTab() {
 
       if (error) throw error;
 
+      const parsedEditGps = parseCoordsFromText(editForm.maps_url);
       await saveCustomerExtendedMetadata(editForm.id, {
         commercial_name: editForm.commercial_name.trim() || null,
         cod_actividad: editForm.cod_actividad.trim() || null,
@@ -439,6 +451,9 @@ export default function CustomersTab() {
         municipality: editForm.municipality || 'San Salvador Centro (San Salvador / Mejicanos / Cuscatancingo / Ayutuxtepeque)',
         municipality_code: editForm.municipality_code || '23',
         is_gran_contribuyente: editForm.is_gran_contribuyente,
+        maps_url: editForm.maps_url.trim() || null,
+        lat: parsedEditGps ? parsedEditGps.lat : null,
+        lng: parsedEditGps ? parsedEditGps.lng : null,
         notes: editForm.notes.trim() || null
       });
 
@@ -973,6 +988,21 @@ export default function CustomersTab() {
                         />
                       </div>
 
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <Label className="text-[10px] font-bold uppercase text-muted-foreground tracking-wider">Ubicación GPS / Enlace Google Maps</Label>
+                          {parseCoordsFromText(form.maps_url) && (
+                            <span className="text-[9.5px] font-bold text-emerald-500">📍 GPS válido ✓</span>
+                          )}
+                        </div>
+                        <Input
+                          value={form.maps_url}
+                          onChange={e => setForm({...form, maps_url: e.target.value})}
+                          placeholder="Pega enlace Google Maps o coords (13.6929, -89.2182)"
+                          className="h-8 text-[11px] font-mono"
+                        />
+                      </div>
+
                       {/* Lista de Precios */}
                       <div className="space-y-1">
                         <Label className="text-[10px] font-bold uppercase text-muted-foreground tracking-wider">Lista de Precios Vinculada</Label>
@@ -1146,6 +1176,11 @@ export default function CustomersTab() {
                                       <MapPin size={10} /> {customer.address}
                                     </span>
                                   )}
+                                  {((typeof customer.lat === 'number' && typeof customer.lng === 'number') || Boolean(parseCoordsFromText(customer.maps_url || ''))) && (
+                                    <Badge variant="outline" className="text-[9px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30">
+                                      📍 GPS ✓
+                                    </Badge>
+                                  )}
                                 </div>
                               </div>
                             </TableCell>
@@ -1295,6 +1330,11 @@ export default function CustomersTab() {
                                       email: customer.email || '',
                                       phone: customer.phone || '',
                                       address: customer.address || '',
+                                      maps_url:
+                                        customer.maps_url ||
+                                        (typeof customer.lat === 'number' && typeof customer.lng === 'number'
+                                          ? `${customer.lat.toFixed(6)}, ${customer.lng.toFixed(6)}`
+                                          : ''),
                                       department: customer.department || CAT_012_DEPARTAMENTOS.find((d) => d.codigo === deptCode)?.descripcion || 'San Salvador',
                                       department_code: deptCode,
                                       municipality: matchedMuni?.descripcion || customer.municipality || '',
@@ -1728,6 +1768,21 @@ export default function CustomersTab() {
                 value={editForm.address} 
                 onChange={e => setEditForm({...editForm, address: e.target.value})} 
                 className="h-8 text-xs" 
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Ubicación GPS / Enlace Google Maps (para Rutas)</Label>
+                {parseCoordsFromText(editForm.maps_url) && (
+                  <span className="text-[9.5px] font-bold text-emerald-500">📍 Coordenadas detectadas ✓</span>
+                )}
+              </div>
+              <Input
+                value={editForm.maps_url}
+                onChange={e => setEditForm({...editForm, maps_url: e.target.value})}
+                placeholder="Pega enlace de Google Maps o 13.6929, -89.2182"
+                className="h-8 text-[11px] font-mono"
               />
             </div>
 

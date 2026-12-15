@@ -3,26 +3,34 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Bike,
   Car,
   Check,
   CheckCircle2,
   Clock,
+  Crosshair,
+  Loader2,
+  Map as MapIcon,
   MapPin,
   MessageSquare,
   Navigation,
   Phone,
   Plus,
+  Receipt,
+  RefreshCw,
   RotateCcw,
   Route,
   Search,
+  Sparkles,
+  Store,
   Trash2,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { supabase } from '@/supabase/client';
 import {
@@ -30,48 +38,81 @@ import {
   parseCoordsFromText,
   type SellerRouteStop,
 } from '@/components/CrmMap';
+import {
+  MOTO_ROUTES_CONFIG_KEY,
+  fetchRoadRoute,
+  priorityRank,
+  resolveStopPriority,
+  type MotoPriorityLevel,
+  type MotoRouteStop,
+  type MotoRoutesPersistedState,
+  type MotoUnit,
+} from '@/lib/moto-dispatch';
 
-export const MOTO_ROUTES_CONFIG_KEY = 'erp_moto_routes_state';
+export { MOTO_ROUTES_CONFIG_KEY };
+export type { MotoUnit, MotoRouteStop, MotoPriorityLevel };
 
-export interface MotoUnit {
+interface CustomerWithGps {
   id: string;
   name: string;
-  plate?: string;
   phone?: string;
-  driverEmail?: string;
+  address?: string;
+  lat?: number | null;
+  lng?: number | null;
+  maps_url?: string | null;
 }
 
-export interface MotoRouteStop {
+interface TodayInvoiceCandidate {
   id: string;
-  motoId: string;
-  customerId?: string;
+  correlative: string;
+  customerId?: string | null;
   customerName: string;
-  address: string;
-  phone?: string;
-  lat: number;
-  lng: number;
-  notes?: string;
-  urgent: boolean;
-  delivered: boolean;
-  deliveredAt?: string;
+  total: number;
   createdAt: string;
-}
-
-interface MotoRoutesPersistedState {
-  units: MotoUnit[];
-  stops: MotoRouteStop[];
+  matchedCustomer?: CustomerWithGps;
+  coords: { lat: number; lng: number } | null;
 }
 
 interface MotoRoutesTabProps {
-  customers: { id: string; name: string; phone?: string; address?: string }[];
+  customers: CustomerWithGps[];
   sellers: { id: string; full_name: string; email: string; role?: string }[];
   existingStops: SellerRouteStop[];
   userLocation: { lat: number; lng: number } | null;
   originLabel?: string;
+  onSetManualOrigin?: (coords: { lat: number; lng: number }, label?: string) => void;
+  onRequestGps?: () => void;
+  gpsLoading?: boolean;
   toast: any;
 }
 
 const LEGACY_MOCK_UNIT_IDS = new Set(['moto-1', 'moto-2']);
+
+const PRIORITY_META: Record<
+  MotoPriorityLevel,
+  { label: string; short: string; color: string; bgBadge: string; cardBorder: string }
+> = {
+  URGENTE: {
+    label: '🚨 Urgente',
+    short: 'Urgente',
+    color: '#dc2626',
+    bgBadge: 'bg-red-600 text-white border-red-600',
+    cardBorder: 'bg-red-500/10 border-2 border-red-500 shadow-sm',
+  },
+  ALTA: {
+    label: '🟠 Prioridad Alta',
+    short: 'Alta',
+    color: '#d97706',
+    bgBadge: 'bg-amber-500 text-slate-950 border-amber-500',
+    cardBorder: 'bg-amber-500/10 border border-amber-500/50',
+  },
+  NORMAL: {
+    label: '🔵 Normal',
+    short: 'Normal',
+    color: '#2563eb',
+    bgBadge: 'bg-blue-600 text-white border-blue-600',
+    cardBorder: 'bg-muted/30 border-border hover:border-blue-400/60',
+  },
+};
 
 export default function MotoRoutesTab({
   customers,
@@ -79,6 +120,9 @@ export default function MotoRoutesTab({
   existingStops,
   userLocation,
   originLabel,
+  onSetManualOrigin,
+  onRequestGps,
+  gpsLoading = false,
   toast,
 }: MotoRoutesTabProps) {
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -98,10 +142,44 @@ export default function MotoRoutesTab({
       }));
   }, [sellers]);
 
+  const branchPins = useMemo(
+    () => (existingStops || []).filter((s) => s.type === 'BRANCH'),
+    [existingStops]
+  );
+
+  // Origen efectivo: userLocation -> primer pin de sucursal -> San Salvador por defecto
+  const effectiveOrigin = useMemo<{ lat: number; lng: number } | null>(() => {
+    if (userLocation) return userLocation;
+    if (branchPins.length > 0) return { lat: branchPins[0].lat, lng: branchPins[0].lng };
+    return null;
+  }, [userLocation, branchPins]);
+
+  const effectiveOriginLabel = useMemo(() => {
+    if (userLocation) return originLabel || 'Tienda / Base de Salida';
+    if (branchPins.length > 0) return branchPins[0].name;
+    return 'Sin tienda fijada';
+  }, [userLocation, originLabel, branchPins]);
+
   const [units, setUnits] = useState<MotoUnit[]>([]);
   const [stops, setStops] = useState<MotoRouteStop[]>([]);
   const [selectedMotoId, setSelectedMotoId] = useState<string>('');
   const [focusedStopId, setFocusedStopId] = useState<string | null>(null);
+  const [mobileView, setMobileView] = useState<'mapa' | 'lista'>('mapa');
+
+  // Métricas reales por carretera devueltas por OSRM
+  const [roadMetrics, setRoadMetrics] = useState<{
+    source: 'osrm' | 'fallback';
+    totalKm: number;
+    durationMin: number;
+    legByStopId: Record<string, { distanceKm: number; durationMin: number }>;
+    directFocusedInfo: { stopId: string; distanceKm: number; durationMin: number } | null;
+  } | null>(null);
+  const [calculatingRoad, setCalculatingRoad] = useState(false);
+
+  // Facturas del día listas para subir a ruta
+  const [todayInvoices, setTodayInvoices] = useState<TodayInvoiceCandidate[]>([]);
+  const [loadingInvoices, setLoadingInvoices] = useState(false);
+  const [showInvoicesDrawer, setShowInvoicesDrawer] = useState(true);
 
   // Estado para agregar nueva unidad / motociclista
   const [showAddUnit, setShowAddUnit] = useState(false);
@@ -117,21 +195,71 @@ export default function MotoRoutesTab({
   const [draftAddress, setDraftAddress] = useState('');
   const [draftPhone, setDraftPhone] = useState('');
   const [draftNotes, setDraftNotes] = useState('');
-  const [draftUrgent, setDraftUrgent] = useState(false);
+  const [draftPriority, setDraftPriority] = useState<MotoPriorityLevel>('NORMAL');
+  const [draftInvoiceCorrelative, setDraftInvoiceCorrelative] = useState<string | undefined>(undefined);
+  const [draftInvoiceTotal, setDraftInvoiceTotal] = useState<number | undefined>(undefined);
   const [draftCoordsInput, setDraftCoordsInput] = useState('');
   const [draftCoords, setDraftCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [pickingOnMap, setPickingOnMap] = useState(false);
+  const [pickingMode, setPickingMode] = useState<'none' | 'client' | 'store'>('none');
 
-  // Cargar rutas de motociclistas desde Supabase system_config (sin motos fantasma)
+  // Helper para resolver GPS de un cliente ya registrado (Directorio o Mapa Vendedores)
+  const getKnownCoordsForCustomer = (c?: CustomerWithGps | null, fallbackName?: string) => {
+    if (c) {
+      if (typeof c.lat === 'number' && typeof c.lng === 'number' && Number.isFinite(c.lat) && Number.isFinite(c.lng)) {
+        return { lat: c.lat, lng: c.lng };
+      }
+      const parsed = parseCoordsFromText(c.maps_url || c.address || '');
+      if (parsed) return parsed;
+    }
+    const nameKey = (c?.name || fallbackName || '').trim().toLowerCase();
+    const knownPin = existingStops.find(
+      (s) =>
+        s.type !== 'BRANCH' &&
+        ((c?.id && s.customerId === c.id) || (nameKey && s.name.trim().toLowerCase() === nameKey))
+    );
+    if (knownPin) return { lat: knownPin.lat, lng: knownPin.lng };
+    return null;
+  };
+
+  // Guardar ubicación GPS en el Directorio (customers_extended_metadata) para que la próxima factura ya la tenga lista
+  const saveGpsToCustomerDirectory = async (customerId: string, coords: { lat: number; lng: number }) => {
+    try {
+      let currentMeta: Record<string, any> = {};
+      if (typeof window !== 'undefined') {
+        const raw = localStorage.getItem('nexway_customers_extended_meta');
+        if (raw) currentMeta = JSON.parse(raw);
+      }
+      const { data: metaRow } = await supabase
+        .from('system_config')
+        .select('value')
+        .eq('key', 'customers_extended_metadata')
+        .maybeSingle();
+      if (metaRow?.value && typeof metaRow.value === 'object') {
+        currentMeta = { ...currentMeta, ...metaRow.value };
+      }
+      currentMeta[customerId] = {
+        ...(currentMeta[customerId] || {}),
+        lat: coords.lat,
+        lng: coords.lng,
+        maps_url: `${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}`,
+      };
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('nexway_customers_extended_meta', JSON.stringify(currentMeta));
+      }
+      await supabase
+        .from('system_config')
+        .upsert({ key: 'customers_extended_metadata', value: currentMeta }, { onConflict: 'key' });
+    } catch {}
+  };
+
+  // Cargar rutas de motociclistas desde Supabase system_config + escuchar actualizaciones desde POS
   useEffect(() => {
     let active = true;
     const filterRealUnits = (rawUnits: MotoUnit[] | undefined, rawStops: MotoRouteStop[]) => {
       const cleaned = (Array.isArray(rawUnits) ? rawUnits : []).filter((u) => {
         if (!u?.id) return false;
-        // Ignorar motos ficticias heredadas si no tienen conductor asignado ni paradas activas
         if (LEGACY_MOCK_UNIT_IDS.has(u.id) && !u.driverEmail) {
-          const hasStops = rawStops.some((st) => st.motoId === u.id);
-          return hasStops;
+          return rawStops.some((st) => st.motoId === u.id);
         }
         return true;
       });
@@ -150,12 +278,10 @@ export default function MotoRoutesTab({
           currentStops = Array.isArray(parsed?.stops) ? parsed.stops : [];
           const merged = filterRealUnits(parsed?.units, currentStops);
           setUnits(merged);
-          setSelectedMotoId(merged[0]?.id || '');
+          setSelectedMotoId((prev) => (prev && (prev === 'all' || merged.some((u) => u.id === prev)) ? prev : merged[0]?.id || ''));
           setStops(currentStops);
         }
-      } catch {
-        // Ignorar cache local corrupto
-      }
+      } catch {}
 
       const { data } = await supabase
         .from('system_config')
@@ -168,19 +294,87 @@ export default function MotoRoutesTab({
         const remoteStops = Array.isArray(val.stops) ? val.stops : [];
         const merged = filterRealUnits(val.units, remoteStops);
         setUnits(merged);
-        setSelectedMotoId((prev) => (merged.some((u) => u.id === prev) ? prev : merged[0]?.id || ''));
+        setSelectedMotoId((prev) => (prev && (prev === 'all' || merged.some((u) => u.id === prev)) ? prev : merged[0]?.id || ''));
         setStops(remoteStops);
       } else if (active) {
         const merged = filterRealUnits([], currentStops);
         setUnits(merged);
-        setSelectedMotoId((prev) => (merged.some((u) => u.id === prev) ? prev : merged[0]?.id || ''));
+        setSelectedMotoId((prev) => (prev && (prev === 'all' || merged.some((u) => u.id === prev)) ? prev : merged[0]?.id || ''));
       }
     };
+
     loadState();
+    const onExternalUpdate = () => loadState();
+    window.addEventListener('nexway:moto-routes-updated', onExternalUpdate);
     return () => {
       active = false;
+      window.removeEventListener('nexway:moto-routes-updated', onExternalUpdate);
     };
   }, [realMotoUsers]);
+
+  // Cargar facturas del día de clientes registrados para subirlas a ruta en 1 clic
+  const loadTodayInvoices = async () => {
+    setLoadingInvoices(true);
+    try {
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+      const { data, error } = await supabase
+        .from('sales')
+        .select('id, correlative, customer_id, customer_name, total, status, created_at')
+        .neq('status', 'CANCELADA')
+        .neq('status', 'ANULADA')
+        .gte('created_at', startOfDay.toISOString())
+        .order('created_at', { ascending: false })
+        .limit(40);
+
+      if (error) throw error;
+
+      const candidates: TodayInvoiceCandidate[] = [];
+      (data || []).forEach((s: any) => {
+        const rawName = String(s.customer_name || '').trim();
+        const isGeneric =
+          !rawName ||
+          rawName.toLowerCase() === 'consumidor final' ||
+          rawName.toLowerCase() === 'cliente general';
+        const matchedCustomer = customers.find(
+          (c) =>
+            (s.customer_id && c.id === s.customer_id) ||
+            (!isGeneric && c.name.trim().toLowerCase() === rawName.toLowerCase())
+        );
+        if (!matchedCustomer && isGeneric) return;
+
+        const coords = getKnownCoordsForCustomer(matchedCustomer, rawName);
+        candidates.push({
+          id: s.id,
+          correlative: s.correlative || String(s.id).slice(0, 8),
+          customerId: matchedCustomer?.id || s.customer_id || null,
+          customerName: matchedCustomer?.name || rawName,
+          total: parseFloat(s.total) || 0,
+          createdAt: s.created_at,
+          matchedCustomer,
+          coords,
+        });
+      });
+
+      setTodayInvoices(candidates);
+    } catch (err) {
+      console.warn('No se pudieron cargar facturas del día para despacho:', err);
+    } finally {
+      setLoadingInvoices(false);
+    }
+  };
+
+  useEffect(() => {
+    loadTodayInvoices();
+  }, [customers.length]);
+
+  // Facturas de hoy que aún no están en la ruta actual
+  const unassignedTodayInvoices = useMemo(() => {
+    const existingCorrelatives = new Set(
+      stops.map((s) => s.invoiceCorrelative).filter(Boolean)
+    );
+    return todayInvoices.filter((inv) => !existingCorrelatives.has(inv.correlative));
+  }, [todayInvoices, stops]);
 
   const persistState = async (nextUnits: MotoUnit[], nextStops: MotoRouteStop[]) => {
     setUnits(nextUnits);
@@ -188,9 +382,7 @@ export default function MotoRoutesTab({
     const payload: MotoRoutesPersistedState = { units: nextUnits, stops: nextStops };
     try {
       localStorage.setItem(MOTO_ROUTES_CONFIG_KEY, JSON.stringify(payload));
-    } catch {
-      // Ignorar si almacenamiento local no disponible
-    }
+    } catch {}
     const { error } = await supabase
       .from('system_config')
       .upsert({ key: MOTO_ROUTES_CONFIG_KEY, value: payload }, { onConflict: 'key' });
@@ -199,34 +391,42 @@ export default function MotoRoutesTab({
     }
   };
 
-  // Unidad activa (null si todavía no hay motociclista designado)
   const activeUnit = useMemo<MotoUnit | null>(
     () => units.find((u) => u.id === selectedMotoId) || units[0] || null,
     [units, selectedMotoId]
   );
 
-  // Paradas del motociclista seleccionado ordenadas: Urgentes pendientes primero -> Normales pendientes -> Entregados
+  // Paradas ordenadas: Pendientes primero -> Prioridad (URGENTE > ALTA > NORMAL) -> sortOrder manual -> fecha creación -> Entregados
   const motoStops = useMemo(() => {
     const filtered = selectedMotoId === 'all' ? stops : stops.filter((s) => s.motoId === selectedMotoId);
     return [...filtered].sort((a, b) => {
       if (a.delivered !== b.delivered) return a.delivered ? 1 : -1;
-      if (a.urgent !== b.urgent) return a.urgent ? -1 : 1;
+      const pA = priorityRank(resolveStopPriority(a));
+      const pB = priorityRank(resolveStopPriority(b));
+      if (pA !== pB) return pA - pB;
+      const oA = typeof a.sortOrder === 'number' ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+      const oB = typeof b.sortOrder === 'number' ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+      if (oA !== oB) return oA - oB;
       return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
     });
   }, [stops, selectedMotoId]);
 
   const urgentPendingCount = useMemo(
-    () => motoStops.filter((s) => s.urgent && !s.delivered).length,
+    () => motoStops.filter((s) => !s.delivered && resolveStopPriority(s) === 'URGENTE').length,
+    [motoStops]
+  );
+  const highPendingCount = useMemo(
+    () => motoStops.filter((s) => !s.delivered && resolveStopPriority(s) === 'ALTA').length,
     [motoStops]
   );
   const deliveredCount = useMemo(() => motoStops.filter((s) => s.delivered).length, [motoStops]);
 
-  // Calcular distancia total del trayecto (Origen -> paradas en orden) y tiempo estimado
-  const routeStats = useMemo(() => {
+  // Métricas locales de respaldo (se sustituyen por OSRM real en cuanto llega la respuesta)
+  const fallbackRouteStats = useMemo(() => {
     let totalKm = 0;
     let completedKm = 0;
-    let prev: { lat: number; lng: number } | null = userLocation
-      ? { lat: userLocation.lat, lng: userLocation.lng }
+    let prev: { lat: number; lng: number } | null = effectiveOrigin
+      ? { lat: effectiveOrigin.lat, lng: effectiveOrigin.lng }
       : null;
 
     motoStops.forEach((st) => {
@@ -238,7 +438,7 @@ export default function MotoRoutesTab({
       prev = { lat: st.lat, lng: st.lng };
     });
 
-    const estMinutes = Math.round((totalKm / 26) * 60 + motoStops.filter((s) => !s.delivered).length * 6);
+    const estMinutes = Math.round((totalKm / 26) * 60 + motoStops.filter((s) => !s.delivered).length * 5);
     const progressPct = motoStops.length > 0 ? Math.round((deliveredCount / motoStops.length) * 100) : 0;
 
     return {
@@ -247,7 +447,7 @@ export default function MotoRoutesTab({
       estMinutes,
       progressPct,
     };
-  }, [motoStops, userLocation, deliveredCount]);
+  }, [motoStops, effectiveOrigin, deliveredCount]);
 
   // Coincidencias del directorio para asignación rápida
   const clientMatches = useMemo(() => {
@@ -263,7 +463,7 @@ export default function MotoRoutesTab({
       .slice(0, 7);
   }, [clientQuery, customers]);
 
-  const handleSelectDirectoryClient = (c: { id: string; name: string; phone?: string; address?: string }) => {
+  const handleSelectDirectoryClient = (c: CustomerWithGps) => {
     setDraftCustomerId(c.id);
     setDraftName(c.name);
     setDraftAddress(c.address || '');
@@ -271,27 +471,83 @@ export default function MotoRoutesTab({
     setClientQuery(c.name);
     setShowClientDropdown(false);
 
-    // Si ya tiene pin guardado en el mapa de vendedores, reutilizamos sus coordenadas automáticamente
-    const knownPin = existingStops.find(
-      (s) =>
-        s.type !== 'BRANCH' &&
-        (s.customerId === c.id || s.name.toLowerCase() === c.name.toLowerCase())
-    );
-    if (knownPin) {
-      setDraftCoords({ lat: knownPin.lat, lng: knownPin.lng });
-      setDraftCoordsInput(`${knownPin.lat.toFixed(6)}, ${knownPin.lng.toFixed(6)}`);
+    const known = getKnownCoordsForCustomer(c);
+    if (known) {
+      setDraftCoords(known);
+      setDraftCoordsInput(`${known.lat.toFixed(6)}, ${known.lng.toFixed(6)}`);
       if (mapInstanceRef.current) {
-        mapInstanceRef.current.flyTo([knownPin.lat, knownPin.lng], 15, { duration: 0.6 });
+        mapInstanceRef.current.flyTo([known.lat, known.lng], 15, { duration: 0.6 });
       }
       toast({
-        title: 'Ubicación encontrada en mapa 📍',
+        title: 'Ubicación GPS encontrada 📍',
         description: `Se cargaron las coordenadas guardadas de ${c.name}.`,
       });
     } else {
       setDraftCoords(null);
       setDraftCoordsInput('');
-      setPickingOnMap(true);
+      setPickingMode('client');
+      setMobileView('mapa');
     }
+  };
+
+  // Subir una factura de hoy a la ruta en 1 clic
+  const handleAddTodayInvoiceToRoute = async (inv: TodayInvoiceCandidate, priority: MotoPriorityLevel = 'NORMAL') => {
+    if (!inv.coords) {
+      // Pre-cargar borrador y activar captura en mapa para guardar su ubicación una sola vez
+      setDraftCustomerId(inv.customerId || undefined);
+      setDraftName(inv.customerName);
+      setClientQuery(inv.customerName);
+      setDraftAddress(inv.matchedCustomer?.address || '');
+      setDraftPhone(inv.matchedCustomer?.phone || '');
+      setDraftNotes(`Factura ${inv.correlative} · $${inv.total.toFixed(2)}`);
+      setDraftPriority(priority);
+      setDraftInvoiceCorrelative(inv.correlative);
+      setDraftInvoiceTotal(inv.total);
+      setDraftCoords(null);
+      setDraftCoordsInput('');
+      setPickingMode('client');
+      setMobileView('mapa');
+      toast({
+        title: 'Ubica al cliente en el mapa 📍',
+        description: `${inv.customerName} aún no tiene GPS guardado. Toca su ubicación en el mapa y quedará guardada también en el Directorio.`,
+      });
+      return;
+    }
+
+    let nextUnits = [...units];
+    if (nextUnits.length === 0) {
+      nextUnits = [{ id: 'moto-despacho-1', name: 'Moto Despacho Principal' }];
+    }
+    const targetMotoId =
+      selectedMotoId === 'all' || !selectedMotoId ? nextUnits[0].id : selectedMotoId;
+
+    const newStop: MotoRouteStop = {
+      id: `mstop-inv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      motoId: targetMotoId,
+      customerId: inv.customerId || undefined,
+      customerName: inv.customerName,
+      address: inv.matchedCustomer?.address || `GPS: ${inv.coords.lat.toFixed(5)}, ${inv.coords.lng.toFixed(5)}`,
+      phone: inv.matchedCustomer?.phone || undefined,
+      lat: inv.coords.lat,
+      lng: inv.coords.lng,
+      notes: `Factura ${inv.correlative} · $${inv.total.toFixed(2)}`,
+      urgent: priority === 'URGENTE',
+      priority,
+      invoiceCorrelative: inv.correlative,
+      invoiceTotal: inv.total,
+      source: 'POS_INVOICE',
+      delivered: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    await persistState(nextUnits, [...stops, newStop]);
+    if (!selectedMotoId) setSelectedMotoId(targetMotoId);
+    setFocusedStopId(newStop.id);
+    setMobileView('mapa');
+    toast({
+      title: '🛣️ Línea sugerida generada',
+      description: `Factura ${inv.correlative} (${inv.customerName}) agregada a la ruta con prioridad ${PRIORITY_META[priority].short}.`,
+    });
   };
 
   const handleAddStop = async () => {
@@ -305,21 +561,19 @@ export default function MotoRoutesTab({
         title: 'Falta ubicación en el mapa',
         description: 'Toca un punto del mapa o pega un enlace de Google Maps para ubicar la entrega.',
       });
-      setPickingOnMap(true);
+      setPickingMode('client');
+      setMobileView('mapa');
       return;
     }
 
-    if (!units.length) {
-      toast({
-        variant: 'destructive',
-        title: 'Sin motociclista asignado',
-        description: 'Primero asigna un usuario con puesto Motociclista en Gerencia o agrega una unidad con conductor.',
-      });
-      setShowAddUnit(true);
-      return;
+    let nextUnits = [...units];
+    if (nextUnits.length === 0) {
+      nextUnits = [{ id: 'moto-despacho-1', name: 'Moto Despacho Principal' }];
     }
 
-    const targetMotoId = selectedMotoId === 'all' || !selectedMotoId ? units[0].id : selectedMotoId;
+    const targetMotoId =
+      selectedMotoId === 'all' || !selectedMotoId ? nextUnits[0].id : selectedMotoId;
+
     const newStop: MotoRouteStop = {
       id: `mstop-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       motoId: targetMotoId,
@@ -330,13 +584,22 @@ export default function MotoRoutesTab({
       lat: draftCoords.lat,
       lng: draftCoords.lng,
       notes: draftNotes.trim() || undefined,
-      urgent: draftUrgent,
+      urgent: draftPriority === 'URGENTE',
+      priority: draftPriority,
+      invoiceCorrelative: draftInvoiceCorrelative,
+      invoiceTotal: draftInvoiceTotal,
+      source: draftInvoiceCorrelative ? 'POS_INVOICE' : 'MANUAL',
       delivered: false,
       createdAt: new Date().toISOString(),
     };
 
-    const nextStops = [...stops, newStop];
-    await persistState(units, nextStops);
+    // Si es un cliente registrado, guardar sus coordenadas en el Directorio para futuros pedidos
+    if (draftCustomerId) {
+      saveGpsToCustomerDirectory(draftCustomerId, draftCoords).catch(() => {});
+    }
+
+    await persistState(nextUnits, [...stops, newStop]);
+    if (!selectedMotoId) setSelectedMotoId(targetMotoId);
 
     setClientQuery('');
     setDraftCustomerId(undefined);
@@ -344,21 +607,117 @@ export default function MotoRoutesTab({
     setDraftAddress('');
     setDraftPhone('');
     setDraftNotes('');
-    setDraftUrgent(false);
+    setDraftPriority('NORMAL');
+    setDraftInvoiceCorrelative(undefined);
+    setDraftInvoiceTotal(undefined);
     setDraftCoords(null);
     setDraftCoordsInput('');
-    setPickingOnMap(false);
+    setPickingMode('none');
     setFocusedStopId(newStop.id);
 
     toast({
-      title: newStop.urgent ? '🚨 Entrega URGENTE asignada' : 'Cliente asignado a la moto ✓',
-      description: `${newStop.customerName} fue agregado a la ruta de ${activeUnit?.name || 'Unidad asignada'}.`,
+      title: `Parada agregada (${PRIORITY_META[draftPriority].label})`,
+      description: `${newStop.customerName} quedó trazado en la ruta sugerida por carretera.`,
     });
   };
 
-  const handleToggleUrgent = async (stopId: string) => {
-    const nextStops = stops.map((s) => (s.id === stopId ? { ...s, urgent: !s.urgent } : s));
+  const handleSetPriority = async (stopId: string, nextLevel: MotoPriorityLevel) => {
+    const nextStops = stops.map((s) =>
+      s.id === stopId ? { ...s, priority: nextLevel, urgent: nextLevel === 'URGENTE' } : s
+    );
     await persistState(units, nextStops);
+  };
+
+  const handleMoveStopOrder = async (stopId: string, direction: 'up' | 'down') => {
+    const pendingList = motoStops.filter((s) => !s.delivered);
+    const currentIndex = pendingList.findIndex((s) => s.id === stopId);
+    if (currentIndex === -1) return;
+    const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1;
+    if (targetIndex < 0 || targetIndex >= pendingList.length) return;
+
+    const currentStop = pendingList[currentIndex];
+    const targetStop = pendingList[targetIndex];
+    const currentPriority = resolveStopPriority(currentStop);
+    const targetPriority = resolveStopPriority(targetStop);
+
+    const reordered = [...pendingList];
+    reordered.splice(currentIndex, 1);
+    reordered.splice(targetIndex, 0, {
+      ...currentStop,
+      priority: targetPriority,
+      urgent: targetPriority === 'URGENTE',
+    });
+
+    const orderMap = new Map<string, { sortOrder: number; priority: MotoPriorityLevel }>();
+    reordered.forEach((st, i) => {
+      const p = st.id === stopId ? targetPriority : resolveStopPriority(st);
+      orderMap.set(st.id, { sortOrder: i, priority: p });
+    });
+
+    const nextStops = stops.map((s) => {
+      const upd = orderMap.get(s.id);
+      if (!upd) return s;
+      return {
+        ...s,
+        sortOrder: upd.sortOrder,
+        priority: upd.priority,
+        urgent: upd.priority === 'URGENTE',
+      };
+    });
+
+    await persistState(units, nextStops);
+    if (currentPriority !== targetPriority) {
+      toast({
+        title: 'Prioridad y orden actualizados',
+        description: `${currentStop.customerName} pasó a prioridad ${PRIORITY_META[targetPriority].short}.`,
+      });
+    }
+  };
+
+  // Algoritmo de sugerencia óptima: Prioridad (URGENTE -> ALTA -> NORMAL) + Vecino más cercano desde la Tienda
+  const handleOptimizeOrder = async () => {
+    const pending = motoStops.filter((s) => !s.delivered);
+    if (pending.length < 2) {
+      toast({ title: 'Nada que reordenar', description: 'Se necesitan al menos 2 paradas pendientes.' });
+      return;
+    }
+
+    const tiers: MotoPriorityLevel[] = ['URGENTE', 'ALTA', 'NORMAL'];
+    let anchor: { lat: number; lng: number } = effectiveOrigin || {
+      lat: pending[0].lat,
+      lng: pending[0].lng,
+    };
+
+    const orderedIds: string[] = [];
+    tiers.forEach((tier) => {
+      const pool = pending.filter((s) => resolveStopPriority(s) === tier);
+      while (pool.length > 0) {
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        pool.forEach((cand, idx) => {
+          const d = calculateDistanceKm(anchor.lat, anchor.lng, cand.lat, cand.lng);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = idx;
+          }
+        });
+        const chosen = pool.splice(bestIdx, 1)[0];
+        orderedIds.push(chosen.id);
+        anchor = { lat: chosen.lat, lng: chosen.lng };
+      }
+    });
+
+    const rankMap = new Map<string, number>();
+    orderedIds.forEach((id, idx) => rankMap.set(id, idx));
+
+    const nextStops = stops.map((s) =>
+      rankMap.has(s.id) ? { ...s, sortOrder: rankMap.get(s.id) } : s
+    );
+    await persistState(units, nextStops);
+    toast({
+      title: '⚡ Orden óptimo sugerido',
+      description: 'Las entregas fueron ordenadas respetando prioridades y la ruta más corta desde la tienda.',
+    });
   };
 
   const handleToggleDelivered = async (stopId: string) => {
@@ -373,6 +732,7 @@ export default function MotoRoutesTab({
   const handleDeleteStop = async (stopId: string) => {
     const nextStops = stops.filter((s) => s.id !== stopId);
     await persistState(units, nextStops);
+    if (focusedStopId === stopId) setFocusedStopId(null);
     toast({ title: 'Parada removida', description: 'Se quitó el cliente de la ruta de motocicleta.' });
   };
 
@@ -411,7 +771,7 @@ export default function MotoRoutesTab({
       toast({ variant: 'destructive', title: 'Sin paradas', description: 'Agrega clientes a esta moto primero.' });
       return;
     }
-    const originParam = userLocation ? `&origin=${userLocation.lat},${userLocation.lng}` : '';
+    const originParam = effectiveOrigin ? `&origin=${effectiveOrigin.lat},${effectiveOrigin.lng}` : '';
     const dest = targets[targets.length - 1];
     const waypoints = targets.slice(0, -1).map((t) => `${t.lat},${t.lng}`).join('|');
     const url = `https://www.google.com/maps/dir/?api=1${originParam}&destination=${dest.lat},${dest.lng}${
@@ -426,12 +786,16 @@ export default function MotoRoutesTab({
       toast({ title: 'Sin entregas pendientes', description: 'No hay paradas pendientes para compartir.' });
       return;
     }
+    const kmTxt = roadMetrics ? roadMetrics.totalKm : fallbackRouteStats.totalKm;
+    const minTxt = roadMetrics ? roadMetrics.durationMin : fallbackRouteStats.estMinutes;
     const lines = [
-      `*RUTA DE ENTREGAS — ${activeUnit?.name || 'Unidad asignada'}*`,
-      `Recorrido estimado: ${routeStats.totalKm} km (${pending.length} parada(s) pendiente(s))`,
+      `*RUTA SUGERIDA DE ENTREGAS — ${activeUnit?.name || 'Unidad asignada'}*`,
+      `Salida: ${effectiveOriginLabel}`,
+      `Recorrido sugerido: ${kmTxt} km · ~${minTxt} min (${pending.length} entrega(s))`,
       '',
       ...pending.map((st, idx) => {
-        const tag = st.urgent ? '🚨 *URGENTE* ' : '';
+        const p = resolveStopPriority(st);
+        const tag = p === 'URGENTE' ? '🚨 *URGENTE* ' : p === 'ALTA' ? '🟠 *ALTA* ' : '';
         const mapsUrl = `https://maps.google.com/?q=${st.lat},${st.lng}`;
         return `${idx + 1}. ${tag}*${st.customerName}*\n   📍 ${st.address}${st.notes ? `\n   📝 ${st.notes}` : ''}\n   🗺️ ${mapsUrl}`;
       }),
@@ -443,7 +807,17 @@ export default function MotoRoutesTab({
     window.open(waUrl, '_blank');
   };
 
-  // Centrar mapa cuando se selecciona una tarjeta
+  // Centrar mapa cuando se selecciona una tarjeta (y asegurar resize en móvil)
+  useEffect(() => {
+    if (mobileView === 'mapa' && mapInstanceRef.current) {
+      setTimeout(() => {
+        try {
+          mapInstanceRef.current?.invalidateSize();
+        } catch {}
+      }, 120);
+    }
+  }, [mobileView]);
+
   useEffect(() => {
     if (!focusedStopId || !mapInstanceRef.current) return;
     const found = motoStops.find((s) => s.id === focusedStopId);
@@ -452,9 +826,10 @@ export default function MotoRoutesTab({
     }
   }, [focusedStopId, motoStops]);
 
-  // Renderizado del Mapa de Recorrido en Líneas Rojas con Leaflet
+  // Renderizado del Mapa con Trazado Real Sugerido por Carreteras (OSRM) + Prioridades Visuales
   useEffect(() => {
     if (typeof window === 'undefined' || !mapContainerRef.current) return;
+    let cancelled = false;
 
     const renderMap = async () => {
       if (!(window as any).L) {
@@ -478,12 +853,13 @@ export default function MotoRoutesTab({
         });
       }
 
+      if (cancelled) return;
       const L = (window as any).L;
       if (!L) return;
 
       if (!mapInstanceRef.current && mapContainerRef.current) {
-        const center: [number, number] = userLocation
-          ? [userLocation.lat, userLocation.lng]
+        const center: [number, number] = effectiveOrigin
+          ? [effectiveOrigin.lat, effectiveOrigin.lng]
           : motoStops[0]
           ? [motoStops[0].lat, motoStops[0].lng]
           : [13.6929, -89.2182];
@@ -494,10 +870,9 @@ export default function MotoRoutesTab({
           zoomControl: true,
         });
 
-        // Mapa limpio de alto contraste para destacar los trazos rojos de recorrido
         L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
           maxZoom: 19,
-          attribution: '© OpenStreetMap © CARTO | NexWay ERP Recorrido',
+          attribution: '© OpenStreetMap © CARTO | NexWay ERP Rutas Sugeridas',
         }).addTo(map);
 
         mapInstanceRef.current = map;
@@ -508,10 +883,13 @@ export default function MotoRoutesTab({
 
       map.off('click');
       map.on('click', (e: any) => {
-        if (pickingOnMap) {
+        if (pickingMode === 'client') {
           setDraftCoords({ lat: e.latlng.lat, lng: e.latlng.lng });
           setDraftCoordsInput(`${e.latlng.lat.toFixed(6)}, ${e.latlng.lng.toFixed(6)}`);
-          setPickingOnMap(false);
+          setPickingMode('none');
+        } else if (pickingMode === 'store' && onSetManualOrigin) {
+          onSetManualOrigin({ lat: e.latlng.lat, lng: e.latlng.lng }, 'Tienda / Punto de Salida');
+          setPickingMode('none');
         }
       });
 
@@ -521,19 +899,19 @@ export default function MotoRoutesTab({
 
       const boundsPoints: [number, number][] = [];
 
-      // 1. Pin de Origen / Base de Salida
-      if (userLocation) {
+      // 1. Pin de la Tienda / Base de Salida
+      if (effectiveOrigin) {
         const originIcon = L.divIcon({
           className: 'moto-origin-marker',
-          html: `<div style="background:#059669;width:32px;height:32px;border-radius:50%;border:3px solid white;box-shadow:0 4px 12px rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;font-size:15px;">🏪</div>`,
-          iconSize: [32, 32],
-          iconAnchor: [16, 16],
+          html: `<div style="background:#059669;width:36px;height:36px;border-radius:50%;border:3px solid white;box-shadow:0 4px 14px rgba(5,150,105,0.55);display:flex;align-items:center;justify-content:center;font-size:16px;">🏪</div>`,
+          iconSize: [36, 36],
+          iconAnchor: [18, 18],
         });
-        const m = L.marker([userLocation.lat, userLocation.lng], { icon: originIcon })
+        const m = L.marker([effectiveOrigin.lat, effectiveOrigin.lng], { icon: originIcon })
           .addTo(map)
-          .bindTooltip(`Base de Salida: ${originLabel || 'Sucursal / GPS'}`, { direction: 'top', offset: [0, -14] });
+          .bindTooltip(`🏪 Tienda / Origen: ${effectiveOriginLabel}`, { direction: 'top', offset: [0, -16] });
         layersRef.current.push(m);
-        boundsPoints.push([userLocation.lat, userLocation.lng]);
+        boundsPoints.push([effectiveOrigin.lat, effectiveOrigin.lng]);
       }
 
       // 2. Pin temporal mientras el usuario selecciona ubicación en el mapa
@@ -546,114 +924,61 @@ export default function MotoRoutesTab({
         });
         const dm = L.marker([draftCoords.lat, draftCoords.lng], { icon: draftIcon })
           .addTo(map)
-          .bindTooltip(draftName ? `Nuevo punto: ${draftName}` : 'Nuevo punto seleccionado', { direction: 'top' });
+          .bindTooltip(draftName ? `Nuevo cliente: ${draftName}` : 'Nuevo punto seleccionado', { direction: 'top' });
         layersRef.current.push(dm);
+        boundsPoints.push([draftCoords.lat, draftCoords.lng]);
       }
 
-      // 3. Agrupar paradas por motocicleta para dibujar trazados de recorrido en líneas rojas
+      // 3. Agrupar paradas por motocicleta y dibujar marcadores de prioridad inmediatamente
       const groupedByMoto: Record<string, MotoRouteStop[]> = {};
       motoStops.forEach((st) => {
         if (!groupedByMoto[st.motoId]) groupedByMoto[st.motoId] = [];
         groupedByMoto[st.motoId].push(st);
+        boundsPoints.push([st.lat, st.lng]);
       });
 
-      const redPalette = ['#ef4444', '#dc2626', '#f43f5e', '#b91c1c'];
+      Object.entries(groupedByMoto).forEach(([, list]) => {
+        // Primero trazo de referencia rápido mientras llega OSRM (para evitar pantalla vacía)
+        const quickPts: [number, number][] = [];
+        if (effectiveOrigin) quickPts.push([effectiveOrigin.lat, effectiveOrigin.lng]);
+        list.forEach((s) => quickPts.push([s.lat, s.lng]));
 
-      Object.entries(groupedByMoto).forEach(([motoId, list], groupIdx) => {
-        const lineColor = redPalette[groupIdx % redPalette.length];
-        const completedTrack: [number, number][] = [];
-        const pendingTrack: [number, number][] = [];
-
-        if (userLocation) {
-          completedTrack.push([userLocation.lat, userLocation.lng]);
-          pendingTrack.push([userLocation.lat, userLocation.lng]);
-        }
-
-        const deliveredList = list.filter((s) => s.delivered);
-        const pendingList = list.filter((s) => !s.delivered);
-
-        deliveredList.forEach((s) => {
-          completedTrack.push([s.lat, s.lng]);
-          boundsPoints.push([s.lat, s.lng]);
-        });
-
-        // El tramo pendiente continúa desde el último punto entregado (o desde origen)
-        if (deliveredList.length > 0) {
-          const lastDone = deliveredList[deliveredList.length - 1];
-          pendingTrack.length = 0;
-          pendingTrack.push([lastDone.lat, lastDone.lng]);
-        }
-
-        pendingList.forEach((s) => {
-          pendingTrack.push([s.lat, s.lng]);
-          boundsPoints.push([s.lat, s.lng]);
-        });
-
-        // Trazo sólido rojo brillante + aura para el recorrido ya completado
-        if (completedTrack.length >= 2) {
-          const glow = L.polyline(completedTrack, {
-            color: '#ef4444',
-            weight: 11,
-            opacity: 0.22,
-            lineCap: 'round',
-            lineJoin: 'round',
-          }).addTo(map);
-          const solid = L.polyline(completedTrack, {
-            color: lineColor,
-            weight: 5,
-            opacity: 0.95,
-            lineCap: 'round',
-            lineJoin: 'round',
-          }).addTo(map);
-          layersRef.current.push(glow, solid);
-        }
-
-        // Trazo rojo vibrante para la ruta asignada pendiente
-        if (pendingTrack.length >= 2) {
-          const glowPending = L.polyline(pendingTrack, {
-            color: '#f87171',
-            weight: 9,
-            opacity: 0.18,
-            lineCap: 'round',
-            lineJoin: 'round',
-          }).addTo(map);
-          const plannedLine = L.polyline(pendingTrack, {
-            color: lineColor,
-            weight: 4,
-            opacity: 0.9,
-            dashArray: '10, 7',
-            lineCap: 'round',
-            lineJoin: 'round',
-          }).addTo(map);
-          layersRef.current.push(glowPending, plannedLine);
-        }
-
-        // 4. Dibujar marcadores numerados, entregados y alertas de URGENCIA
+        // Dibujar marcadores con código de color por prioridad
         list.forEach((st, idx) => {
+          const level = resolveStopPriority(st);
           let html = '';
           if (st.delivered) {
-            html = `<div style="background:#10b981;width:30px;height:30px;border-radius:50%;border:3px solid white;box-shadow:0 4px 10px rgba(0,0,0,0.4);display:flex;align-items:center;justify-content:center;color:white;font-weight:900;font-size:13px;">✓</div>`;
-          } else if (st.urgent) {
+            html = `<div style="background:#10b981;width:30px;height:30px;border-radius:50%;border:3px solid white;box-shadow:0 4px 10px rgba(16,185,129,0.45);display:flex;align-items:center;justify-content:center;color:white;font-weight:900;font-size:13px;">✓</div>`;
+          } else if (level === 'URGENTE') {
             html = `<div style="position:relative;width:36px;height:36px;display:flex;align-items:center;justify-content:center;">
                       <span style="position:absolute;width:44px;height:44px;border-radius:50%;background:rgba(239,68,68,0.45);animation:ping 1.2s cubic-bezier(0,0,0.2,1) infinite;"></span>
-                      <span style="position:relative;background:#dc2626;width:34px;height:34px;border-radius:50%;border:3px solid #fef08a;box-shadow:0 4px 14px rgba(220,38,38,0.75);display:flex;align-items:center;justify-content:center;color:white;font-weight:900;font-size:14px;">🚨</span>
+                      <span style="position:relative;background:#dc2626;width:34px;height:34px;border-radius:50%;border:3px solid #fef08a;box-shadow:0 4px 14px rgba(220,38,38,0.75);display:flex;align-items:center;justify-content:center;color:white;font-weight:900;font-size:12px;">${idx + 1}</span>
                     </div>`;
+          } else if (level === 'ALTA') {
+            html = `<div style="background:#d97706;width:32px;height:32px;border-radius:50%;border:3px solid white;box-shadow:0 4px 12px rgba(217,119,6,0.55);display:flex;align-items:center;justify-content:center;color:white;font-weight:900;font-size:11px;font-family:sans-serif;">${idx + 1}</div>`;
           } else {
-            html = `<div style="background:#dc2626;width:30px;height:30px;border-radius:50%;border:3px solid white;box-shadow:0 4px 10px rgba(220,38,38,0.5);display:flex;align-items:center;justify-content:center;color:white;font-weight:900;font-size:11px;font-family:sans-serif;">${idx + 1}</div>`;
+            html = `<div style="background:#2563eb;width:30px;height:30px;border-radius:50%;border:3px solid white;box-shadow:0 4px 10px rgba(37,99,235,0.5);display:flex;align-items:center;justify-content:center;color:white;font-weight:900;font-size:11px;font-family:sans-serif;">${idx + 1}</div>`;
           }
 
           const icon = L.divIcon({
             className: 'moto-stop-marker',
             html,
-            iconSize: st.urgent && !st.delivered ? [36, 36] : [30, 30],
-            iconAnchor: st.urgent && !st.delivered ? [18, 18] : [15, 15],
+            iconSize: level === 'URGENTE' && !st.delivered ? [36, 36] : [30, 30],
+            iconAnchor: level === 'URGENTE' && !st.delivered ? [18, 18] : [15, 15],
           });
 
           const unitName = units.find((u) => u.id === st.motoId)?.name || 'Moto';
-          const badgeTxt = st.urgent && !st.delivered ? '🚨 URGENTE · ' : st.delivered ? '✓ ENTREGADO · ' : '';
+          const badgeTxt = st.delivered
+            ? '✓ ENTREGADO · '
+            : level === 'URGENTE'
+            ? '🚨 URGENTE · '
+            : level === 'ALTA'
+            ? '🟠 ALTA · '
+            : '🔵 NORMAL · ';
+          const invTxt = st.invoiceCorrelative ? ` · ${st.invoiceCorrelative}` : '';
           const marker = L.marker([st.lat, st.lng], { icon })
             .addTo(map)
-            .bindTooltip(`${badgeTxt}${idx + 1}. ${st.customerName} (${unitName})`, {
+            .bindTooltip(`${badgeTxt}${idx + 1}. ${st.customerName}${invTxt} (${unitName})`, {
               direction: 'top',
               offset: [0, -16],
             });
@@ -663,22 +988,150 @@ export default function MotoRoutesTab({
         });
       });
 
-      // Ajustar vista si hay puntos y no estamos en modo captura manual
-      if (boundsPoints.length >= 2 && !pickingOnMap && !focusedStopId) {
+      if (boundsPoints.length >= 2 && pickingMode === 'none' && !focusedStopId) {
         try {
           map.fitBounds(boundsPoints, { padding: [45, 45], maxZoom: 15 });
-        } catch {
-          // Ignorar bounds inválidos
+        } catch {}
+      }
+
+      // 4. Consultar rutas reales por carretera (OSRM) por cada unidad y dibujar tramo a tramo con color de prioridad
+      const motoEntries = Object.entries(groupedByMoto);
+      if (motoEntries.length === 0) {
+        setRoadMetrics(null);
+        return;
+      }
+
+      setCalculatingRoad(true);
+      let grandKm = 0;
+      let grandMin = 0;
+      let resolvedSource: 'osrm' | 'fallback' = 'fallback';
+      const legByStopId: Record<string, { distanceKm: number; durationMin: number }> = {};
+
+      for (const [, list] of motoEntries) {
+        const deliveredList = list.filter((s) => s.delivered);
+        const pendingList = list.filter((s) => !s.delivered);
+        const orderedAll = [...deliveredList, ...pendingList];
+
+        const waypoints: Array<{ lat: number; lng: number }> = [];
+        if (effectiveOrigin) {
+          waypoints.push({ lat: effectiveOrigin.lat, lng: effectiveOrigin.lng });
         }
+        orderedAll.forEach((s) => waypoints.push({ lat: s.lat, lng: s.lng }));
+
+        if (waypoints.length < 2) continue;
+
+        const road = await fetchRoadRoute(waypoints);
+        if (cancelled) return;
+
+        if (road && road.legs.length > 0) {
+          if (road.source === 'osrm') resolvedSource = 'osrm';
+          grandKm += road.distanceKm;
+          grandMin += road.durationMin;
+
+          road.legs.forEach((leg, legIdx) => {
+            // Si hay origen, leg 0 va de Origen -> orderedAll[0]; si no hay origen, leg 0 va de orderedAll[0] -> orderedAll[1]
+            const targetStop = effectiveOrigin ? orderedAll[legIdx] : orderedAll[legIdx + 1];
+            if (!targetStop || !leg.coordinates || leg.coordinates.length < 2) return;
+
+            legByStopId[targetStop.id] = {
+              distanceKm: leg.distanceKm,
+              durationMin: leg.durationMin,
+            };
+
+            const pLevel = resolveStopPriority(targetStop);
+            const strokeColor = targetStop.delivered
+              ? '#10b981'
+              : pLevel === 'URGENTE'
+              ? '#dc2626'
+              : pLevel === 'ALTA'
+              ? '#f59e0b'
+              : '#2563eb';
+
+            // Aura luminosa suave debajo de la calle para máxima legibilidad
+            const halo = L.polyline(leg.coordinates, {
+              color: strokeColor,
+              weight: targetStop.delivered ? 9 : pLevel === 'URGENTE' ? 11 : 9,
+              opacity: 0.2,
+              lineCap: 'round',
+              lineJoin: 'round',
+            }).addTo(map);
+
+            const roadLine = L.polyline(leg.coordinates, {
+              color: strokeColor,
+              weight: targetStop.delivered ? 4.5 : pLevel === 'URGENTE' ? 5.5 : 4.5,
+              opacity: targetStop.delivered ? 0.85 : 0.95,
+              dashArray: road.source === 'fallback' ? '9, 7' : targetStop.delivered ? undefined : undefined,
+              lineCap: 'round',
+              lineJoin: 'round',
+            })
+              .addTo(map)
+              .bindTooltip(
+                `${targetStop.delivered ? '✓ Entregado' : PRIORITY_META[pLevel].label} → ${targetStop.customerName}: ${leg.distanceKm} km (~${leg.durationMin} min por carretera)`,
+                { sticky: true }
+              );
+
+            layersRef.current.push(halo, roadLine);
+          });
+        }
+      }
+
+      // 5. Si hay un cliente seleccionado (focusedStopId) y hay tienda de origen, trazar además su línea directa sugerida Tienda -> Cliente
+      let directFocusedInfo: { stopId: string; distanceKm: number; durationMin: number } | null = null;
+      if (focusedStopId && effectiveOrigin) {
+        const focused = motoStops.find((s) => s.id === focusedStopId);
+        if (focused) {
+          const direct = await fetchRoadRoute([
+            { lat: effectiveOrigin.lat, lng: effectiveOrigin.lng },
+            { lat: focused.lat, lng: focused.lng },
+          ]);
+          if (!cancelled && direct && direct.coordinates.length >= 2) {
+            directFocusedInfo = {
+              stopId: focused.id,
+              distanceKm: direct.distanceKm,
+              durationMin: direct.durationMin,
+            };
+            const focusLine = L.polyline(direct.coordinates, {
+              color: '#06b6d4',
+              weight: 4,
+              opacity: 0.9,
+              dashArray: '6, 8',
+              lineCap: 'round',
+              lineJoin: 'round',
+            })
+              .addTo(map)
+              .bindTooltip(
+                `🛣️ Sugerencia directa Tienda → ${focused.customerName}: ${direct.distanceKm} km (~${direct.durationMin} min)`,
+                { sticky: true }
+              );
+            layersRef.current.push(focusLine);
+          }
+        }
+      }
+
+      if (!cancelled) {
+        setRoadMetrics({
+          source: resolvedSource,
+          totalKm: Number(grandKm.toFixed(1)),
+          durationMin: Math.round(grandMin + motoStops.filter((s) => !s.delivered).length * 4),
+          legByStopId,
+          directFocusedInfo,
+        });
+        setCalculatingRoad(false);
       }
     };
 
     renderMap();
-  }, [motoStops, units, userLocation, originLabel, pickingOnMap, draftCoords, draftName, focusedStopId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [motoStops, units, effectiveOrigin, effectiveOriginLabel, pickingMode, draftCoords, draftName, focusedStopId, onSetManualOrigin]);
+
+  const displayTotalKm = roadMetrics ? roadMetrics.totalKm : fallbackRouteStats.totalKm;
+  const displayEstMin = roadMetrics ? roadMetrics.durationMin : fallbackRouteStats.estMinutes;
 
   return (
     <div className="space-y-4">
-      {/* Barra Superior de Flota de Motocicletas + Resumen Visual de Recorrido */}
+      {/* Barra Superior de Flota, Tienda de Salida y Controles de Ruta Sugerida */}
       <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -686,17 +1139,18 @@ export default function MotoRoutesTab({
               <Bike size={18} />
             </div>
             <div>
-              <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground block">
-                Monitoreo y Planificación de Rutas (Sin rastreo GPS en vivo)
+              <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                Rutas Sugeridas por Carretera · Prioridades de Despacho
+                {calculatingRoad && <Loader2 size={11} className="animate-spin text-indigo-500" />}
               </span>
               <div className="flex flex-wrap items-center gap-2 mt-0.5">
                 {units.length === 0 ? (
                   <span className="text-xs font-semibold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/30 px-3 py-1.5 rounded-xl">
-                    Sin motociclista designado — crea un usuario con puesto Motociclista o agrega una unidad
+                    Sin motociclista designado — agrega una unidad para iniciar
                   </span>
                 ) : (
                   <Select value={selectedMotoId || 'all'} onValueChange={setSelectedMotoId}>
-                    <SelectTrigger className="w-60 h-9 text-xs font-bold rounded-xl">
+                    <SelectTrigger className="w-56 h-9 text-xs font-bold rounded-xl">
                       <SelectValue placeholder="Seleccionar unidad..." />
                     </SelectTrigger>
                     <SelectContent>
@@ -718,8 +1172,74 @@ export default function MotoRoutesTab({
                   onClick={() => setShowAddUnit((v) => !v)}
                   className="h-9 rounded-xl text-xs font-bold gap-1"
                 >
-                  <Plus size={13} /> Asignar Moto
+                  <Plus size={13} /> Moto
                 </Button>
+
+                {/* Selector / Fijador de Tienda de Origen */}
+                {branchPins.length > 0 && onSetManualOrigin ? (
+                  <Select
+                    value={
+                      branchPins.find(
+                        (b) =>
+                          effectiveOrigin &&
+                          Math.abs(b.lat - effectiveOrigin.lat) < 0.0002 &&
+                          Math.abs(b.lng - effectiveOrigin.lng) < 0.0002
+                      )?.id || '__custom'
+                    }
+                    onValueChange={(id) => {
+                      const found = branchPins.find((b) => b.id === id);
+                      if (found) onSetManualOrigin({ lat: found.lat, lng: found.lng }, found.name);
+                    }}
+                  >
+                    <SelectTrigger className="h-9 w-48 text-xs font-bold rounded-xl border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                      <SelectValue placeholder="Tienda de salida..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__custom" disabled className="text-xs">
+                        🏪 Origen: {effectiveOriginLabel}
+                      </SelectItem>
+                      {branchPins.map((br) => (
+                        <SelectItem key={br.id} value={br.id} className="text-xs font-semibold">
+                          🏪 {br.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : null}
+
+                {onSetManualOrigin && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={pickingMode === 'store' ? 'default' : 'outline'}
+                    onClick={() => {
+                      setPickingMode((m) => (m === 'store' ? 'none' : 'store'));
+                      setMobileView('mapa');
+                    }}
+                    className={`h-9 rounded-xl text-xs font-bold gap-1 ${
+                      pickingMode === 'store'
+                        ? 'bg-emerald-600 text-white'
+                        : 'border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                    title="Toca el mapa para fijar dónde queda la tienda de salida"
+                  >
+                    <Store size={13} /> {effectiveOrigin ? 'Mover Tienda' : 'Fijar Tienda'}
+                  </Button>
+                )}
+
+                {onRequestGps && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={onRequestGps}
+                    disabled={gpsLoading}
+                    className="h-9 rounded-xl text-xs font-bold gap-1"
+                    title="Usar GPS actual como origen"
+                  >
+                    {gpsLoading ? <Loader2 size={13} className="animate-spin" /> : <Crosshair size={13} />} GPS
+                  </Button>
+                )}
               </div>
             </div>
           </div>
@@ -728,10 +1248,20 @@ export default function MotoRoutesTab({
             <Button
               type="button"
               size="sm"
+              variant="outline"
+              onClick={handleOptimizeOrder}
+              disabled={motoStops.filter((s) => !s.delivered).length < 2}
+              className="h-9 rounded-xl text-xs font-bold border-indigo-500/40 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 gap-1.5"
+            >
+              <Sparkles size={13} /> Sugerir Orden Óptimo
+            </Button>
+            <Button
+              type="button"
+              size="sm"
               onClick={handleShareRouteWhatsApp}
               className="h-9 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
             >
-              <MessageSquare size={13} /> Enviar Ruta al Motorista
+              <MessageSquare size={13} /> WhatsApp Moto
             </Button>
             <Button
               type="button"
@@ -739,7 +1269,7 @@ export default function MotoRoutesTab({
               onClick={handleOpenFullGoogleRoute}
               className="h-9 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-700 text-white gap-1.5"
             >
-              <Navigation size={13} /> Abrir Recorrido GPS
+              <Navigation size={13} /> Abrir en Google Maps
             </Button>
             <Button
               type="button"
@@ -749,7 +1279,7 @@ export default function MotoRoutesTab({
               className="h-9 rounded-xl text-xs font-bold gap-1"
               title="Reiniciar entregas del día"
             >
-              <RotateCcw size={13} /> Reiniciar
+              <RotateCcw size={13} />
             </Button>
           </div>
         </div>
@@ -784,14 +1314,16 @@ export default function MotoRoutesTab({
           </div>
         )}
 
-        {/* Métricas de Recorrido Visual */}
+        {/* Métricas de Recorrido Sugerido por Carretera */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="p-3 rounded-xl bg-red-50/70 dark:bg-red-950/25 border border-red-200/70 dark:border-red-900/50">
             <span className="text-[10px] font-black uppercase text-red-600 dark:text-red-400 flex items-center gap-1">
-              <Route size={12} /> Distancia Total Trazo
+              <Route size={12} /> {roadMetrics?.source === 'osrm' ? 'Recorrido por Carretera' : 'Distancia Estimada'}
             </span>
-            <p className="text-xl font-black text-foreground mt-0.5">{routeStats.totalKm} km</p>
-            <p className="text-[10px] text-muted-foreground">Recorrido completado: {routeStats.completedKm} km</p>
+            <p className="text-xl font-black text-foreground mt-0.5">{displayTotalKm} km</p>
+            <p className="text-[10px] text-muted-foreground truncate">
+              Salida: {effectiveOriginLabel}
+            </p>
           </div>
 
           <div className="p-3 rounded-xl bg-muted/40 border border-border">
@@ -802,74 +1334,188 @@ export default function MotoRoutesTab({
               {deliveredCount} <span className="text-xs font-bold text-muted-foreground">/ {motoStops.length}</span>
             </p>
             <div className="h-1.5 w-full rounded-full bg-muted mt-1.5 overflow-hidden">
-              <div className="h-full bg-red-600 transition-all" style={{ width: `${routeStats.progressPct}%` }} />
+              <div className="h-full bg-emerald-500 transition-all" style={{ width: `${fallbackRouteStats.progressPct}%` }} />
             </div>
           </div>
 
           <div className="p-3 rounded-xl bg-muted/40 border border-border">
             <span className="text-[10px] font-black uppercase text-muted-foreground flex items-center gap-1">
-              <Clock size={12} className="text-sky-500" /> Tiempo Estimado
+              <Clock size={12} className="text-sky-500" /> Tiempo Sugerido
             </span>
-            <p className="text-xl font-black text-foreground mt-0.5">{routeStats.estMinutes} min</p>
-            <p className="text-[10px] text-muted-foreground">Ritmo urbano promedio en moto</p>
+            <p className="text-xl font-black text-foreground mt-0.5">{displayEstMin} min</p>
+            <p className="text-[10px] text-muted-foreground">
+              {roadMetrics?.source === 'osrm' ? 'Calculado sobre calles reales' : 'Estimación urbana promedio'}
+            </p>
           </div>
 
           <div
             className={`p-3 rounded-xl border ${
               urgentPendingCount > 0
                 ? 'bg-red-600 text-white border-red-600 shadow-md shadow-red-600/20'
+                : highPendingCount > 0
+                ? 'bg-amber-500/15 border-amber-500/50 text-foreground'
                 : 'bg-muted/40 border-border text-foreground'
             }`}
           >
-            <span className={`text-[10px] font-black uppercase flex items-center gap-1 ${urgentPendingCount > 0 ? 'text-yellow-200' : 'text-muted-foreground'}`}>
-              <AlertTriangle size={12} /> Entregas Urgentes
+            <span
+              className={`text-[10px] font-black uppercase flex items-center gap-1 ${
+                urgentPendingCount > 0 ? 'text-yellow-200' : 'text-muted-foreground'
+              }`}
+            >
+              <AlertTriangle size={12} /> Prioridades Activas
             </span>
-            <p className="text-xl font-black mt-0.5">{urgentPendingCount}</p>
+            <p className="text-xl font-black mt-0.5">
+              {urgentPendingCount} <span className="text-xs font-bold opacity-80">urg. · {highPendingCount} alta</span>
+            </p>
             <p className={`text-[10px] ${urgentPendingCount > 0 ? 'text-white/90' : 'text-muted-foreground'}`}>
-              {urgentPendingCount > 0 ? 'Atención prioritaria inmediata' : 'Sin urgencias pendientes'}
+              {urgentPendingCount > 0 ? 'Líneas rojas al frente de la ruta' : 'Prioridades balanceadas'}
             </p>
           </div>
         </div>
       </div>
 
-      {/* Alerta destacada si existen urgencias activas */}
-      {urgentPendingCount > 0 && (
-        <div className="p-3.5 rounded-2xl bg-red-600/10 border-2 border-red-500/60 flex flex-wrap items-center justify-between gap-2 animate-in fade-in">
-          <div className="flex items-center gap-2.5 text-red-700 dark:text-red-300">
-            <span className="text-lg">🚨</span>
-            <div>
-              <p className="text-xs font-black uppercase">
-                Atención: {urgentPendingCount} entrega(s) marcada(s) como URGENTE
-              </p>
-              <p className="text-[11px] opacity-90">
-                Aparecen al principio del listado y resaltadas con baliza roja pulsante en el mapa de recorrido.
-              </p>
-            </div>
+      {/* Bandeja Rápida: Facturas del Día de Clientes Registrados listas para subir a la ruta */}
+      {unassignedTodayInvoices.length > 0 && (
+        <div className="bg-card border border-indigo-500/35 rounded-2xl p-3.5 shadow-sm space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowInvoicesDrawer((v) => !v)}
+              className="flex items-center gap-2 text-left"
+            >
+              <div className="p-1.5 rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+                <Receipt size={14} />
+              </div>
+              <div>
+                <h4 className="text-xs font-black text-foreground flex items-center gap-2">
+                  Facturas de Hoy Listas para Despacho ({unassignedTodayInvoices.length})
+                  <Badge className="bg-indigo-600 text-white text-[9px] font-black">Desde POS</Badge>
+                </h4>
+                <p className="text-[10.5px] text-muted-foreground">
+                  Toca una factura para generar su línea sugerida por carretera desde la tienda
+                </p>
+              </div>
+            </button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={loadTodayInvoices}
+              disabled={loadingInvoices}
+              className="h-7 px-2 text-[10px] font-bold gap-1"
+            >
+              <RefreshCw size={11} className={loadingInvoices ? 'animate-spin' : ''} /> Actualizar
+            </Button>
           </div>
-          <Badge className="bg-red-600 text-white font-black text-[10px] px-2.5">PRIORIDAD MÁXIMA</Badge>
+
+          {showInvoicesDrawer && (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 pt-1">
+              {unassignedTodayInvoices.slice(0, 9).map((inv) => (
+                <div
+                  key={inv.id}
+                  className="p-2.5 rounded-xl border border-border bg-muted/25 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-mono font-black text-indigo-600 dark:text-indigo-400">
+                        {inv.correlative}
+                      </span>
+                      <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                        ${inv.total.toFixed(2)}
+                      </span>
+                      {inv.coords ? (
+                        <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                          GPS ✓
+                        </span>
+                      ) : (
+                        <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                          Ubicar
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs font-bold text-foreground truncate">{inv.customerName}</p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleAddTodayInvoiceToRoute(inv, 'URGENTE')}
+                      className="h-7 px-2 text-[10px] font-black border-red-500/40 text-red-600 hover:bg-red-600 hover:text-white rounded-lg"
+                      title="Subir como entrega URGENTE"
+                    >
+                      🚨
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => handleAddTodayInvoiceToRoute(inv, 'NORMAL')}
+                      className="h-7 px-2.5 text-[10px] font-black bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg gap-1"
+                    >
+                      <Plus size={11} /> Ruta
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Cuerpo Principal: Panel Izquierdo (Asignar + Lista de Clientes) + Mapa de Recorrido en Líneas Rojas */}
-      <div className="flex flex-col lg:flex-row gap-4 lg:h-[680px]">
+      {/* Switch Rápido Móvil (< lg) para alternar entre Mapa y Lista sin scroll infinito */}
+      <div className="grid grid-cols-2 gap-2 lg:hidden">
+        <Button
+          type="button"
+          size="sm"
+          variant={mobileView === 'mapa' ? 'default' : 'outline'}
+          onClick={() => setMobileView('mapa')}
+          className={`h-10 rounded-xl text-xs font-black gap-1.5 ${
+            mobileView === 'mapa' ? 'bg-red-600 hover:bg-red-700 text-white' : ''
+          }`}
+        >
+          <MapIcon size={14} /> Ver Mapa y Líneas
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={mobileView === 'lista' ? 'default' : 'outline'}
+          onClick={() => setMobileView('lista')}
+          className={`h-10 rounded-xl text-xs font-black gap-1.5 ${
+            mobileView === 'lista' ? 'bg-indigo-600 hover:bg-indigo-700 text-white' : ''
+          }`}
+        >
+          <Route size={14} /> Paradas ({motoStops.length})
+        </Button>
+      </div>
+
+      {/* Cuerpo Principal: Panel Izquierdo (Asignar + Lista Priorizada) + Mapa de Rutas por Carretera */}
+      <div className="flex flex-col lg:flex-row gap-4 lg:h-[700px]">
         {/* Panel Izquierdo */}
-        <div className="w-full lg:w-[38%] flex flex-col gap-3 lg:h-full">
+        <div
+          className={`w-full lg:w-[40%] flex-col gap-3 lg:h-full ${
+            mobileView === 'lista' ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
           {/* Caja compacta para asignar cliente del directorio a la moto */}
           <div className="bg-card border border-border rounded-2xl p-3.5 shadow-sm space-y-2.5">
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-black uppercase tracking-wider text-foreground flex items-center gap-1.5">
-                <Plus size={14} className="text-red-600" /> Asignar Cliente a {selectedMotoId === 'all' ? (activeUnit?.name || 'Unidad') : (activeUnit?.name || 'Unidad')}
+                <Plus size={14} className="text-red-600" /> Asignar Cliente a {activeUnit?.name || 'Unidad'}
               </h4>
               <button
                 type="button"
-                onClick={() => setPickingOnMap((v) => !v)}
+                onClick={() => {
+                  const next = pickingMode === 'client' ? 'none' : 'client';
+                  setPickingMode(next);
+                  if (next === 'client') setMobileView('mapa');
+                }}
                 className={`text-[10px] font-black px-2 py-1 rounded-lg border transition-all ${
-                  pickingOnMap
+                  pickingMode === 'client'
                     ? 'bg-amber-500 text-slate-950 border-amber-500'
                     : 'bg-muted text-foreground border-border hover:border-red-500'
                 }`}
               >
-                {pickingOnMap ? '📍 Toca el mapa...' : '📍 Elegir en Mapa'}
+                {pickingMode === 'client' ? '📍 Toca el mapa...' : '📍 Elegir en Mapa'}
               </button>
             </div>
 
@@ -877,7 +1523,7 @@ export default function MotoRoutesTab({
             <div className="relative">
               <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input
-                placeholder="Buscar cliente en el directorio..."
+                placeholder="Buscar cliente registrado en el directorio..."
                 value={clientQuery}
                 onFocus={() => setShowClientDropdown(true)}
                 onChange={(e) => {
@@ -896,6 +1542,7 @@ export default function MotoRoutesTab({
                     setClientQuery('');
                     setDraftName('');
                     setDraftCustomerId(undefined);
+                    setDraftInvoiceCorrelative(undefined);
                     setShowClientDropdown(false);
                   }}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
@@ -907,9 +1554,7 @@ export default function MotoRoutesTab({
               {showClientDropdown && clientMatches.length > 0 && (
                 <div className="absolute left-0 right-0 top-10 bg-popover border border-border rounded-xl shadow-xl z-30 max-h-48 overflow-y-auto divide-y divide-border/50">
                   {clientMatches.map((c) => {
-                    const hasSavedPin = existingStops.some(
-                      (s) => s.type !== 'BRANCH' && (s.customerId === c.id || s.name.toLowerCase() === c.name.toLowerCase())
-                    );
+                    const hasSavedPin = Boolean(getKnownCoordsForCustomer(c));
                     return (
                       <button
                         key={c.id}
@@ -953,43 +1598,51 @@ export default function MotoRoutesTab({
                 className="h-8 text-[11px] font-mono rounded-xl"
               />
               <Input
-                placeholder="Nota (Ej. Entregar factura)"
+                placeholder="Nota (Ej. Entregar DTE)"
                 value={draftNotes}
                 onChange={(e) => setDraftNotes(e.target.value)}
                 className="h-8 text-[11px] rounded-xl"
               />
             </div>
 
-            <div className="flex items-center justify-between gap-2 pt-0.5">
-              <label className="flex items-center gap-2 cursor-pointer select-none">
-                <Switch checked={draftUrgent} onCheckedChange={setDraftUrgent} />
-                <span className={`text-[11px] font-black ${draftUrgent ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}>
-                  🚨 Marcar como Urgencia
-                </span>
-              </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <div className="flex items-center gap-1">
+                {(['URGENTE', 'ALTA', 'NORMAL'] as MotoPriorityLevel[]).map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => setDraftPriority(lvl)}
+                    className={`h-7 px-2 rounded-lg text-[10px] font-black border transition-all ${
+                      draftPriority === lvl
+                        ? PRIORITY_META[lvl].bgBadge
+                        : 'bg-background text-muted-foreground border-border hover:border-foreground/40'
+                    }`}
+                  >
+                    {lvl === 'URGENTE' ? '🚨 Urg.' : lvl === 'ALTA' ? '🟠 Alta' : '🔵 Norm.'}
+                  </button>
+                ))}
+              </div>
 
               <Button
                 type="button"
                 size="sm"
                 onClick={handleAddStop}
                 disabled={!draftName.trim()}
-                className={`h-8 px-3 rounded-xl text-xs font-bold text-white gap-1 ${
-                  draftUrgent ? 'bg-red-600 hover:bg-red-700' : 'bg-slate-900 hover:bg-slate-800 dark:bg-red-600 dark:hover:bg-red-700'
-                }`}
+                className="h-8 px-3 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-700 text-white gap-1"
               >
                 <Check size={13} /> Agregar
               </Button>
             </div>
           </div>
 
-          {/* Lista "Estos son tus clientes asignados" */}
-          <div className="bg-card border border-border rounded-2xl p-3.5 shadow-sm flex-1 flex flex-col min-h-[260px] overflow-hidden">
+          {/* Lista Priorizada de Clientes en Ruta */}
+          <div className="bg-card border border-border rounded-2xl p-3.5 shadow-sm flex-1 flex flex-col min-h-[280px] overflow-hidden">
             <div className="flex items-center justify-between border-b border-border pb-2 mb-2.5">
               <h4 className="text-xs font-black uppercase tracking-wider text-foreground">
-                Tus Clientes Asignados ({motoStops.length})
+                Entregas Ordenadas ({motoStops.length})
               </h4>
-              <span className="text-[10px] font-bold text-red-600 dark:text-red-400">
-                Línea Roja = Recorrido
+              <span className="text-[10px] font-bold text-muted-foreground">
+                🔴 Urg · 🟠 Alta · 🔵 Norm
               </span>
             </div>
 
@@ -999,39 +1652,50 @@ export default function MotoRoutesTab({
                   <Bike size={24} className="mx-auto text-muted-foreground/50" />
                   <p className="font-bold">Sin clientes asignados aún</p>
                   <p className="text-[11px]">
-                    Busca un cliente arriba, toca el mapa y arma la ruta en línea roja del motociclista.
+                    Sube una factura del día o busca un cliente arriba para trazar su línea sugerida por carretera desde la tienda.
                   </p>
                 </div>
               ) : (
                 motoStops.map((st, idx) => {
+                  const pLevel = resolveStopPriority(st);
                   const unitLabel = units.find((u) => u.id === st.motoId)?.name;
-                  const originParam = userLocation ? `&origin=${userLocation.lat},${userLocation.lng}` : '';
-                  const distKm = userLocation
-                    ? calculateDistanceKm(userLocation.lat, userLocation.lng, st.lat, st.lng)
+                  const originParam = effectiveOrigin ? `&origin=${effectiveOrigin.lat},${effectiveOrigin.lng}` : '';
+                  const legMetric = roadMetrics?.legByStopId?.[st.id];
+                  const directKm = effectiveOrigin
+                    ? calculateDistanceKm(effectiveOrigin.lat, effectiveOrigin.lng, st.lat, st.lng)
                     : null;
+                  const pendingIdx = motoStops.filter((x) => !x.delivered).findIndex((x) => x.id === st.id);
+                  const totalPending = motoStops.filter((x) => !x.delivered).length;
 
                   return (
                     <div
                       key={st.id}
-                      onClick={() => setFocusedStopId(st.id)}
+                      onClick={() => {
+                        setFocusedStopId(st.id);
+                        setMobileView('mapa');
+                      }}
                       className={`p-3 rounded-xl border transition-all cursor-pointer space-y-2 ${
                         st.delivered
                           ? 'bg-emerald-500/10 border-emerald-500/40'
-                          : st.urgent
-                          ? 'bg-red-500/10 border-2 border-red-500 shadow-sm'
                           : focusedStopId === st.id
-                          ? 'bg-red-500/5 border-red-400'
-                          : 'bg-muted/30 border-border hover:border-red-400/60'
+                          ? 'ring-2 ring-cyan-500/60 ' + PRIORITY_META[pLevel].cardBorder
+                          : PRIORITY_META[pLevel].cardBorder
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
                           <span
                             className={`w-6 h-6 rounded-full text-[11px] font-black flex items-center justify-center shrink-0 text-white ${
-                              st.delivered ? 'bg-emerald-600' : 'bg-red-600'
+                              st.delivered
+                                ? 'bg-emerald-600'
+                                : pLevel === 'URGENTE'
+                                ? 'bg-red-600'
+                                : pLevel === 'ALTA'
+                                ? 'bg-amber-600'
+                                : 'bg-blue-600'
                             }`}
                           >
-                            {st.delivered ? '✓' : st.urgent ? '🚨' : idx + 1}
+                            {st.delivered ? '✓' : idx + 1}
                           </span>
                           <div className="min-w-0">
                             <p
@@ -1041,27 +1705,43 @@ export default function MotoRoutesTab({
                             >
                               {st.customerName}
                             </p>
-                            {selectedMotoId === 'all' && unitLabel && (
-                              <span className="text-[10px] font-bold text-red-600 dark:text-red-400">
-                                🏍️ {unitLabel}
-                              </span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {st.invoiceCorrelative && (
+                                <span className="text-[9.5px] font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                                  🧾 {st.invoiceCorrelative}
+                                </span>
+                              )}
+                              {selectedMotoId === 'all' && unitLabel && (
+                                <span className="text-[10px] font-bold text-red-600 dark:text-red-400">
+                                  🏍️ {unitLabel}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                           {!st.delivered && (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleUrgent(st.id)}
-                              className={`text-[9px] font-black px-2 py-0.5 rounded-full border transition-colors ${
-                                st.urgent
-                                  ? 'bg-red-600 text-white border-red-600'
-                                  : 'bg-background text-muted-foreground border-border hover:border-red-500 hover:text-red-600'
-                              }`}
-                            >
-                              {st.urgent ? '🚨 URGENTE' : 'Urgencia'}
-                            </button>
+                            <div className="flex items-center gap-0.5 mr-0.5">
+                              <button
+                                type="button"
+                                disabled={pendingIdx <= 0}
+                                onClick={() => handleMoveStopOrder(st.id, 'up')}
+                                className="h-5 w-5 rounded border border-border flex items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-30"
+                                title="Subir prioridad/orden"
+                              >
+                                <ArrowUp size={10} />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={pendingIdx === -1 || pendingIdx >= totalPending - 1}
+                                onClick={() => handleMoveStopOrder(st.id, 'down')}
+                                className="h-5 w-5 rounded border border-border flex items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-30"
+                                title="Bajar prioridad/orden"
+                              >
+                                <ArrowDown size={10} />
+                              </button>
+                            </div>
                           )}
                           <button
                             type="button"
@@ -1077,14 +1757,38 @@ export default function MotoRoutesTab({
                         </div>
                       </div>
 
+                      {/* Selector rápido de 3 niveles de prioridad */}
+                      {!st.delivered && (
+                        <div className="pl-8 flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                          {(['URGENTE', 'ALTA', 'NORMAL'] as MotoPriorityLevel[]).map((lvl) => (
+                            <button
+                              key={lvl}
+                              type="button"
+                              onClick={() => handleSetPriority(st.id, lvl)}
+                              className={`text-[9px] font-black px-2 py-0.5 rounded-full border transition-colors ${
+                                pLevel === lvl
+                                  ? PRIORITY_META[lvl].bgBadge
+                                  : 'bg-background/70 text-muted-foreground border-border hover:border-foreground/40'
+                              }`}
+                            >
+                              {lvl === 'URGENTE' ? '🚨 Urgente' : lvl === 'ALTA' ? '🟠 Alta' : '🔵 Normal'}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
                       <div className="pl-8 text-[10px] text-muted-foreground space-y-0.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate">📍 {st.address}</span>
-                          {distKm !== null && (
-                            <span className="font-mono font-black text-red-600 dark:text-red-400 shrink-0">
-                              {distKm < 1 ? `${Math.round(distKm * 1000)} m` : `${distKm.toFixed(1)} km`}
+                          {legMetric ? (
+                            <span className="font-mono font-black text-foreground shrink-0">
+                              🛣️ {legMetric.distanceKm} km · {legMetric.durationMin}m
                             </span>
-                          )}
+                          ) : directKm !== null ? (
+                            <span className="font-mono font-black text-muted-foreground shrink-0">
+                              {directKm < 1 ? `${Math.round(directKm * 1000)} m` : `${directKm.toFixed(1)} km`}
+                            </span>
+                          ) : null}
                         </div>
                         {st.notes && <p className="italic text-foreground/85">“{st.notes}”</p>}
                         {st.delivered && st.deliveredAt && (
@@ -1154,32 +1858,59 @@ export default function MotoRoutesTab({
           </div>
         </div>
 
-        {/* Panel Derecho: Mapa de Recorrido Visual en Líneas Rojas */}
-        <div className="w-full lg:w-[62%] h-[440px] lg:h-full rounded-2xl overflow-hidden border border-border shadow-sm relative bg-slate-950">
-          {pickingOnMap && (
+        {/* Panel Derecho: Mapa de Rutas Sugeridas por Carretera */}
+        <div
+          className={`w-full lg:w-[60%] h-[520px] lg:h-full rounded-2xl overflow-hidden border border-border shadow-sm relative bg-slate-950 ${
+            mobileView === 'mapa' ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          {/* Banner interactivo de captura en mapa */}
+          {pickingMode !== 'none' && (
             <div className="absolute top-3 left-14 right-3 z-20 bg-amber-500 text-slate-950 px-3 py-2 rounded-xl text-xs font-black shadow-lg flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5">
-                <MapPin size={14} /> Toca el mapa donde se ubica {draftName || 'el cliente'}
+                <MapPin size={14} />
+                {pickingMode === 'store'
+                  ? 'Toca en el mapa dónde está ubicada la Tienda / Punto de Salida'
+                  : `Toca en el mapa donde se ubica ${draftName || 'el cliente'}`}
               </span>
-              <button type="button" onClick={() => setPickingOnMap(false)} className="underline text-[11px]">
+              <button type="button" onClick={() => setPickingMode('none')} className="underline text-[11px]">
                 Cancelar
               </button>
             </div>
           )}
 
-          {/* Leyenda visual compacta del mapa de recorrido */}
-          <div className="absolute bottom-3 left-3 z-20 bg-slate-900/90 backdrop-blur-md text-white px-3 py-2 rounded-xl border border-white/10 shadow-lg flex flex-wrap items-center gap-3 text-[10px] font-bold">
+          {/* Indicador superior discreto de ruta sugerida por carretera */}
+          {pickingMode === 'none' && (
+            <div className="absolute top-3 right-3 z-20 bg-slate-900/90 backdrop-blur-md text-white px-3 py-1.5 rounded-xl border border-white/10 shadow-lg text-[10px] font-bold flex items-center gap-2">
+              <span>🛣️ Ruta sugerida por carretera</span>
+              {roadMetrics?.directFocusedInfo && (
+                <span className="text-cyan-300 font-mono">
+                  · Directo Tienda: {roadMetrics.directFocusedInfo.distanceKm} km ({roadMetrics.directFocusedInfo.durationMin}m)
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Leyenda visual compacta por prioridad */}
+          <div className="absolute bottom-3 left-3 right-3 sm:right-auto z-20 bg-slate-900/90 backdrop-blur-md text-white px-3 py-2 rounded-xl border border-white/10 shadow-lg flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-bold">
             <span className="flex items-center gap-1.5">
-              <span className="w-4 h-1 rounded-full bg-red-500 inline-block" /> Recorrido completado
+              <span className="w-3.5 h-1 rounded-full bg-red-500 inline-block" /> Urgente
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="w-4 h-0.5 border-t-2 border-dashed border-red-400 inline-block" /> Ruta pendiente
+              <span className="w-3.5 h-1 rounded-full bg-amber-500 inline-block" /> Alta
             </span>
-            <span className="flex items-center gap-1">🚨 Urgencia</span>
-            <span className="flex items-center gap-1">✅ Entregado</span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-3.5 h-1 rounded-full bg-blue-500 inline-block" /> Normal
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-3.5 h-1 rounded-full bg-emerald-500 inline-block" /> Entregado
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-3.5 h-0.5 border-t-2 border-dashed border-cyan-400 inline-block" /> Directo Tienda
+            </span>
           </div>
 
-          <div ref={mapContainerRef} className="w-full h-full z-10 min-h-[420px]" />
+          <div ref={mapContainerRef} className="w-full h-full z-10 min-h-[460px]" />
         </div>
       </div>
     </div>
