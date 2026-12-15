@@ -4225,6 +4225,9 @@ export default function BillingPage() {
       setTransferReference('');
       setIsCheckoutOpen(false);
       await loadBillingData();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('nexway:inventory-updated'));
+      }
 
     } catch (err: any) {
       console.error(err);

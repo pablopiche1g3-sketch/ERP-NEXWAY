@@ -45,6 +45,7 @@ import {
   saveInventoryCategories,
 } from '@/lib/physical-count';
 import DailyPhysicalCountPanel from './DailyPhysicalCountPanel';
+import { CodeMappingUnifiedPanel } from './CodeMappingUnifiedPanel';
 
 function BarcodePreview({ sku }: { sku: string }) {
   if (!sku) return null;
@@ -2383,12 +2384,7 @@ export default function InventoryTab({
                 <TabsList className="bg-card border border-border/70 shadow-sm rounded-xl p-1 flex flex-wrap h-auto w-fit gap-1">
                   <TabsTrigger
                     value="maestro"
-                    onClick={() => setMaestroSubTab('catalogo')}
-                    className={`rounded-lg text-xs font-bold ${
-                      catalogInnerTab === 'maestro' && maestroSubTab === 'catalogo'
-                        ? 'bg-indigo-600 text-white'
-                        : ''
-                    }`}
+                    className="rounded-lg text-xs font-bold data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
                   >
                     Catálogo y Categorías
                   </TabsTrigger>
@@ -2403,22 +2399,8 @@ export default function InventoryTab({
                     </TabsTrigger>
                   )}
                   <TabsTrigger value="vinculacion" className="rounded-lg text-xs font-bold data-[state=active]:bg-amber-600 data-[state=active]:text-white">
-                    Vincular Proveedores
+                    Vinculación de Códigos ({savedMappings.length + companyMappings.length})
                   </TabsTrigger>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCatalogInnerTab('maestro');
-                      setMaestroSubTab('empresas');
-                    }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                      catalogInnerTab === 'maestro' && maestroSubTab === 'empresas'
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    Códigos de Empresas
-                  </button>
                 </TabsList>
 
                 <Button
@@ -2433,9 +2415,7 @@ export default function InventoryTab({
                 </Button>
               </div>
               <TabsContent value="maestro" className="space-y-4 outline-none">
-
-            {maestroSubTab === 'catalogo' ? (
-              // CATÁLOGO MAESTRO
+              {/* CATÁLOGO MAESTRO */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <div className="lg:col-span-4 space-y-6">
                   <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
@@ -2627,138 +2607,6 @@ export default function InventoryTab({
                   </Card>
                 </div>
               </div>
-            ) : (
-              // CÓDIGOS INTERNOS DE EMPRESAS
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <div className="lg:col-span-4 space-y-6">
-                  <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
-                    <CardHeader className="border-b border-border text-foreground bg-muted/30 p-5">
-                      <CardTitle className="text-sm font-bold flex items-center gap-2">
-                        <Link2 className="text-blue-400" size={18} /> Mapeo de Código por Empresa
-                      </CardTitle>
-                      <CardDescription className="text-slate-400 text-xs">Asocie códigos internos específicos de tus clientes o proveedores a tu SKU maestro.</CardDescription>
-                    </CardHeader>
-                    <CardContent className="p-6 space-y-4">
-                      <form onSubmit={handleCreateCompanyMapping} className="space-y-4">
-                        <div className="space-y-2">
-                          <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Seleccionar Producto Maestro</Label>
-                          <Select 
-                            value={companyForm.masterSku} 
-                            onValueChange={(val) => setCompanyForm({...companyForm, masterSku: val})}
-                          >
-                            <SelectTrigger className="h-11 bg-background border-input rounded-xl text-xs font-bold">
-                              <SelectValue placeholder="Seleccione SKU..." />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {inventory?.map(p => (
-                                <SelectItem key={p.id} value={p.sku} className="text-xs">
-                                  {p.sku} - {p.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-
-                        <div className="space-y-2">
-                          <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Nombre de la Empresa Externa</Label>
-                          <Input 
-                            placeholder="Ej. Cemento del Norte S.A..." 
-                            value={companyForm.companyName}
-                            onChange={e => setCompanyForm({...companyForm, companyName: e.target.value})}
-                            className="h-11 bg-background border-input rounded-xl text-xs font-bold"
-                          />
-                        </div>
-
-                        <div className="space-y-2">
-                          <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Código Interno de esa Empresa</Label>
-                          <div className="relative">
-                            <Hash className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
-                            <Input 
-                              placeholder="Ej: COD-CEM-409" 
-                              value={companyForm.companySku}
-                              onChange={e => setCompanyForm({...companyForm, companySku: e.target.value})}
-                              className="pl-9 h-11 bg-background border-input rounded-xl text-xs font-mono font-bold"
-                            />
-                          </div>
-                        </div>
-
-                        <Button 
-                          type="submit" 
-                          className="w-full h-12 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-lg text-xs"
-                          disabled={loading}
-                        >
-                          {loading ? <Loader2 className="animate-spin mr-2" /> : <Link2 className="mr-2" size={16} />}
-                          VINCULAR CÓDIGO INTERNO
-                        </Button>
-                      </form>
-                    </CardContent>
-                  </Card>
-
-                  <div className="bg-slate-900 text-white p-5 rounded-2xl space-y-2">
-                    <div className="flex items-center gap-2 text-blue-400 font-bold">
-                      <Info size={16} />
-                      <span className="text-xs uppercase tracking-tight">Utilidad Comercial</span>
-                    </div>
-                    <p className="text-[10px] md:text-xs text-slate-300 leading-relaxed font-medium">
-                      Esta herramienta facilita que el ERP sea multi-cliente. Si un cliente corporativo maneja un código diferente para tu producto, puedes mapearlo aquí para automatizar cotizaciones y créditos fiscales.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="lg:col-span-8 space-y-4">
-                  <div className="relative">
-                    <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-                    <Input 
-                      placeholder="Buscar por Empresa, SKU Maestro o Código Interno..." 
-                      value={companySearchTerm}
-                      onChange={e => setCompanySearchTerm(e.target.value)}
-                      className="pl-12 h-12 bg-card border-border shadow-sm border-none shadow-sm rounded-2xl text-xs"
-                    />
-                  </div>
-
-                  <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
-                    <ScrollArea className="h-[500px]">
-                      <Table>
-                        <TableHeader className="bg-white/10 border-b border-white/10 sticky top-0 z-10 shadow-sm">
-                          <TableRow>
-                            <TableHead className="px-6 text-[10px] font-black uppercase">SKU Maestro</TableHead>
-                            <TableHead className="text-[10px] font-black uppercase">Descripción del Producto</TableHead>
-                            <TableHead className="text-[10px] font-black uppercase">Empresa Externa</TableHead>
-                            <TableHead className="text-[10px] font-black uppercase">Código Empresa</TableHead>
-                            <TableHead className="w-10"></TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {loadingCompMappings ? (
-                            <TableRow><TableCell colSpan={5} className="text-center py-20 text-slate-400"><Loader2 className="animate-spin mx-auto mb-2" /> Leyendo vinculaciones...</TableCell></TableRow>
-                          ) : filteredCompanyMappings.length === 0 ? (
-                            <TableRow><TableCell colSpan={5} className="text-center py-20 text-slate-400 italic text-xs">No hay vinculaciones de empresas registradas.</TableCell></TableRow>
-                          ) : filteredCompanyMappings.map((map) => (
-                            <TableRow key={map.id} className="hover:bg-white/10 border-b border-white/5">
-                              <TableCell className="px-6 py-4 font-mono font-bold text-xs text-slate-600 dark:text-muted-foreground">
-                                {map.masterSku}
-                              </TableCell>
-                              <TableCell className="font-bold text-foreground text-xs">{map.productName}</TableCell>
-                              <TableCell className="font-semibold text-xs text-slate-700 dark:text-foreground">{map.companyName}</TableCell>
-                              <TableCell>
-                                <Badge className="bg-blue-50 text-blue-700 border border-blue-150 font-mono font-black text-[10px]">
-                                  {map.companySku}
-                                </Badge>
-                              </TableCell>
-                              <TableCell className="px-4">
-                                <Button variant="ghost" size="icon" className="h-8 w-8 text-slate-300 hover:text-rose-500" onClick={() => handleDeleteCompanyMapping(map.id)}>
-                                  <Trash2 size={14} />
-                                </Button>
-                              </TableCell>
-                            </TableRow>
-                          ))}`
-                        </TableBody>
-                      </Table>
-                    </ScrollArea>
-                  </Card>
-                </div>
-              </div>
-            )}
           </TabsContent>
               <TabsContent value="precios" className="space-y-4 outline-none">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-card border border-border rounded-2xl p-3 px-4 shadow-sm">
@@ -3370,143 +3218,15 @@ export default function InventoryTab({
               </div>
             </TabsContent>
               <TabsContent value="vinculacion" className="space-y-6 outline-none animate-in fade-in duration-300">
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                
-                {/* Panel Izquierdo: Formulario de Vinculación */}
-                <div className="lg:col-span-4 space-y-6">
-                  <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
-                    <CardHeader className="border-b border-border text-foreground bg-muted/30 p-5">
-                      <CardTitle className="text-sm font-bold flex items-center gap-2">
-                        <Link2 className="text-amber-400 drop-shadow-[0_0_4px_rgba(245,158,11,0.8)]" size={18} /> Vinculación de Catálogo
-                      </CardTitle>
-                      <CardDescription className="text-slate-400 text-xs">
-                        Asocie códigos de proveedor a sus SKU maestros internos.
-                      </CardDescription>
-                    </CardHeader>
-                    <CardContent className="p-6 space-y-4">
-                      <form onSubmit={handleLinkSupplierSku} className="space-y-4">
-                        <div className="space-y-2">
-                          <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Seleccionar Producto Maestro</Label>
-                          <Select 
-                            value={mappingInternalSku} 
-                            onValueChange={setMappingInternalSku}
-                          >
-                            <SelectTrigger className="h-11 bg-background border-input rounded-xl text-xs font-bold">
-                              <SelectValue placeholder="Seleccione SKU..." />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {inventory?.map(p => (
-                                <SelectItem key={p.id} value={p.sku} className="text-xs">
-                                  {p.sku} - {p.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-
-                        <div className="space-y-2">
-                          <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Código del Proveedor</Label>
-                          <div className="relative">
-                            <Hash className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
-                            <Input 
-                              placeholder="Ej: PRV-90812-A" 
-                              value={mappingSupplierCode}
-                              onChange={e => setMappingSupplierCode(e.target.value)}
-                              className="pl-9 h-11 bg-background border-input rounded-xl text-xs font-mono font-bold"
-                            />
-                          </div>
-                        </div>
-
-                        <Button 
-                          type="submit" 
-                          className="w-full h-12 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl shadow-lg text-xs"
-                          disabled={isSavingMapping}
-                        >
-                          {isSavingMapping ? <Loader2 className="animate-spin mr-2" /> : <Link2 className="mr-2" size={16} />}
-                          VINCULAR CÓDIGO
-                        </Button>
-                      </form>
-                    </CardContent>
-                  </Card>
-
-                  <div className="bg-amber-500/10 border border-amber-500/20 text-amber-300 p-5 rounded-2xl space-y-2">
-                    <div className="flex items-center gap-2 text-amber-500 font-bold">
-                      <Info size={16} />
-                      <span className="text-xs uppercase tracking-tight">Utilidad del Mapeo</span>
-                    </div>
-                    <p className="text-[10px] md:text-xs text-slate-300 leading-relaxed font-medium">
-                      Mapear códigos de proveedores le permite importar DTEs o XMLs de compras y convertirlos instantáneamente a sus SKUs internos, automatizando el ingreso a bodega.
-                    </p>
-                  </div>
-                </div>
-
-                {/* Panel Derecho: Tabla de Códigos Mapeados */}
-                <div className="lg:col-span-8 space-y-4">
-                  <div className="relative">
-                    <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-                    <Input 
-                      placeholder="Buscar por SKU Interno, Código Proveedor o Producto..." 
-                      value={searchTerm}
-                      onChange={e => setSearchTerm(e.target.value)}
-                      className="pl-12 h-12 bg-card border-border shadow-sm border-none shadow-sm rounded-2xl text-xs"
-                    />
-                  </div>
-
-                  <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
-                    <ScrollArea className="h-[500px]">
-                      <Table>
-                        <TableHeader className="bg-white/10 border-b border-white/10 sticky top-0 z-10 shadow-sm">
-                          <TableRow>
-                            <TableHead className="px-6 text-[10px] font-black uppercase">Código Interno</TableHead>
-                            <TableHead className="text-[10px] font-black uppercase">Nombre Producto</TableHead>
-                            <TableHead className="text-[10px] font-black uppercase">Código Proveedor</TableHead>
-                            <TableHead className="w-10 text-center"></TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {loadingInv ? (
-                            <TableRow><TableCell colSpan={4} className="text-center py-20 text-slate-400"><Loader2 className="animate-spin mx-auto mb-2" /> Leyendo vinculaciones...</TableCell></TableRow>
-                          ) : savedMappings.length === 0 ? (
-                            <TableRow><TableCell colSpan={4} className="text-center py-20 text-slate-400 italic text-xs">No hay vinculaciones de proveedores registradas.</TableCell></TableRow>
-                          ) : savedMappings
-                              .filter(m => {
-                                const query = searchTerm.toLowerCase().trim();
-                                if (!query) return true;
-                                const productName = inventory.find(p => p.sku === m.internalSku)?.name || '';
-                                return (
-                                  m.internalSku.toLowerCase().includes(query) ||
-                                  m.supplierCode.toLowerCase().includes(query) ||
-                                  productName.toLowerCase().includes(query)
-                                );
-                              })
-                              .map((map) => {
-                                const productName = inventory.find(p => p.sku === map.internalSku)?.name || 'Desconocido';
-                                return (
-                                  <TableRow key={map.id} className="hover:bg-white/10 border-b border-white/5">
-                                    <TableCell className="px-6 py-4 font-mono font-bold text-xs text-slate-400">
-                                      {map.internalSku}
-                                    </TableCell>
-                                    <TableCell className="font-bold text-foreground text-xs">{productName}</TableCell>
-                                    <TableCell>
-                                      <Badge className="bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono font-black text-[10px]">
-                                        {map.supplierCode}
-                                      </Badge>
-                                    </TableCell>
-                                    <TableCell className="px-4 text-center">
-                                      <Button variant="ghost" size="icon" className="h-8 w-8 text-slate-300 hover:text-rose-500" onClick={() => handleDeleteSupplierMapping(map.supplierCode)}>
-                                        <Trash2 size={14} />
-                                      </Button>
-                                    </TableCell>
-                                  </TableRow>
-                                );
-                              })}
-                        </TableBody>
-                      </Table>
-                    </ScrollArea>
-                  </Card>
-                </div>
-              </div>
-            </TabsContent>
+                <CodeMappingUnifiedPanel
+                  inventory={inventory}
+                  suppliers={suppliersList}
+                  savedMappings={savedMappings}
+                  companyMappings={companyMappings}
+                  loading={loadingInv || loadingCompMappings}
+                  onRefresh={loadSupabaseData}
+                />
+              </TabsContent>
             </Tabs>
           </TabsContent>
 

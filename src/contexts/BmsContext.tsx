@@ -33,6 +33,10 @@ export interface CriticalProductItem {
   estimatedTotal: number;
   supplierName: string;
   priority: 'URGENTE' | 'ALTA' | 'MEDIA';
+  isOutOfStockGlobal?: boolean;
+  outOfStockWarehouses?: string[];
+  availableInWarehouses?: Array<{ id: string; name: string; qty: number }>;
+  activeOrderCode?: string | null;
 }
 
 export interface StagnantProductItem {
@@ -155,6 +159,7 @@ export interface BmsStats {
   branchesCount: number;
   productsCount: number;
   zeroStockProductsCount: number;
+  outOfStockCount: number;
   zeroStockNames?: string;
   stagnantProductsCount: number;
   stagnantCapitalTotal?: number;
@@ -170,6 +175,7 @@ export interface BmsStats {
   bmsRestockRequestsCount?: number;
   bmsRestockRequestsList?: any[];
   activeTransfersList?: ActiveTransferSummary[];
+  outOfStockProductsList?: CriticalProductItem[];
   criticalProductsList?: CriticalProductItem[];
   stagnantProductsList?: StagnantProductItem[];
   pendingOrdersDetails?: PendingOrderDetail[];
@@ -243,6 +249,7 @@ const defaultStats: BmsStats = {
   branchesCount: 0,
   productsCount: 0,
   zeroStockProductsCount: 0,
+  outOfStockCount: 0,
   zeroStockNames: '',
   stagnantProductsCount: 0,
   stagnantCapitalTotal: 0,
@@ -258,6 +265,7 @@ const defaultStats: BmsStats = {
   bmsRestockRequestsCount: 0,
   bmsRestockRequestsList: [],
   activeTransfersList: [],
+  outOfStockProductsList: [],
   criticalProductsList: [],
   stagnantProductsList: [],
   pendingOrdersDetails: []
@@ -403,6 +411,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       const [
         authRes,
         branchesRes,
+        warehousesRes,
         invRes,
         stockRes,
         supRes,
@@ -417,8 +426,9 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       ] = await Promise.all([
         supabase.auth.getUser(),
         supabase.from('branches').select('id, name'),
-        supabase.from('inventory').select('sku, name, category, product_type, cost, price, reorder_point, min_stock, max_stock, is_service'),
-        supabase.from('inventory_stock').select('sku, quantity'),
+        supabase.from('warehouses').select('id, name'),
+        supabase.from('inventory').select('sku, name, category, product_type, cost, price, reorder_point, min_stock, max_stock, is_service, default_supplier_name'),
+        supabase.from('inventory_stock').select('sku, warehouse_id, quantity'),
         supabase.from('suppliers').select('name').limit(1),
         supabase.from('supplier_orders').select('*').in('status', ['PENDIENTE', 'ENVIADA']).order('created_at', { ascending: false }).limit(25),
         supabase.from('sales').select('id, total').neq('status', 'CANCELADA').gte('created_at', todayStr),
@@ -453,19 +463,36 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       const sales30d = sales30dRes.data || [];
       const realCustomers = customersRes.data || [];
 
-      // Consolidar existencias por SKU
-      const skuStockMap: Record<string, number> = {};
-      allStockRows.forEach((st: any) => {
-        if (!st?.sku) return;
-        skuStockMap[st.sku] = (skuStockMap[st.sku] || 0) + (parseFloat(st.quantity) || 0);
+      // Consolidar existencias por SKU (normalizado) y por bodega para detectar quiebres globales Y locales
+      const whNameById: Record<string, string> = {};
+      (warehousesRes?.data || []).forEach((w: any) => {
+        if (w?.id) whNameById[String(w.id)] = String(w.name || 'Bodega');
       });
 
-      // Identificar SKUs que ya están en una orden activa (PENDIENTE o ENVIADA) para no pedirlos dos veces
-      const skusAlreadyOrdered = new Set<string>();
+      const skuStockMap: Record<string, number> = {};
+      const skuByWhMap: Record<string, Record<string, number>> = {};
+      allStockRows.forEach((st: any) => {
+        if (!st?.sku) return;
+        const skuKey = String(st.sku).trim().toUpperCase();
+        const qty = parseFloat(st.quantity) || 0;
+        skuStockMap[skuKey] = (skuStockMap[skuKey] || 0) + qty;
+        if (st.warehouse_id) {
+          if (!skuByWhMap[skuKey]) skuByWhMap[skuKey] = {};
+          const whId = String(st.warehouse_id);
+          skuByWhMap[skuKey][whId] = (skuByWhMap[skuKey][whId] || 0) + qty;
+        }
+      });
+
+      // Mapear SKUs que ya tienen una orden activa (PENDIENTE o ENVIADA) — mostrar etiqueta informativa SIN ocultar agotados
+      const skuActiveOrderMap: Record<string, string> = {};
       (ordersRes.data || []).forEach((po: any) => {
+        const code = String(po?.code || 'OC-ACTIVA');
         if (Array.isArray(po?.items)) {
           po.items.forEach((it: any) => {
-            if (it?.sku) skusAlreadyOrdered.add(String(it.sku).trim().toUpperCase());
+            if (it?.sku) {
+              const k = String(it.sku).trim().toUpperCase();
+              if (!skuActiveOrderMap[k]) skuActiveOrderMap[k] = code;
+            }
           });
         }
       });
@@ -497,17 +524,34 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       const standbyExcludedSkus = await loadStandbyExcludedSkuSet().catch(() => new Set<string>());
 
       const criticalProductsList: CriticalProductItem[] = [];
+      const outOfStockProductsList: CriticalProductItem[] = [];
+
       allInventory.forEach((prod: any) => {
         if (!prod?.sku || prod.is_service || isManufacturedSku(prod)) return;
         const skuUpper = String(prod.sku).trim().toUpperCase();
-        if (skusAlreadyOrdered.has(skuUpper) || standbyExcludedSkus.has(skuUpper)) return;
+        if (standbyExcludedSkus.has(skuUpper)) return;
 
-        const currentStock = skuStockMap[prod.sku] ?? 0;
+        const currentStock = skuStockMap[skuUpper] ?? 0;
+        const byWh = skuByWhMap[skuUpper] || {};
+        const outWhNames: string[] = [];
+        const availWhList: Array<{ id: string; name: string; qty: number }> = [];
+
+        Object.entries(byWh).forEach(([whId, qty]) => {
+          const whName = whNameById[whId] || 'Bodega';
+          if (qty <= 0) {
+            outWhNames.push(whName);
+          } else {
+            availWhList.push({ id: whId, name: whName, qty: Number(qty.toFixed(2)) });
+          }
+        });
+
+        const isOutOfStockGlobal = currentStock <= 0;
+        const isOutInSomeWarehouse = outWhNames.length > 0;
         const explicitReorder = Math.max(parseFloat(prod.reorder_point) || 0, parseFloat(prod.min_stock) || 0);
-        // Si el producto no tiene mínimo configurado, solo pedir cuando esté realmente en 0 (agotado)
         const effectiveThreshold = explicitReorder > 0 ? explicitReorder : 0;
+        const activeOrderCode = skuActiveOrderMap[skuUpper] || null;
 
-        if (currentStock <= effectiveThreshold) {
+        if (isOutOfStockGlobal || isOutInSomeWarehouse || currentStock <= effectiveThreshold) {
           const maxStock = parseFloat(prod.max_stock) || 0;
           const suggestedOrderQty = maxStock > currentStock ? (maxStock - currentStock) : Math.max(6, ((explicitReorder || 2) * 3) - currentStock);
           const unitCost = parseFloat(prod.cost) > 0
@@ -515,27 +559,46 @@ export function BmsProvider({ children }: { children: ReactNode }) {
             : parseFloat(((parseFloat(prod.price) || 10) * 0.65).toFixed(2));
           const estimatedTotal = parseFloat((suggestedOrderQty * unitCost).toFixed(2));
           const priority: 'URGENTE' | 'ALTA' | 'MEDIA' =
-            currentStock <= 0 ? 'URGENTE' : currentStock <= 1 ? 'ALTA' : 'MEDIA';
+            isOutOfStockGlobal ? 'URGENTE' : (isOutInSomeWarehouse || currentStock <= 1) ? 'ALTA' : 'MEDIA';
 
-          criticalProductsList.push({
+          const itemObj: CriticalProductItem = {
             sku: prod.sku,
             name: prod.name || prod.sku,
-            currentStock,
+            currentStock: Number(currentStock.toFixed(2)),
             reorderPoint: effectiveThreshold,
-            suggestedOrderQty,
+            suggestedOrderQty: Math.max(1, Math.ceil(suggestedOrderQty)),
             unitCost,
             price: parseFloat(prod.price) || 0,
             estimatedTotal,
-            supplierName: fallbackSupplierName,
-            priority
-          });
+            supplierName: prod.default_supplier_name || fallbackSupplierName,
+            priority,
+            isOutOfStockGlobal,
+            outOfStockWarehouses: isOutOfStockGlobal
+              ? (outWhNames.length > 0 ? outWhNames : ['Todas las bodegas'])
+              : outWhNames,
+            availableInWarehouses: availWhList,
+            activeOrderCode,
+          };
+
+          criticalProductsList.push(itemObj);
+          if (isOutOfStockGlobal || isOutInSomeWarehouse) {
+            outOfStockProductsList.push(itemObj);
+          }
         }
       });
 
-      // Ordenar primero los agotados (0 stock) y de mayor prioridad
-      criticalProductsList.sort((a, b) => a.currentStock - b.currentStock);
+      // Ordenar primero los agotados globales (0 stock), luego agotados en alguna bodega, luego stock bajo
+      const sortCritical = (a: CriticalProductItem, b: CriticalProductItem) => {
+        if (Boolean(a.isOutOfStockGlobal) !== Boolean(b.isOutOfStockGlobal)) {
+          return a.isOutOfStockGlobal ? -1 : 1;
+        }
+        return a.currentStock - b.currentStock;
+      };
+      criticalProductsList.sort(sortCritical);
+      outOfStockProductsList.sort(sortCritical);
 
       const lowStockProducts = criticalProductsList.length;
+      const outOfStockCount = outOfStockProductsList.length;
       const estimatedRestockCost = criticalProductsList.reduce((acc, it) => acc + it.estimatedTotal, 0);
       const zeroStockNamesStr = criticalProductsList
         .slice(0, 4)
@@ -595,7 +658,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         const typeNorm = String(p.product_type || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
         if (catNorm.includes('insumo') || catNorm.includes('envase') || typeNorm.includes('insumo') || typeNorm.includes('envase')) return;
 
-        const stockVal = skuStockMap[p.sku] || 0;
+        const stockVal = skuStockMap[skuUp] || 0;
         if (stockVal >= 1 && !soldSkuSet.has(p.sku)) {
           const unitPrice = parseFloat(p.price) || 0;
           const unitCost = parseFloat(p.cost) || parseFloat((unitPrice * 0.65).toFixed(2));
@@ -697,6 +760,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         branchesCount: branchesCount || 0,
         productsCount: productsCount || allInventory.length,
         zeroStockProductsCount: lowStockProducts,
+        outOfStockCount,
         zeroStockNames: zeroStockNamesStr,
         stagnantProductsCount: stagnantCount,
         stagnantCapitalTotal: parseFloat(stagnantCapitalTotal.toFixed(2)),
@@ -712,6 +776,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
         bmsRestockRequestsCount: reqList.length,
         bmsRestockRequestsList: reqList,
         activeTransfersList,
+        outOfStockProductsList,
         criticalProductsList,
         stagnantProductsList,
         pendingOrdersDetails
@@ -816,19 +881,20 @@ export function BmsProvider({ children }: { children: ReactNode }) {
 
     if ((stats.criticalProductsList || []).length > 0) {
       const critList = stats.criticalProductsList || [];
-      const urgentCount = critList.filter(c => c.currentStock <= 0).length;
+      const outList = stats.outOfStockProductsList || critList.filter((c) => c.currentStock <= 0);
+      const urgentCount = outList.length;
       list.push({
         id: 'setup_critical_restock',
-        title: `Productos por Pedir (${critList.length} SKUs)`,
-        description: `Se detectaron ${critList.length} productos en nivel crítico (${urgentCount} agotados). Reposición estimada: $${(stats.estimatedRestockCost || 0).toFixed(2)}.`,
+        title: urgentCount > 0 ? `Productos Sin Existencias / Por Pedir (${urgentCount} en 0 · ${critList.length} total)` : `Productos por Pedir (${critList.length} SKUs)`,
+        description: `Se detectaron ${urgentCount} producto(s) agotados (0 stock global o en bodega) y ${Math.max(0, critList.length - urgentCount)} en nivel bajo. Reposición estimada: $${(stats.estimatedRestockCost || 0).toFixed(2)}.`,
         category: 'setup',
         status: 'pending',
         priority: urgentCount > 0 ? 'URGENTE' : 'ALTA',
         moduleLabel: 'Compras',
-        targetRoles: ['admin', 'encargado', 'bodeguero', 'sub_encargado', 'pedidos', 'vendedor'],
-        badgeText: urgentCount > 0 ? `${urgentCount} EN CERO` : 'REORDEN',
+        targetRoles: ['admin', 'encargado', 'bodeguero', 'cajero', 'sub_encargado', 'pedidos', 'vendedor'],
+        badgeText: urgentCount > 0 ? `${urgentCount} SIN EXIST.` : 'REORDEN',
         itemsPreview: critList.slice(0, 5).map(
-          c => `[${c.sku}] ${c.name} • Stock: ${c.currentStock} ➔ Pedir: +${c.suggestedOrderQty} uds ($${c.estimatedTotal.toFixed(2)})`
+          c => `[${c.sku}] ${c.name} • Stock: ${c.currentStock}${c.outOfStockWarehouses?.length ? ` (0 en ${c.outOfStockWarehouses[0]})` : ''} ➔ Pedir: +${c.suggestedOrderQty} uds`
         ),
         actionLabel: 'Generar Pedido a Proveedor',
         actionPath: '/compras?tab=ordenes',

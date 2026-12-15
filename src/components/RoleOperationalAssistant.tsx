@@ -3,8 +3,10 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowRight,
+  Bell,
   Bike,
   Boxes,
   Calculator,
@@ -24,8 +26,17 @@ import {
 import { supabase } from '@/supabase/client';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { type ResolvedRoleWorkspace } from '@/lib/role-dashboard-config';
 import { useInbox } from '@/contexts/InboxContext';
+import { useBms } from '@/contexts/BmsContext';
+import { OperationalRemindersPanel } from '@/components/OperationalRemindersPanel';
 
 export interface RoleLiveMetrics {
   quotesReady: number;
@@ -137,23 +148,22 @@ export function RoleOperationalAssistant({
 }: RoleOperationalAssistantProps) {
   const router = useRouter();
   const { openInbox, warehousePendingCount, approvalsPendingCount, queriesPendingCount } = useInbox();
+  const { stats: bmsStats, auditSystem } = useBms();
   const [metrics, setMetrics] = useState<RoleLiveMetrics>(INITIAL_METRICS);
   const [pendingTransfersList, setPendingTransfersList] = useState<PendingTransferCard[]>([]);
   const [pendingOrdersList, setPendingOrdersList] = useState<PendingOrderCard[]>([]);
   const [restockSuggestionsList, setRestockSuggestionsList] = useState<RestockSuggestionCard[]>([]);
   const [loading, setLoading] = useState(false);
+  const [isZeroStockModalOpen, setIsZeroStockModalOpen] = useState(false);
+  const [showRemindersSection, setShowRemindersSection] = useState(true);
+  const [remindersCount, setRemindersCount] = useState(0);
 
-  // Stock crítico calculado desde inventario cargado (sin mostrar costos ni precios)
-  const criticalStockCount = useMemo(() => {
-    let count = 0;
-    inventoryList.forEach((p) => {
-      const whStocks = stockMap[p.sku] || {};
-      const total = Object.values(whStocks).reduce((a, b) => a + b, 0);
-      const minStock = Number(p.min_stock || 5);
-      if (total <= minStock) count++;
-    });
-    return count;
-  }, [inventoryList, stockMap]);
+  // Fuente única de verdad desde BMS (sin duplicar cálculo de inventario)
+  const outOfStockList = useMemo(
+    () => bmsStats.outOfStockProductsList || [],
+    [bmsStats.outOfStockProductsList]
+  );
+  const criticalStockCount = bmsStats.zeroStockProductsCount || (bmsStats.criticalProductsList || []).length;
 
   const activeModuleSet = useMemo(() => {
     const set = new Set<string>();
@@ -437,8 +447,8 @@ export function RoleOperationalAssistant({
         },
         {
           id: 'critical',
-          label: `${metrics.criticalStock} Producto(s) en Stock Crítico`,
-          path: '/logistica?tab=inventario',
+          label: `${metrics.criticalStock} Producto(s) por Reponer`,
+          onClick: () => setIsZeroStockModalOpen(true),
           tone: metrics.criticalStock > 0 ? 'rose' : 'emerald',
           icon: <Boxes size={13} />,
         },
@@ -572,6 +582,36 @@ export function RoleOperationalAssistant({
       });
     }
 
+    // Píldora directa de Productos Sin Existencias (0) desde BMS para todos los roles operativos relevantes
+    const canSeeZeroStock =
+      r === 'bodeguero' ||
+      r === 'cajero' ||
+      r === 'vendedor' ||
+      r === 'sub_encargado' ||
+      r === 'pedidos' ||
+      activeModuleSet.has('logistica') ||
+      activeModuleSet.has('billing') ||
+      activeModuleSet.has('compras');
+
+    if (canSeeZeroStock && outOfStockList.length > 0) {
+      list.unshift({
+        id: 'bms_zero_stock',
+        label: `Sin Existencias (0): ${outOfStockList.length} prod.`,
+        onClick: () => setIsZeroStockModalOpen(true),
+        tone: 'red',
+        icon: <AlertCircle size={13} />,
+      });
+    }
+
+    // Píldora de Recordatorios y Entregas Pendientes
+    list.push({
+      id: 'reminders_toggle',
+      label: `Recordatorios (${remindersCount})`,
+      onClick: () => setShowRemindersSection((v) => !v),
+      tone: remindersCount > 0 ? 'indigo' : 'sky',
+      icon: <Bell size={13} />,
+    });
+
     // Alertas en tiempo real de Mi Buzón (Tiendas <-> Bodega y Aprobaciones)
     if (warehousePendingCount > 0) {
       list.unshift({
@@ -611,6 +651,8 @@ export function RoleOperationalAssistant({
     approvalsPendingCount,
     queriesPendingCount,
     openInbox,
+    outOfStockList.length,
+    remindersCount,
   ]);
 
   const showRequestsBoard =
@@ -648,7 +690,10 @@ export function RoleOperationalAssistant({
           )}
           <button
             type="button"
-            onClick={loadLiveMetrics}
+            onClick={() => {
+              loadLiveMetrics();
+              auditSystem();
+            }}
             disabled={loading}
             className="inline-flex items-center gap-1.5 text-[11px] font-bold text-muted-foreground hover:text-foreground px-2.5 h-8 rounded-xl border border-border/70 bg-muted/30 transition-colors"
           >
@@ -797,6 +842,132 @@ export function RoleOperationalAssistant({
           </div>
         </div>
       )}
+
+      {/* Área Unificada de Recordatorios y Entregas Pendientes */}
+      {showRemindersSection && (
+        <OperationalRemindersPanel
+          compact
+          onPendingCountChange={setRemindersCount}
+        />
+      )}
+
+      {/* Modal de Productos Sin Existencias (0) sin exponer costos */}
+      <Dialog open={isZeroStockModalOpen} onOpenChange={setIsZeroStockModalOpen}>
+        <DialogContent className="sm:max-w-2xl rounded-2xl max-h-[85vh] overflow-hidden flex flex-col">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-black flex items-center gap-2 text-rose-600 dark:text-rose-400">
+              <AlertCircle size={17} />
+              Productos Sin Existencias (0) Detectados por BMS ({outOfStockList.length})
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Productos agotados a nivel global o en alguna bodega/sala de venta. Toca una acción para solicitar traslado o sugerir pedido.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
+            <span className="text-[11px] text-muted-foreground">
+              Total SKUs críticos: <strong>{criticalStockCount}</strong> · Sin existencias (0): <strong className="text-rose-600 dark:text-rose-400">{outOfStockList.length}</strong>
+            </span>
+            <div className="flex items-center gap-2">
+              {canSuggestRestock && onOpenRestockModal && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setIsZeroStockModalOpen(false);
+                    onOpenRestockModal();
+                  }}
+                  className="h-7 px-2.5 text-[11px] font-black bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg"
+                >
+                  + Sugerir Pedido
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setIsZeroStockModalOpen(false);
+                  router.push('/logistica?tab=traslados');
+                }}
+                className="h-7 px-2.5 text-[11px] font-bold rounded-lg"
+              >
+                Ir a Traslados
+              </Button>
+            </div>
+          </div>
+
+          <div className="overflow-y-auto space-y-2 pr-1 flex-1">
+            {outOfStockList.length === 0 ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                No hay productos en 0 existencias en este momento.
+              </div>
+            ) : (
+              outOfStockList.map((item) => (
+                <div
+                  key={item.sku}
+                  className="p-3 rounded-xl border border-rose-500/25 bg-rose-500/[0.04] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge className="bg-rose-600 text-white border-0 text-[9px] font-black h-4 px-1.5">
+                        {item.isOutOfStockGlobal ? 'AGOTADO (0)' : '0 EN BODEGA'}
+                      </Badge>
+                      <span className="font-mono text-[11px] font-bold text-muted-foreground">[{item.sku}]</span>
+                      <span className="text-xs font-black text-foreground truncate">{item.name}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      {item.outOfStockWarehouses && item.outOfStockWarehouses.length > 0 && (
+                        <span className="text-rose-600 dark:text-rose-400 font-bold">
+                          Sin stock en: {item.outOfStockWarehouses.join(', ')}
+                        </span>
+                      )}
+                      {item.availableInWarehouses && item.availableInWarehouses.length > 0 && (
+                        <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
+                          Disponible en {item.availableInWarehouses[0].name} ({item.availableInWarehouses[0].qty} uds)
+                        </Badge>
+                      )}
+                      {item.activeOrderCode && (
+                        <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-amber-500/40 text-amber-600 dark:text-amber-300">
+                          OC en camino: {item.activeOrderCode}
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {item.availableInWarehouses && item.availableInWarehouses.length > 0 ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setIsZeroStockModalOpen(false);
+                          router.push('/logistica?tab=traslados');
+                        }}
+                        className="h-7 px-2.5 text-[10px] font-bold rounded-lg border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                      >
+                        Pedir Traslado
+                      </Button>
+                    ) : canSuggestRestock && onOpenRestockModal ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          setIsZeroStockModalOpen(false);
+                          onOpenRestockModal();
+                        }}
+                        className="h-7 px-2.5 text-[10px] font-bold rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950"
+                      >
+                        Sugerir Pedido
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

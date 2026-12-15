@@ -32,8 +32,14 @@ import {
   Filter,
   Loader2,
   Send,
-  ArrowLeftRight
+  ArrowLeftRight,
+  Bell
 } from 'lucide-react';
+import { OperationalRemindersPanel } from '@/components/OperationalRemindersPanel';
+import {
+  REMINDERS_UPDATED_EVENT,
+  loadOperationalReminders,
+} from '@/lib/operational-reminders';
 import { executeRestockOrderAndReceiveDte } from '@/lib/hacienda-sandbox';
 import {
   loadPendingCreditNoteAlerts,
@@ -139,6 +145,8 @@ export function AsistenteGuiaERP() {
   const [panelView, setPanelView] = useState<'resumen' | 'agenda'>('resumen');
   const [showCompleted, setShowCompleted] = useState(false);
   const [priorityModalTab, setPriorityModalTab] = useState<'criticos' | 'estancados' | null>(null);
+  const [onlyZeroStockFilter, setOnlyZeroStockFilter] = useState(false);
+  const [remindersCount, setRemindersCount] = useState(0);
   const [priorityFilter, setPriorityFilter] = useState<'ALL' | 'URGENTE' | 'ALTA' | 'NORMAL'>('ALL');
 
   const { tasks, loading, auditSystem, stats } = useBms();
@@ -323,7 +331,20 @@ export function AsistenteGuiaERP() {
 
   useEffect(() => {
     loadAgenda();
-  }, []);
+    const syncRemCount = () => {
+      loadOperationalReminders()
+        .then((list) => {
+          const pendingManual = list.filter((r) => r.status === 'pending').length;
+          setRemindersCount(pendingManual + (stats.activeTransfersList || []).length);
+        })
+        .catch(() => {});
+    };
+    syncRemCount();
+    if (typeof window !== 'undefined') {
+      window.addEventListener(REMINDERS_UPDATED_EVENT, syncRemCount);
+      return () => window.removeEventListener(REMINDERS_UPDATED_EVENT, syncRemCount);
+    }
+  }, [stats.activeTransfersList]);
 
   const persistTaskMeta = (task: AgendaTask) => {
     if (typeof window === 'undefined') return;
@@ -737,6 +758,7 @@ export function AsistenteGuiaERP() {
   const bmsRestockList = stats.bmsRestockRequestsList || [];
   const activeTransfersList = stats.activeTransfersList || [];
   const totalTransfersActiveCount = (stats.pendingTransfersCount || 0) + (stats.inTransitTransfersCount || 0);
+  const outOfStockCount = stats.outOfStockCount || (stats.outOfStockProductsList || []).length;
   const criticalCount = (stats.zeroStockProductsCount || 0) + bmsRestockList.length;
   const stagnantCount = stats.stagnantProductsCount || 0;
   const totalCreditDueCount = creditDueAlerts.clientAlerts.length + creditDueAlerts.supplierAlerts.length;
@@ -818,17 +840,56 @@ export function AsistenteGuiaERP() {
           <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              onClick={() => setPriorityModalTab('criticos')}
+              onClick={() => {
+                setOnlyZeroStockFilter(true);
+                setPriorityModalTab('criticos');
+              }}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+                outOfStockCount > 0
+                  ? 'bg-red-600 hover:bg-red-700 border-red-500 text-white shadow-sm shadow-red-600/25'
+                  : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
+              }`}
+              title="Ver productos agotados con 0 existencias (global o en bodega)"
+            >
+              <AlertCircle size={12} />
+              <span>Sin Existencias (0):</span>
+              <span className="font-mono font-black">{outOfStockCount}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOnlyZeroStockFilter(false);
+                setPriorityModalTab('criticos');
+              }}
               className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                 criticalCount > 0
                   ? 'bg-rose-500/10 border-rose-500/30 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400'
                   : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
               }`}
-              title="Ver productos por pedir"
+              title="Ver todos los productos por pedir (agotados + bajo mínimo)"
             >
               <ShoppingCart size={12} />
               <span>Por Pedir:</span>
               <span className="font-mono font-black">{criticalCount}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPanelView('agenda');
+                setIsOpen(true);
+              }}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+                remindersCount > 0
+                  ? 'bg-indigo-500/15 border-indigo-500/35 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300'
+                  : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
+              }`}
+              title="Abrir Recordatorios y Entregas Pendientes"
+            >
+              <Bell size={12} />
+              <span>Recordatorios:</span>
+              <span className="font-mono font-black">{remindersCount}</span>
             </button>
 
             <button
@@ -1133,7 +1194,7 @@ export function AsistenteGuiaERP() {
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  Agenda Táctica ({activeAgendaTasks.length})
+                  Recordatorios y Entregas ({remindersCount})
                 </button>
               </div>
 
@@ -1248,159 +1309,8 @@ export function AsistenteGuiaERP() {
                 </div>
               </div>
             ) : (
-              /* VISTA COMPACTA DE AGENDA TÁCTICA (Filas limpias en vez de cajas gigantes) */
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center bg-muted/50 border border-border rounded-lg p-0.5 text-[10px] font-bold">
-                    {(['ALL', 'URGENTE', 'ALTA', 'NORMAL'] as const).map(pKey => (
-                      <button
-                        key={pKey}
-                        type="button"
-                        onClick={() => setPriorityFilter(pKey)}
-                        className={`px-2.5 py-1 rounded-md transition-colors ${
-                          priorityFilter === pKey
-                            ? 'bg-indigo-600 text-white shadow-sm'
-                            : 'text-muted-foreground hover:text-foreground'
-                        }`}
-                      >
-                        {pKey === 'ALL' ? 'Todas' : pKey}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <Button
-                      onClick={handleGenerateAiSuggestions}
-                      disabled={isGeneratingAi}
-                      size="sm"
-                      variant="outline"
-                      className="text-xs font-bold h-7 rounded-lg gap-1"
-                    >
-                      <Sparkles size={12} className="text-indigo-500" />
-                      {isGeneratingAi ? 'Actualizando...' : 'Sugerir con IA'}
-                    </Button>
-                    <Button
-                      onClick={() => setIsAddingTask(!isAddingTask)}
-                      size="sm"
-                      className="h-7 text-xs font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white gap-1"
-                    >
-                      <Plus size={12} /> Nueva Tarea
-                    </Button>
-                  </div>
-                </div>
-
-                {isAddingTask && (
-                  <form onSubmit={handleAddManualTask} className="p-3 rounded-xl bg-card border border-border space-y-2.5">
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-                      <div className="md:col-span-5">
-                        <Input
-                          value={newTitle}
-                          onChange={e => setNewTitle(e.target.value)}
-                          placeholder="Título de la tarea..."
-                          className="h-8 text-xs"
-                          required
-                        />
-                      </div>
-                      <div className="md:col-span-3">
-                        <Select value={newPriority} onValueChange={(v: any) => setNewPriority(v)}>
-                          <SelectTrigger className="h-8 text-xs font-bold"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="URGENTE" className="text-xs">🔴 URGENTE</SelectItem>
-                            <SelectItem value="ALTA" className="text-xs">🟠 ALTA</SelectItem>
-                            <SelectItem value="NORMAL" className="text-xs">🔵 NORMAL</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="md:col-span-4">
-                        <Select value={newAreaKey} onValueChange={setNewAreaKey}>
-                          <SelectTrigger className="h-8 text-xs font-bold"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            {Object.entries(AREA_SHORTCUTS).map(([key, cfg]) => (
-                              <SelectItem key={key} value={key} className="text-xs">{cfg.label}</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Input
-                        value={newDesc}
-                        onChange={e => setNewDesc(e.target.value)}
-                        placeholder="Nota opcional..."
-                        className="h-8 text-xs flex-1"
-                      />
-                      <Button type="button" variant="ghost" size="sm" onClick={() => setIsAddingTask(false)} className="h-8 text-xs">
-                        Cancelar
-                      </Button>
-                      <Button type="submit" size="sm" className="bg-indigo-600 hover:bg-indigo-700 h-8 text-xs font-bold text-white">
-                        Guardar
-                      </Button>
-                    </div>
-                  </form>
-                )}
-
-                <div className="divide-y divide-border border border-border rounded-xl bg-card/70 overflow-hidden">
-                  {activeAgendaTasks.map(item => (
-                    <div
-                      key={item.id}
-                      className={`px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-muted/30 transition-colors ${
-                        item.status === 'completed' ? 'opacity-55 line-through' : ''
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <button
-                          type="button"
-                          onClick={() => toggleAgendaStatus(item.id, item.status)}
-                          className="text-muted-foreground hover:text-emerald-600 shrink-0"
-                        >
-                          {item.status === 'completed' ? <CheckSquare size={15} className="text-emerald-500" /> : <Square size={15} />}
-                        </button>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold text-foreground truncate flex items-center gap-1.5">
-                            <span className="truncate">{item.title}</span>
-                            {item.category === 'ai_suggested' && (
-                              <Badge variant="outline" className="text-[8px] h-4 px-1 border-emerald-500/30 text-emerald-500">IA</Badge>
-                            )}
-                          </div>
-                          {item.description && (
-                            <p className="text-[10.5px] text-muted-foreground truncate">{item.description}</p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button type="button" onClick={() => cycleTaskPriority(item)} title="Cambiar prioridad">
-                          {renderPriorityBadge(item.priority)}
-                        </button>
-                        {item.actionPath && item.actionLabel && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => router.push(item.actionPath!)}
-                            className="h-7 px-2.5 text-[10px] font-bold rounded-lg gap-1"
-                          >
-                            {item.actionLabel} <ArrowUpRight size={11} />
-                          </Button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => deleteAgendaTask(item.id)}
-                          className="text-muted-foreground hover:text-rose-500 p-1"
-                          title="Eliminar"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-
-                  {activeAgendaTasks.length === 0 && (
-                    <div className="p-4 text-center text-muted-foreground text-xs">
-                      Sin tareas pendientes. Usa <strong>&quot;Sugerir con IA&quot;</strong> o <strong>&quot;+ Nueva Tarea&quot;</strong> cuando lo necesites.
-                    </div>
-                  )}
-                </div>
-              </div>
+              /* PANEL UNIFICADO DE RECORDATORIOS Y ENTREGAS PENDIENTES (Sin duplicar Agenda) */
+              <OperationalRemindersPanel onPendingCountChange={setRemindersCount} />
             )}
           </CardContent>
         )}
@@ -1560,13 +1470,43 @@ export function AsistenteGuiaERP() {
                   </div>
                 )}
 
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center bg-muted/60 border border-border p-0.5 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setOnlyZeroStockFilter(true)}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                        onlyZeroStockFilter
+                          ? 'bg-red-600 text-white shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Solo Sin Existencias / 0 ({outOfStockCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOnlyZeroStockFilter(false)}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                        !onlyZeroStockFilter
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Todos Críticos ({(stats.criticalProductsList || []).length})
+                    </button>
+                  </div>
+                  <span className="text-[10px] text-muted-foreground">
+                    Incluye agotados globales y agotados en bodega individual
+                  </span>
+                </div>
+
                 <div className="border border-border rounded-xl overflow-hidden">
                   <table className="w-full text-xs">
                     <thead className="bg-muted/60 border-b border-border text-[10px] uppercase font-black text-muted-foreground">
                       <tr>
                         <th className="py-2.5 px-3 text-left">Prioridad</th>
                         <th className="py-2.5 px-3 text-left">SKU</th>
-                        <th className="py-2.5 px-3 text-left">Producto</th>
+                        <th className="py-2.5 px-3 text-left">Producto / Bodega</th>
                         <th className="py-2.5 px-3 text-center">Stock Actual</th>
                         <th className="py-2.5 px-3 text-center">Cant. a Pedir</th>
                         <th className="py-2.5 px-3 text-right">Costo Est.</th>
@@ -1574,11 +1514,33 @@ export function AsistenteGuiaERP() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
-                      {(stats.criticalProductsList || []).map((item) => (
+                      {(onlyZeroStockFilter
+                        ? (stats.outOfStockProductsList || [])
+                        : (stats.criticalProductsList || [])
+                      ).map((item) => (
                         <tr key={item.sku} className="hover:bg-muted/30">
                           <td className="py-2.5 px-3">{renderPriorityBadge(item.priority)}</td>
                           <td className="py-2.5 px-3 font-mono font-bold">{item.sku}</td>
-                          <td className="py-2.5 px-3 font-bold text-foreground">{item.name}</td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-bold text-foreground">{item.name}</div>
+                            <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              {item.outOfStockWarehouses && item.outOfStockWarehouses.length > 0 && (
+                                <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-rose-500/40 text-rose-600 dark:text-rose-400">
+                                  0 en: {item.outOfStockWarehouses.slice(0, 2).join(', ')}
+                                </Badge>
+                              )}
+                              {item.availableInWarehouses && item.availableInWarehouses.length > 0 && (
+                                <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
+                                  Hay en {item.availableInWarehouses[0].name} ({item.availableInWarehouses[0].qty})
+                                </Badge>
+                              )}
+                              {item.activeOrderCode && (
+                                <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-amber-500/40 text-amber-600 dark:text-amber-300">
+                                  OC activa: {item.activeOrderCode}
+                                </Badge>
+                              )}
+                            </div>
+                          </td>
                           <td className="py-2.5 px-3 text-center">
                             <Badge variant="outline" className={item.currentStock <= 0 ? 'border-rose-500 text-rose-500 font-black' : 'font-bold'}>
                               {item.currentStock} uds
