@@ -70,6 +70,10 @@ import {
   sendEmailAccountStatement
 } from '@/lib/statement-delivery';
 import { logAuditEvent } from '@/lib/audit-trail';
+import {
+  checkDteInvalidationDeadline,
+  registerDteReturnEvent,
+} from '@/lib/hacienda-tax-2026';
 import { fetchSystemAppUsers } from '@/lib/session-operator';
 import {
   loadProductFractionRules,
@@ -4031,6 +4035,7 @@ export default function BillingPage() {
                   descActividad: selectedCust.desc_actividad || selectedCust.giro,
                   departamento: selectedCust.departamento,
                   municipio: selectedCust.municipio,
+                  distrito: selectedCust.distrito,
                   address: selectedCust.address,
                   phone: selectedCust.phone,
                   email: customerEmail || selectedCust.email,
@@ -6752,6 +6757,51 @@ export default function BillingPage() {
                      {isProcessing ? <Loader2 className="animate-spin" size={16} /> : (adjustmentType === 'CREDITO' ? <RotateCcw size={15} /> : <TrendingUp size={15} />)}
                      EMITIR NOTA DE {adjustmentType === 'CREDITO' ? 'CRÉDITO (NC)' : 'DÉBITO (ND)'}
                    </Button>
+
+                   {adjustmentType === 'CREDITO' && (
+                     <Button
+                       type="button"
+                       variant="outline"
+                       disabled={isProcessing || !adjustmentForm.refDoc || adjustmentForm.items.length === 0}
+                       onClick={async () => {
+                         if (!adjustmentForm.refDoc || !adjustmentForm.reason) {
+                           toast({
+                             variant: 'destructive',
+                             title: 'Faltan datos del retorno',
+                             description: 'Selecciona la factura de referencia y el motivo antes de registrar el Evento de Retorno DTE v2.0.',
+                           });
+                           return;
+                         }
+                         const adjTotal = adjustmentForm.items.reduce(
+                           (acc, i) => acc + Number(i.price || 0) * Number(i.quantity || 0),
+                           0
+                         );
+                         try {
+                           const rec = await registerDteReturnEvent({
+                             refDoc: adjustmentForm.refDoc,
+                             refTipoDte: '01',
+                             customerName: adjustmentForm.customerName || 'Consumidor Final',
+                             amount: adjTotal,
+                             reason: adjustmentForm.reason,
+                             createdBy: user?.email || 'OPERADOR',
+                           });
+                           toast({
+                             title: `Evento de Retorno DTE v2.0 Registrado (${rec.eventCode}) ✓`,
+                             description: `Devolución parcial/total por $${rec.amount.toFixed(2)} registrada sin invalidar el DTE original.`,
+                           });
+                         } catch (err: any) {
+                           toast({
+                             variant: 'destructive',
+                             title: 'Error registrando Evento de Retorno',
+                             description: err?.message || 'No se pudo guardar el evento.',
+                           });
+                         }
+                       }}
+                       className="w-full h-9 rounded-xl font-bold text-[11px] border-indigo-300 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30"
+                     >
+                       Registrar Evento de Retorno (DTE v2.0 · Sin Invalidar DTE)
+                     </Button>
+                   )}
                 </div>
              </div>
              <div className="xl:col-span-7 space-y-4">
@@ -7301,6 +7351,37 @@ export default function BillingPage() {
                   </DialogDescription>
                 </DialogHeader>
                 <div className="py-3 space-y-4">
+                  {invalidatingSale && (() => {
+                    const tipoDte = String(invalidatingSale.docType || '').toUpperCase().includes('CCF') ? '03' : '01';
+                    const check = checkDteInvalidationDeadline(
+                      tipoDte,
+                      invalidatingSale.timestamp || invalidatingSale.created_at || new Date().toISOString()
+                    );
+                    return (
+                      <div
+                        className={`p-3 rounded-xl border text-xs space-y-1 ${
+                          check.allowed
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-500/10 border-amber-500/40 text-amber-800 dark:text-amber-300'
+                        }`}
+                      >
+                        <div className="font-black flex items-center justify-between gap-2">
+                          <span>
+                            {check.allowed
+                              ? `✓ Dentro del plazo legal DTE v2.0 (${check.remainingDays} día(s) restantes)`
+                              : '⚠ Fuera de plazo legal de invalidación DTE v2.0'}
+                          </span>
+                          <span className="font-mono text-[10px]">Límite: {check.deadlineDate}</span>
+                        </div>
+                        <p className="text-[11px] opacity-90">{check.ruleLabel}</p>
+                        {!check.allowed && (
+                          <p className="text-[11px] font-semibold">
+                            Recomendación MH: Usa Nota de Crédito (CCF) o Evento de Retorno DTE v2.0 (CF) en la pestaña Ajustes y Devoluciones.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <div className="space-y-2">
                     <Label className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
                       Motivo / Justificación de Invalidación *

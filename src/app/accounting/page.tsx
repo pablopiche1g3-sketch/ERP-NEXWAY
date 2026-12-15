@@ -68,6 +68,22 @@ import {
   printHtmlDocument,
   type TaxTypeDocumentRow
 } from '@/lib/print-engine';
+import {
+  MH_RENT_CLASSIFICATIONS_KEY,
+  MH_TIPO_OPERACION_RENTA,
+  MH_CLASIFICACION_RENTA,
+  MH_SECTOR_RENTA,
+  MH_TIPO_COSTO_GASTO_RENTA,
+  inferDefaultRentClassification,
+  saveMhRentClassificationOverride,
+  buildDgiiAnexo1VentasCcfCsv,
+  buildDgiiAnexo2VentasCfCsv,
+  buildDgiiAnexo3ComprasCsv,
+  buildDgiiAnexo5SujetoExcluidoCsv,
+  buildDgiiF14RetencionesCsv,
+  downloadDgiiCsvFile,
+  type MhRentClassification,
+} from '@/lib/hacienda-tax-2026';
 
 // Catálogo de Cuentas Estándar de El Salvador
 const DEFAULT_CATALOG = [
@@ -301,9 +317,18 @@ export default function AccountingPage() {
   >({});
   const [togglingClose, setTogglingClose] = useState(false);
   const [journalSearch, setJournalSearch] = useState('');
-  const [activeTaxTab, setActiveTaxTab] = useState<'vcf' | 'vc' | 'compras'>('vcf');
+  const [activeTaxTab, setActiveTaxTab] = useState<'vcf' | 'vc' | 'compras' | 'fse'>('vcf');
   const [activeFormTab, setActiveFormTab] = useState<'f07' | 'f14'>('f07');
   const [rentabilidadSubTab, setRentabilidadSubTab] = useState<'productos' | 'licitaciones'>('productos');
+  const [specialDteDocs, setSpecialDteDocs] = useState<any[]>([]);
+  const [payrollHistory, setPayrollHistory] = useState<any[]>([]);
+  const [mhClassifications, setMhClassifications] = useState<Record<string, MhRentClassification>>({});
+  const [editingClsDoc, setEditingClsDoc] = useState<{
+    id: string;
+    title: string;
+    cls: MhRentClassification;
+  } | null>(null);
+  const [savingCls, setSavingCls] = useState(false);
   
   // Filtro de fechas para Libros de IVA (Mes y Año actual)
   const [filterMonth, setFilterMonth] = useState<string>((new Date().getMonth() + 1).toString().padStart(2, '0'));
@@ -327,7 +352,13 @@ export default function AccountingPage() {
     supabase
       .from('system_config')
       .select('key, value')
-      .in('key', ['accounting_closed_periods', UTILITY_BILLS_CONFIG_KEY])
+      .in('key', [
+        'accounting_closed_periods',
+        UTILITY_BILLS_CONFIG_KEY,
+        'special_dte_documents_history',
+        'payroll_hr_registry',
+        MH_RENT_CLASSIFICATIONS_KEY,
+      ])
       .then(({ data }) => {
         if (!Array.isArray(data)) return;
         for (const row of data) {
@@ -336,6 +367,16 @@ export default function AccountingPage() {
           }
           if (row.key === UTILITY_BILLS_CONFIG_KEY && Array.isArray(row.value)) {
             setUtilityBills(row.value as UtilityBillRecord[]);
+          }
+          if (row.key === 'special_dte_documents_history' && Array.isArray(row.value)) {
+            setSpecialDteDocs(row.value);
+          }
+          if (row.key === 'payroll_hr_registry' && row.value && typeof row.value === 'object') {
+            const hist = (row.value as any).history;
+            if (Array.isArray(hist)) setPayrollHistory(hist);
+          }
+          if (row.key === MH_RENT_CLASSIFICATIONS_KEY && row.value && typeof row.value === 'object') {
+            setMhClassifications(row.value as Record<string, MhRentClassification>);
           }
         }
       });
@@ -832,10 +873,77 @@ export default function AccountingPage() {
       explicitNet: Number(b.netAmount || 0),
       explicitIva: Number(b.ivaAmount || 0),
       isUtilityBill: true,
+      utilityCategory: b.category,
+      mhClassification: b.mhClassification,
+      documentNumber: b.documentNumber,
+      codigoGeneracion: b.codigoGeneracion,
+      exemptAmount: Number(b.exemptAmount || 0),
       source: b.source,
     }));
     return [...invPurchases, ...utilityAsPurchases];
   }, [purchases, filteredUtilityCcf, filterMonth, filterYear]);
+
+  // Anexo 5: Compras a Sujetos Excluidos (DTE-14) del período
+  const filteredFseDocs = useMemo(() => {
+    const targetYm = `${filterYear}-${filterMonth}`;
+    return (specialDteDocs || []).filter((doc: any) => {
+      if (String(doc.tipoDte || '').padStart(2, '0') !== '14') return false;
+      const dt = new Date(doc.createdAt || '');
+      if (Number.isNaN(dt.getTime())) return false;
+      const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      return ym === targetYm;
+    });
+  }, [specialDteDocs, filterMonth, filterYear]);
+
+  const fseTotal = useMemo(
+    () => filteredFseDocs.reduce((acc: number, d: any) => acc + Number(d.total || 0), 0),
+    [filteredFseDocs]
+  );
+
+  const fseRetention10 = useMemo(
+    () => filteredFseDocs.reduce((acc: number, d: any) => acc + Number(d.retention || 0), 0),
+    [filteredFseDocs]
+  );
+
+  // Retenciones ISR reales de Planilla (Decreto 10) del período seleccionado
+  const payrollMonthData = useMemo(() => {
+    const targetYm = `${filterYear}-${filterMonth}`;
+    const details: Array<{
+      employee_name: string;
+      employee_email: string;
+      gross: number;
+      renta: number;
+      isss: number;
+      afp: number;
+    }> = [];
+    let isrTotal = 0;
+
+    (payrollHistory || []).forEach((run: any) => {
+      if (run?.status === 'ANULADA') return;
+      const runPeriod = String(run?.period || '').slice(0, 7);
+      const runProcessed = String(run?.processedAt || '').slice(0, 7);
+      if (runPeriod !== targetYm && runProcessed !== targetYm) return;
+
+      if (Array.isArray(run.details) && run.details.length > 0) {
+        run.details.forEach((d: any) => {
+          const renta = Number(d.renta || 0);
+          isrTotal += renta;
+          details.push({
+            employee_name: String(d.employee_name || d.name || d.employee_email || 'COLABORADOR'),
+            employee_email: String(d.employee_email || ''),
+            gross: Number(d.gross || d.base_salary || 0),
+            renta,
+            isss: Number(d.isss || 0),
+            afp: Number(d.afp || 0),
+          });
+        });
+      } else if (run?.totals?.renta) {
+        isrTotal += Number(run.totals.renta || 0);
+      }
+    });
+
+    return { details, isrTotal: Number(isrTotal.toFixed(2)) };
+  }, [payrollHistory, filterMonth, filterYear]);
 
   // IVA Libros
   const libVcfTotal = filteredSalesCF.reduce((acc, s) => acc + (s.total || 0), 0);
@@ -877,12 +985,13 @@ export default function AccountingPage() {
 
   const totalDebitFiscal = libVcfIVA + libVcIVA;
   const totalCreditFiscal = libComprasIVA;
-  const f07TaxBalance = totalDebitFiscal - totalCreditFiscal;
+  // Normativa MH El Salvador: Retención 1% IVA sufrida en CCF se acredita en F-07 (IVA), NO en F-14 (Renta).
+  const f07TaxBalance = totalDebitFiscal - totalCreditFiscal - libVcRetenido;
 
-  // Base mensual real para Pago a Cuenta (F-14) del período tributario seleccionado
+  // Base mensual real para Pago a Cuenta y Retenciones ISR (F-14) del período tributario seleccionado
   const monthlyTaxableIncome = libVcfNeto + libVcNeto;
   const f14PagoCuenta = monthlyTaxableIncome * (settings.pagoCuentaRate / 100);
-  const f14Total = Math.max(0, f14PagoCuenta - libVcRetenido);
+  const f14Total = f14PagoCuenta + payrollMonthData.isrTotal + fseRetention10;
 
   // Balance de comprobación dinámico calculado por partida doble real
   const trialBalanceAccounts = useMemo(() => {
@@ -1403,8 +1512,90 @@ export default function AccountingPage() {
     }
   };
 
+  // Guardar clasificación Renta MH (4 códigos obligatorios) por documento
+  const handleSaveRowMhClassification = async () => {
+    if (!editingClsDoc) return;
+    setSavingCls(true);
+    try {
+      const updated = await saveMhRentClassificationOverride(
+        editingClsDoc.id,
+        editingClsDoc.cls,
+        mhClassifications
+      );
+      setMhClassifications(updated);
+      setEditingClsDoc(null);
+      toast({
+        title: 'Clasificación Renta MH guardada ✓',
+        description: `Códigos ${editingClsDoc.cls.tipoOperacion}-${editingClsDoc.cls.clasificacion}-${editingClsDoc.cls.sector}-${editingClsDoc.cls.tipoCostoGasto} aplicados para el CSV DGII.`,
+      });
+    } catch (err: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Error al guardar clasificación',
+        description: err?.message || 'No se pudo actualizar la clasificación MH.',
+      });
+    } finally {
+      setSavingCls(false);
+    }
+  };
+
+  // Descargar CSV Oficial DGII (delimitado por ';', sin fila de encabezados, con 4 columnas Renta)
+  const handleDownloadDgiiOfficialCsv = (kind: 'anexo1' | 'anexo2' | 'anexo3' | 'anexo5' | 'f14') => {
+    const ym = `${filterYear}_${filterMonth}`;
+    let csv = '';
+    let filename = '';
+    let label = '';
+
+    if (kind === 'anexo1') {
+      csv = buildDgiiAnexo1VentasCcfCsv({ salesCcf: filteredSalesCCF, ivaRate: settings.ivaRate });
+      filename = `DGII_F07_Anexo1_VentasCCF_${ym}.csv`;
+      label = `Anexo 1 · Ventas CCF (${filteredSalesCCF.length} filas)`;
+    } else if (kind === 'anexo2') {
+      csv = buildDgiiAnexo2VentasCfCsv({ salesCf: filteredSalesCF });
+      filename = `DGII_F07_Anexo2_VentasCF_${ym}.csv`;
+      label = `Anexo 2 · Ventas CF (${filteredSalesCF.length} filas)`;
+    } else if (kind === 'anexo3') {
+      csv = buildDgiiAnexo3ComprasCsv({
+        purchases: filteredPurchases,
+        ivaRate: settings.ivaRate,
+        classificationsMap: mhClassifications,
+      });
+      filename = `DGII_F07_Anexo3_Compras_${ym}.csv`;
+      label = `Anexo 3 · Compras + Consumos (${filteredPurchases.length} filas)`;
+    } else if (kind === 'anexo5') {
+      csv = buildDgiiAnexo5SujetoExcluidoCsv({
+        fseDocs: filteredFseDocs,
+        classificationsMap: mhClassifications,
+      });
+      filename = `DGII_F07_Anexo5_SujetosExcluidos_${ym}.csv`;
+      label = `Anexo 5 · Sujetos Excluidos DTE-14 (${filteredFseDocs.length} filas)`;
+    } else {
+      csv = buildDgiiF14RetencionesCsv({
+        fseDocs: filteredFseDocs,
+        payrollDetails: payrollMonthData.details,
+        periodYm: `${filterYear}-${filterMonth}`,
+      });
+      filename = `DGII_F14_RetencionesISR_${ym}.csv`;
+      label = `F-14 · Retenciones ISR (${payrollMonthData.details.length} planilla + ${filteredFseDocs.length} FSE)`;
+    }
+
+    if (!csv.trim()) {
+      toast({
+        title: 'Sin registros para el período',
+        description: `No existen documentos en ${filterMonth}/${filterYear} para ${label}.`,
+      });
+      return;
+    }
+
+    downloadDgiiCsvFile(filename, csv);
+    toast({
+      title: 'CSV Oficial DGII Generado ✓',
+      description: `${filename} · Delimitado por ";" sin encabezados, listo para subir al portal MH.`,
+    });
+  };
+
   // Exportar anexo CSV
-  const handleExportCSV = (type: 'vcf' | 'vc' | 'compras') => {
+  const handleExportCSV = (type: 'vcf' | 'vc' | 'compras' | 'fse') => {
     let headers: string[] = [];
     let rows: string[][] = [];
     let fileName = '';
@@ -1440,21 +1631,48 @@ export default function AccountingPage() {
           s.total.toFixed(2)
         ];
       });
+    } else if (type === 'fse') {
+      fileName = `Anexo5_Sujetos_Excluidos_${filterMonth}_${filterYear}.csv`;
+      headers = ['No.', 'Fecha', 'Documento DTE-14', 'Sujeto Excluido', 'DUI/NIT', 'Monto Operación', 'Retención 10% ISR', 'Clasificación MH'];
+      rows = filteredFseDocs.map((d: any, idx: number) => {
+        const cls =
+          mhClassifications[String(d.id)] ||
+          inferDefaultRentClassification({ sourceType: 'SUJETO_EXCLUIDO' });
+        return [
+          (idx + 1).toString(),
+          d.createdAt ? new Date(d.createdAt).toLocaleDateString() : '',
+          d.numeroControl || d.codigoGeneracion || d.id || 'DTE-14',
+          d.entityName || 'Sujeto Excluido',
+          d.entityDoc || 'N/A',
+          Number(d.total || 0).toFixed(2),
+          Number(d.retention || 0).toFixed(2),
+          `${cls.tipoOperacion}-${cls.clasificacion}-${cls.sector}-${cls.tipoCostoGasto}`,
+        ];
+      });
     } else {
       fileName = `Libro_Compras_${filterMonth}_${filterYear}.csv`;
-      headers = ['No.', 'Fecha', 'Proveedor', 'NRC', 'Compras Gravadas', 'IVA Crédito 13%', 'IVA Retenido Sufrido', 'Total'];
-      rows = filteredPurchases.map((p, idx) => {
-        const net = p.total / 1.13;
+      headers = ['No.', 'Fecha', 'Proveedor', 'NRC', 'Compras Gravadas', 'IVA Crédito 13%', 'IVA Retenido Sufrido', 'Total', 'Clasificación MH'];
+      rows = filteredPurchases.map((p: any, idx) => {
+        const net = typeof p.explicitNet === 'number' ? p.explicitNet : p.total / 1.13;
+        const iva = typeof p.explicitIva === 'number' ? p.explicitIva : p.total - net;
         const retention = net >= 100 && settings.taxProfile === 'Gran Contribuyente' ? (net * 0.01).toFixed(2) : '0.00';
+        const cls =
+          mhClassifications[String(p.id)] ||
+          p.mhClassification ||
+          inferDefaultRentClassification({
+            sourceType: p.isUtilityBill ? 'CONSUMO_SERVICIO' : 'COMPRA_MERCADERIA',
+            category: p.utilityCategory,
+          });
         return [
           (idx + 1).toString(),
           new Date(p.timestamp || p.date).toLocaleDateString(),
           p.supplier || p.provider || 'Proveedor',
           p.nrc || 'N/A',
           net.toFixed(2),
-          (p.total - net).toFixed(2),
+          iva.toFixed(2),
           retention,
-          p.total.toFixed(2)
+          p.total.toFixed(2),
+          `${cls.tipoOperacion}-${cls.clasificacion}-${cls.sector}-${cls.tipoCostoGasto}`,
         ];
       });
     }
@@ -2180,8 +2398,24 @@ export default function AccountingPage() {
                 <Button onClick={handleExportF987} variant="outline" className="flex-1 md:flex-none rounded-xl h-10 text-xs font-bold flex gap-2 border-indigo-200 dark:border-indigo-900 text-indigo-700 dark:text-indigo-300">
                   <Download size={14} /> Anexo F-987 (Semestral)
                 </Button>
-                <Button onClick={() => handleExportCSV(activeTaxTab)} className="flex-1 md:flex-none bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white rounded-xl h-10 text-xs font-bold flex gap-2">
-                  <FileSpreadsheet size={14} /> Exportar Libro a CSV
+                <Button
+                  onClick={() =>
+                    handleDownloadDgiiOfficialCsv(
+                      activeTaxTab === 'vc'
+                        ? 'anexo1'
+                        : activeTaxTab === 'vcf'
+                        ? 'anexo2'
+                        : activeTaxTab === 'compras'
+                        ? 'anexo3'
+                        : 'anexo5'
+                    )
+                  }
+                  className="flex-1 md:flex-none bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl h-10 text-xs font-bold flex gap-2"
+                >
+                  <Download size={14} /> CSV Oficial DGII (;)
+                </Button>
+                <Button onClick={() => handleExportCSV(activeTaxTab)} variant="outline" className="flex-1 md:flex-none rounded-xl h-10 text-xs font-bold flex gap-2">
+                  <FileSpreadsheet size={14} /> CSV Trabajo
                 </Button>
               </div>
             </Card>
@@ -2189,13 +2423,16 @@ export default function AccountingPage() {
             <div className="space-y-4">
               <div className="flex gap-2 bg-card border-border shadow-sm p-1 rounded-xl w-full justify-start overflow-x-auto">
                 <Button variant={activeTaxTab === 'vcf' ? 'default' : 'ghost'} size="sm" className="rounded-lg text-xs h-8 font-bold whitespace-nowrap" onClick={() => setActiveTaxTab('vcf')}>
-                  Ventas a Consumidor Final (CF)
+                  Anexo 2 · Consumidor Final ({filteredSalesCF.length})
                 </Button>
                 <Button variant={activeTaxTab === 'vc' ? 'default' : 'ghost'} size="sm" className="rounded-lg text-xs h-8 font-bold whitespace-nowrap" onClick={() => setActiveTaxTab('vc')}>
-                  Ventas a Contribuyentes (CCF)
+                  Anexo 1 · Contribuyentes CCF ({filteredSalesCCF.length})
                 </Button>
                 <Button variant={activeTaxTab === 'compras' ? 'default' : 'ghost'} size="sm" className="rounded-lg text-xs h-8 font-bold whitespace-nowrap" onClick={() => setActiveTaxTab('compras')}>
-                  Libro de Compras
+                  Anexo 3 · Libro de Compras ({filteredPurchases.length})
+                </Button>
+                <Button variant={activeTaxTab === 'fse' ? 'default' : 'ghost'} size="sm" className="rounded-lg text-xs h-8 font-bold whitespace-nowrap" onClick={() => setActiveTaxTab('fse')}>
+                  Anexo 5 · Sujetos Excluidos DTE-14 ({filteredFseDocs.length})
                 </Button>
               </div>
 
@@ -2345,17 +2582,25 @@ export default function AccountingPage() {
                           <TableHead className="text-[9px] uppercase font-bold">Monto Neto</TableHead>
                           <TableHead className="text-[9px] uppercase font-bold">IVA Crédito 13%</TableHead>
                           <TableHead className="text-[9px] uppercase font-bold">Retenido Sufrido</TableHead>
+                          <TableHead className="text-[9px] uppercase font-bold">Clasif. Renta MH</TableHead>
                           <TableHead className="text-right text-[9px] uppercase font-bold">Total Compra</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {filteredPurchases.length === 0 ? (
-                          <TableRow><TableCell colSpan={7} className="text-center py-12 text-slate-400 dark:text-muted-foreground text-xs italic">No hay compras registradas en este período.</TableCell></TableRow>
-                        ) : filteredPurchases.map((p, idx) => {
-                          const net = p.total / 1.13;
-                          const iva = p.total - net;
+                          <TableRow><TableCell colSpan={8} className="text-center py-12 text-slate-400 dark:text-muted-foreground text-xs italic">No hay compras registradas en este período.</TableCell></TableRow>
+                        ) : filteredPurchases.map((p: any, idx) => {
+                          const net = typeof p.explicitNet === 'number' ? p.explicitNet : p.total / 1.13;
+                          const iva = typeof p.explicitIva === 'number' ? p.explicitIva : p.total - net;
                           const hasRet = net >= 100 && settings.taxProfile === 'Gran Contribuyente';
                           const ret = hasRet ? net * 0.01 : 0;
+                          const cls =
+                            mhClassifications[String(p.id)] ||
+                            p.mhClassification ||
+                            inferDefaultRentClassification({
+                              sourceType: p.isUtilityBill ? 'CONSUMO_SERVICIO' : 'COMPRA_MERCADERIA',
+                              category: p.utilityCategory,
+                            });
                           return (
                             <TableRow key={p.id} className="hover:bg-slate-50/50 dark:hover:bg-muted/20">
                               <TableCell className="text-xs">{idx + 1}</TableCell>
@@ -2367,6 +2612,22 @@ export default function AccountingPage() {
                               <TableCell className="text-xs">${net.toFixed(2)}</TableCell>
                               <TableCell className="text-xs">${iva.toFixed(2)}</TableCell>
                               <TableCell className="text-xs text-rose-600 font-bold">${ret.toFixed(2)}</TableCell>
+                              <TableCell className="text-xs">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingClsDoc({
+                                      id: String(p.id),
+                                      title: String(p.supplier || p.provider || 'Compra'),
+                                      cls,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] font-bold hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors"
+                                  title="Clic para ajustar los 4 códigos MH (Tipo Op · Clasif · Sector · Costo/Gasto)"
+                                >
+                                  {cls.tipoOperacion}-{cls.clasificacion}-{cls.sector}-{cls.tipoCostoGasto}
+                                </button>
+                              </TableCell>
                               <TableCell className="text-right font-black text-xs text-foreground">${(p.total - ret).toFixed(2)}</TableCell>
                             </TableRow>
                           );
@@ -2377,7 +2638,104 @@ export default function AccountingPage() {
                             <TableCell className="text-xs">${libComprasNeto.toFixed(2)}</TableCell>
                             <TableCell className="text-xs text-rose-600 dark:text-rose-400">${libComprasIVA.toFixed(2)}</TableCell>
                             <TableCell className="text-xs text-rose-500">-${libComprasRetenido.toFixed(2)}</TableCell>
+                            <TableCell className="text-[10px] text-indigo-500 font-mono">4 Cód. MH ✓</TableCell>
                             <TableCell className="text-right text-xs text-foreground">${(libComprasTotal - libComprasRetenido).toFixed(2)}</TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </Card>
+              )}
+
+              {activeTaxTab === 'fse' && (
+                <Card className="bg-card border-border shadow-sm rounded-2xl border-slate-100 dark:border-border overflow-hidden p-6">
+                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 border-b border-slate-100 dark:border-border pb-4">
+                    <div>
+                      <h3 className="font-bold text-sm text-foreground">Anexo 5 · Compras a Sujetos Excluidos (DTE-14)</h3>
+                      <p className="text-xs text-slate-400">
+                        Documentos FSE emitidos en Compras (sin crédito fiscal IVA, con retención 10% ISR acreditada automáticamente al F-14).
+                      </p>
+                    </div>
+                    <div className="flex gap-5 text-right">
+                      <div>
+                        <p className="text-[10px] font-black uppercase text-slate-400">Total FSE</p>
+                        <p className="text-base font-black text-foreground">${fseTotal.toFixed(2)}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-black uppercase text-indigo-500">Retención 10% ISR (F-14)</p>
+                        <p className="text-base font-black text-indigo-600 dark:text-indigo-400">${fseRetention10.toFixed(2)}</p>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <Table>
+                      <TableHeader className="bg-white/10 border-b border-white/10">
+                        <TableRow>
+                          <TableHead className="text-[9px] uppercase font-bold">No.</TableHead>
+                          <TableHead className="text-[9px] uppercase font-bold">Fecha</TableHead>
+                          <TableHead className="text-[9px] uppercase font-bold">Nº Control / DTE-14</TableHead>
+                          <TableHead className="text-[9px] uppercase font-bold">Sujeto Excluido</TableHead>
+                          <TableHead className="text-[9px] uppercase font-bold">Clasif. Renta MH</TableHead>
+                          <TableHead className="text-right text-[9px] uppercase font-bold">Retención 10%</TableHead>
+                          <TableHead className="text-right text-[9px] uppercase font-bold">Total FSE</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {filteredFseDocs.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={7} className="text-center py-12 text-slate-400 dark:text-muted-foreground text-xs italic">
+                              No hay Facturas de Sujeto Excluido (DTE-14) emitidas en {filterMonth}/{filterYear}. Emítelas desde Compras → Documentos Fiscales Especiales.
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          filteredFseDocs.map((doc: any, idx: number) => {
+                            const cls =
+                              mhClassifications[String(doc.id)] ||
+                              inferDefaultRentClassification({ sourceType: 'SUJETO_EXCLUIDO' });
+                            return (
+                              <TableRow key={doc.id} className="hover:bg-slate-50/50 dark:hover:bg-muted/20">
+                                <TableCell className="text-xs">{idx + 1}</TableCell>
+                                <TableCell className="text-xs">
+                                  {doc.createdAt ? new Date(doc.createdAt).toLocaleDateString() : '—'}
+                                </TableCell>
+                                <TableCell className="font-mono text-[11px] font-bold text-teal-600 dark:text-teal-400">
+                                  {doc.numeroControl || doc.codigoGeneracion?.slice(0, 12) || doc.id}
+                                </TableCell>
+                                <TableCell className="text-xs">
+                                  <span className="font-semibold block text-foreground">{doc.entityName || 'Sujeto Excluido'}</span>
+                                  <span className="text-[9px] text-slate-400 block">DUI/NIT: {doc.entityDoc || 'N/A'}</span>
+                                </TableCell>
+                                <TableCell className="text-xs">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEditingClsDoc({
+                                        id: String(doc.id),
+                                        title: `FSE · ${doc.entityName || 'Sujeto Excluido'}`,
+                                        cls,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] font-bold hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors"
+                                  >
+                                    {cls.tipoOperacion}-{cls.clasificacion}-{cls.sector}-{cls.tipoCostoGasto}
+                                  </button>
+                                </TableCell>
+                                <TableCell className="text-right text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                                  ${Number(doc.retention || 0).toFixed(2)}
+                                </TableCell>
+                                <TableCell className="text-right font-black text-xs text-foreground">
+                                  ${Number(doc.total || 0).toFixed(2)}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })
+                        )}
+                        {filteredFseDocs.length > 0 && (
+                          <TableRow className="bg-slate-50 dark:bg-white/10 border-b border-t border-slate-200 dark:border-border font-black text-foreground">
+                            <TableCell colSpan={5} className="text-right text-xs">TOTALES ANEXO 5 (DTE-14):</TableCell>
+                            <TableCell className="text-right text-xs text-indigo-600 dark:text-indigo-400">${fseRetention10.toFixed(2)}</TableCell>
+                            <TableCell className="text-right text-xs text-foreground">${fseTotal.toFixed(2)}</TableCell>
                           </TableRow>
                         )}
                       </TableBody>
@@ -2390,7 +2748,27 @@ export default function AccountingPage() {
 
           {/* TAB 4: FORMULARIOS DE HACIENDA */}
           <TabsContent value="mh_forms" className="space-y-6 outline-none">
-            <FiscalReportsTab />
+            <FiscalReportsTab
+              periodYm={`${filterYear}-${filterMonth}`}
+              salesNetTotal={monthlyTaxableIncome}
+              debitFiscal={totalDebitFiscal}
+              creditFiscal={totalCreditFiscal}
+              ivaRetained1Pct={libVcRetenido}
+              f07Balance={f07TaxBalance}
+              pagoCuentaRate={settings.pagoCuentaRate}
+              pagoCuentaAmount={f14PagoCuenta}
+              payrollIsrRetention={payrollMonthData.isrTotal}
+              fseRetention10={fseRetention10}
+              f14Total={f14Total}
+              counts={{
+                salesCcf: filteredSalesCCF.length,
+                salesCf: filteredSalesCF.length,
+                purchases: filteredPurchases.length,
+                fse: filteredFseDocs.length,
+                payrollEmployees: payrollMonthData.details.length,
+              }}
+              onDownloadDgiiCsv={handleDownloadDgiiOfficialCsv}
+            />
             <div className="flex gap-2 bg-card border-border shadow-sm p-1 rounded-xl w-fit mt-6">
               <Button variant={activeFormTab === 'f07' ? 'default' : 'ghost'} size="sm" className="rounded-lg text-xs h-8 font-bold" onClick={() => setActiveFormTab('f07')}>
                 F07 - Declaración Mensual de IVA
@@ -2427,10 +2805,14 @@ export default function AccountingPage() {
                     </div>
 
                     <div className="p-3 bg-slate-50/50 dark:bg-muted/30 border dark:border-border rounded-xl space-y-3">
-                      <p className="text-[10px] font-black text-rose-600 dark:text-rose-400 uppercase tracking-widest border-b border-slate-100 dark:border-border pb-1">Sección B: Crédito Fiscal (Tus Compras)</p>
+                      <p className="text-[10px] font-black text-rose-600 dark:text-rose-400 uppercase tracking-widest border-b border-slate-100 dark:border-border pb-1">Sección B: Crédito Fiscal y Retención 1% IVA Acreditable</p>
                       <div className="flex justify-between items-center text-xs">
-                        <span className="text-slate-500 dark:text-slate-400 font-semibold">Compras Internas Gravadas del Período</span>
+                        <span className="text-slate-500 dark:text-slate-400 font-semibold">Compras Internas Gravadas del Período (Mercadería + Consumos CCF)</span>
                         <span className="font-bold text-foreground">${libComprasNeto.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="text-slate-500 dark:text-slate-400 font-semibold">Retención 1% IVA Sufrida (Grandes Contribuyentes en CCF)</span>
+                        <span className="font-bold text-blue-600 dark:text-blue-400">-${libVcRetenido.toFixed(2)}</span>
                       </div>
                       <div className="flex justify-between items-center text-sm font-bold border-t border-white/10 border-slate-100 dark:border-border pt-2 text-slate-800 dark:text-foreground">
                         <span>Total Crédito Fiscal Deducible (13%):</span>
@@ -2497,13 +2879,17 @@ export default function AccountingPage() {
                     </div>
 
                     <div className="p-3 bg-slate-50/50 dark:bg-muted/30 border dark:border-border rounded-xl space-y-3">
-                      <p className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-widest border-b border-slate-100 dark:border-border pb-1">Sección B: Retenciones Sufridas del 1% (Grandes Contribuyentes)</p>
+                      <p className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-widest border-b border-slate-100 dark:border-border pb-1">Sección B: Retenciones de Impuesto Sobre la Renta (ISR) a Enterar</p>
                       <div className="flex justify-between items-center text-xs">
-                        <span className="text-slate-500 dark:text-slate-400 font-semibold">IVA Retenido por Terceros en tus ventas CCF</span>
-                        <span className="font-bold text-rose-600">-${libVcRetenido.toFixed(2)}</span>
+                        <span className="text-slate-500 dark:text-slate-400 font-semibold">Retenciones ISR Planilla Sueldos (Decreto 10 · exento hasta $550)</span>
+                        <span className="font-bold text-indigo-600 dark:text-indigo-400">+${payrollMonthData.isrTotal.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="text-slate-500 dark:text-slate-400 font-semibold">Retención 10% Servicios / Sujetos Excluidos (DTE-14 · {filteredFseDocs.length} doc.)</span>
+                        <span className="font-bold text-violet-600 dark:text-violet-400">+${fseRetention10.toFixed(2)}</span>
                       </div>
                       <p className="text-[10px] text-slate-400 dark:text-muted-foreground leading-normal">
-                        * Este monto fue retenido por tus clientes calificados como Grandes Contribuyentes y es acreditable para tu pago mensual.
+                        * Según normativa MH El Salvador, el F-14 suma el Pago a Cuenta mensual más las retenciones de ISR retenidas a empleados y sujetos excluidos. (La retención 1% de IVA se acredita en el F-07).
                       </p>
                     </div>
                   </div>
@@ -2512,12 +2898,12 @@ export default function AccountingPage() {
                 <div className="space-y-4">
                   <Card className="border border-slate-800 dark:border-border shadow-xl rounded-2xl text-white bg-slate-900 dark:bg-white/5 p-6 relative overflow-hidden">
                     <div className="relative z-10 space-y-4">
-                      <p className="text-[9px] font-black uppercase text-blue-400 tracking-wider">Total a Declarar en F14</p>
+                      <p className="text-[9px] font-black uppercase text-blue-400 tracking-wider">Total a Enterar en F-14</p>
                       <h2 className="text-3xl font-black">
                         ${Math.max(0, f14Total).toFixed(2)}
                       </h2>
                       <p className="text-xs text-white/60 leading-relaxed">
-                        Monto del Pago a Cuenta acumulado del mes restando las retenciones sufridas.
+                        Suma de Pago a Cuenta ({settings.pagoCuentaRate}%) + ISR retenido en Planilla + 10% Sujetos Excluidos del período.
                       </p>
                       <div className="pt-4">
                         <Badge className="text-[10px] font-black px-3 py-1 rounded-full uppercase bg-blue-600 text-white">
@@ -3642,6 +4028,107 @@ export default function AccountingPage() {
                 className="flex-1 bg-slate-900 dark:bg-slate-800 text-white font-bold h-10 rounded-xl text-xs hover:bg-slate-800"
               >
                 Cerrar Vista
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        )}
+      </Dialog>
+
+      {/* MODAL EDITOR DE 4 CÓDIGOS DE CLASIFICACIÓN RENTA MH (2025/2026) */}
+      <Dialog open={!!editingClsDoc} onOpenChange={(open) => !open && setEditingClsDoc(null)}>
+        {editingClsDoc && (
+          <DialogContent className="max-w-md rounded-2xl">
+            <DialogHeader>
+              <DialogTitle className="text-base font-black">Clasificación Renta MH (4 Códigos)</DialogTitle>
+              <DialogDescription className="text-xs">
+                Documento: <span className="font-bold text-foreground">{editingClsDoc.title}</span>. Se incluirá en el CSV oficial DGII (;).
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3 py-2">
+              <div className="space-y-1">
+                <Label className="text-[10px] font-black uppercase text-slate-400">1. Tipo de Operación (Renta)</Label>
+                <Select
+                  value={editingClsDoc.cls.tipoOperacion}
+                  onValueChange={(v) =>
+                    setEditingClsDoc((prev) =>
+                      prev ? { ...prev, cls: { ...prev.cls, tipoOperacion: v as MhRentClassification['tipoOperacion'] } } : null
+                    )
+                  }
+                >
+                  <SelectTrigger className="h-9 rounded-xl text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {MH_TIPO_OPERACION_RENTA.map((o) => (
+                      <SelectItem key={o.code} value={o.code} className="text-xs">{o.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[10px] font-black uppercase text-slate-400">2. Clasificación (Costo vs. Gasto)</Label>
+                <Select
+                  value={editingClsDoc.cls.clasificacion}
+                  onValueChange={(v) =>
+                    setEditingClsDoc((prev) =>
+                      prev ? { ...prev, cls: { ...prev.cls, clasificacion: v as MhRentClassification['clasificacion'] } } : null
+                    )
+                  }
+                >
+                  <SelectTrigger className="h-9 rounded-xl text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {MH_CLASIFICACION_RENTA.map((o) => (
+                      <SelectItem key={o.code} value={o.code} className="text-xs">{o.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[10px] font-black uppercase text-slate-400">3. Sector Económico</Label>
+                <Select
+                  value={editingClsDoc.cls.sector}
+                  onValueChange={(v) =>
+                    setEditingClsDoc((prev) =>
+                      prev ? { ...prev, cls: { ...prev.cls, sector: v as MhRentClassification['sector'] } } : null
+                    )
+                  }
+                >
+                  <SelectTrigger className="h-9 rounded-xl text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {MH_SECTOR_RENTA.map((o) => (
+                      <SelectItem key={o.code} value={o.code} className="text-xs">{o.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[10px] font-black uppercase text-slate-400">4. Tipo de Costo / Gasto</Label>
+                <Select
+                  value={editingClsDoc.cls.tipoCostoGasto}
+                  onValueChange={(v) =>
+                    setEditingClsDoc((prev) =>
+                      prev ? { ...prev, cls: { ...prev.cls, tipoCostoGasto: v as MhRentClassification['tipoCostoGasto'] } } : null
+                    )
+                  }
+                >
+                  <SelectTrigger className="h-9 rounded-xl text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {MH_TIPO_COSTO_GASTO_RENTA.map((o) => (
+                      <SelectItem key={o.code} value={o.code} className="text-xs">{o.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" onClick={() => setEditingClsDoc(null)} className="rounded-xl text-xs">
+                Cancelar
+              </Button>
+              <Button
+                type="button"
+                disabled={savingCls}
+                onClick={handleSaveRowMhClassification}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold"
+              >
+                {savingCls ? 'Guardando...' : 'Guardar Códigos MH'}
               </Button>
             </DialogFooter>
           </DialogContent>

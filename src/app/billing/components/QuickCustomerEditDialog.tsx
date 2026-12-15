@@ -32,6 +32,7 @@ import {
 } from '@/components/ui/select';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { SV_TERRITORIAL_V2 } from '@/lib/hacienda-tax-2026';
 
 interface QuickCustomerEditDialogProps {
   open: boolean;
@@ -62,8 +63,17 @@ export default function QuickCustomerEditDialog({
   const [nrc, setNrc] = useState('');
   const [giro, setGiro] = useState('');
   const [tipoContribuyente, setTipoContribuyente] = useState('Consumidor Final');
+  const [departamento, setDepartamento] = useState('06');
+  const [municipio, setMunicipio] = useState('23');
+  const [distrito, setDistrito] = useState('San Salvador');
   const [creditLimit, setCreditLimit] = useState('0');
   const [creditDays, setCreditDays] = useState('30');
+
+  const selectedDeptObj =
+    SV_TERRITORIAL_V2.find((d) => d.code === departamento) || SV_TERRITORIAL_V2[0];
+  const selectedMuniObj =
+    selectedDeptObj.municipalities.find((m) => m.code === municipio) ||
+    selectedDeptObj.municipalities[0];
 
   useEffect(() => {
     if (!open) return;
@@ -84,6 +94,13 @@ export default function QuickCustomerEditDialog({
       );
       setCreditLimit(String(Number(customer.credit_limit || 0)));
       setCreditDays(String(Number(customer.credit_days || 30)));
+      const dCode = String(customer.departamento || '06');
+      const dept = SV_TERRITORIAL_V2.find((d) => d.code === dCode) || SV_TERRITORIAL_V2[0];
+      const mCode = String(customer.municipio || dept.municipalities[0].code);
+      const muni = dept.municipalities.find((m) => m.code === mCode) || dept.municipalities[0];
+      setDepartamento(dept.code);
+      setMunicipio(muni.code);
+      setDistrito(String(customer.distrito || muni.districts[0] || 'San Salvador'));
     } else {
       setName(initialName.trim());
       setEmail('');
@@ -93,6 +110,9 @@ export default function QuickCustomerEditDialog({
       setNrc('');
       setGiro('');
       setTipoContribuyente('Consumidor Final');
+      setDepartamento('06');
+      setMunicipio('23');
+      setDistrito('San Salvador');
       setCreditLimit('0');
       setCreditDays('30');
     }
@@ -187,6 +207,9 @@ export default function QuickCustomerEditDialog({
         category: tipoContribuyente,
         phone: phone.trim(),
         address: address.trim(),
+        departamento,
+        municipio,
+        distrito,
         ...(canEditCredit
           ? { credit_limit: parsedLimit, credit_days: parsedDays }
           : {
@@ -327,6 +350,65 @@ export default function QuickCustomerEditDialog({
                 placeholder="Dirección completa..."
                 className="h-9 rounded-lg text-xs"
               />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="space-y-1">
+                <Label className="text-[11px] font-bold">Departamento (DTE v2.0)</Label>
+                <Select
+                  value={departamento}
+                  onValueChange={(val) => {
+                    const nextDept = SV_TERRITORIAL_V2.find((d) => d.code === val) || SV_TERRITORIAL_V2[0];
+                    setDepartamento(nextDept.code);
+                    setMunicipio(nextDept.municipalities[0].code);
+                    setDistrito(nextDept.municipalities[0].districts[0] || '');
+                  }}
+                >
+                  <SelectTrigger className="h-8 rounded-lg text-[11px]"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {SV_TERRITORIAL_V2.map((d) => (
+                      <SelectItem key={d.code} value={d.code} className="text-xs">
+                        {d.code} · {d.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-bold">Municipio (44 MH)</Label>
+                <Select
+                  value={municipio}
+                  onValueChange={(val) => {
+                    const nextMuni =
+                      selectedDeptObj.municipalities.find((m) => m.code === val) ||
+                      selectedDeptObj.municipalities[0];
+                    setMunicipio(nextMuni.code);
+                    setDistrito(nextMuni.districts[0] || '');
+                  }}
+                >
+                  <SelectTrigger className="h-8 rounded-lg text-[11px]"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {selectedDeptObj.municipalities.map((m) => (
+                      <SelectItem key={m.code} value={m.code} className="text-xs">
+                        {m.code} · {m.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-bold">Distrito (Oblig. Dic 2026)</Label>
+                <Select value={distrito} onValueChange={setDistrito}>
+                  <SelectTrigger className="h-8 rounded-lg text-[11px]"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {selectedMuniObj.districts.map((dist) => (
+                      <SelectItem key={dist} value={dist} className="text-xs">
+                        {dist}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
           </div>
 

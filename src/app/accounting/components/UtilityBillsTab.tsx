@@ -28,6 +28,14 @@ import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { supabase } from '@/supabase/client';
+import {
+  MH_TIPO_OPERACION_RENTA,
+  MH_CLASIFICACION_RENTA,
+  MH_SECTOR_RENTA,
+  MH_TIPO_COSTO_GASTO_RENTA,
+  inferDefaultRentClassification,
+  type MhRentClassification,
+} from '@/lib/hacienda-tax-2026';
 
 export const UTILITY_BILLS_CONFIG_KEY = 'erp_accounting_utility_bills';
 
@@ -54,6 +62,7 @@ export interface UtilityBillRecord {
   source: 'JSON' | 'MANUAL';
   journalId?: string | null;
   branchId?: string | null;
+  mhClassification?: MhRentClassification;
   createdAt: string;
 }
 
@@ -228,6 +237,10 @@ export default function UtilityBillsTab({
   const [paymentMethod, setPaymentMethod] = useState<UtilityPaymentMethod>('BANCO');
   const [source, setSource] = useState<'JSON' | 'MANUAL'>('MANUAL');
   const [branchId, setBranchId] = useState<string>('');
+  const [mhClassification, setMhClassification] = useState<MhRentClassification>(() =>
+    inferDefaultRentClassification({ sourceType: 'CONSUMO_SERVICIO', category: 'LUZ' })
+  );
+  const [showMhCodes, setShowMhCodes] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -265,6 +278,9 @@ export default function UtilityBillsTab({
       const parsed = parseDteUtilityJson(raw, ivaRate);
 
       setCategory(parsed.category);
+      setMhClassification(
+        inferDefaultRentClassification({ sourceType: 'CONSUMO_SERVICIO', category: parsed.category })
+      );
       setProviderName(parsed.providerName);
       setProviderNit(parsed.providerNit);
       setProviderNrc(parsed.providerNrc);
@@ -418,6 +434,7 @@ export default function UtilityBillsTab({
         source,
         journalId: insertedJ.id,
         branchId: branchId || null,
+        mhClassification,
         createdAt: new Date().toISOString(),
       };
 
@@ -598,7 +615,16 @@ export default function UtilityBillsTab({
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <Label className="text-[10px] font-black uppercase text-slate-400">Servicio / Rubro</Label>
-                  <Select value={category} onValueChange={(v) => setCategory(v as UtilityCategory)}>
+                  <Select
+                    value={category}
+                    onValueChange={(v) => {
+                      const nextCat = v as UtilityCategory;
+                      setCategory(nextCat);
+                      setMhClassification(
+                        inferDefaultRentClassification({ sourceType: 'CONSUMO_SERVICIO', category: nextCat })
+                      );
+                    }}
+                  >
                     <SelectTrigger className="h-10 rounded-xl text-xs font-bold">
                       <SelectValue />
                     </SelectTrigger>
@@ -709,6 +735,98 @@ export default function UtilityBillsTab({
                     setIvaOverride('');
                   }}
                 />
+              </div>
+
+              {/* Clasificación Renta MH 2026 (4 códigos obligatorios F-07 / F-11) */}
+              <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-900/50 bg-indigo-50/30 dark:bg-indigo-950/15 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-black text-indigo-800 dark:text-indigo-300">
+                      Clasificación Renta MH (4 Códigos · Anexo 3)
+                    </p>
+                    <p className="text-[10px] text-slate-500">
+                      Op.{mhClassification.tipoOperacion} · Clas.{mhClassification.clasificacion} · Sec.{mhClassification.sector} · Tipo.{mhClassification.tipoCostoGasto} (auto-sugerido)
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setShowMhCodes((v) => !v)}
+                    className="h-7 px-2 text-[10px] font-bold text-indigo-700 dark:text-indigo-300"
+                  >
+                    {showMhCodes ? 'Ocultar' : 'Editar códigos'}
+                  </Button>
+                </div>
+
+                {showMhCodes && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <div className="space-y-1">
+                      <Label className="text-[9px] font-black uppercase text-slate-400">Tipo Operación</Label>
+                      <Select
+                        value={mhClassification.tipoOperacion}
+                        onValueChange={(v) =>
+                          setMhClassification((prev) => ({ ...prev, tipoOperacion: v as MhRentClassification['tipoOperacion'] }))
+                        }
+                      >
+                        <SelectTrigger className="h-8 rounded-lg text-[11px]"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {MH_TIPO_OPERACION_RENTA.map((o) => (
+                            <SelectItem key={o.code} value={o.code} className="text-xs">{o.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[9px] font-black uppercase text-slate-400">Clasificación</Label>
+                      <Select
+                        value={mhClassification.clasificacion}
+                        onValueChange={(v) =>
+                          setMhClassification((prev) => ({ ...prev, clasificacion: v as MhRentClassification['clasificacion'] }))
+                        }
+                      >
+                        <SelectTrigger className="h-8 rounded-lg text-[11px]"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {MH_CLASIFICACION_RENTA.map((o) => (
+                            <SelectItem key={o.code} value={o.code} className="text-xs">{o.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[9px] font-black uppercase text-slate-400">Sector</Label>
+                      <Select
+                        value={mhClassification.sector}
+                        onValueChange={(v) =>
+                          setMhClassification((prev) => ({ ...prev, sector: v as MhRentClassification['sector'] }))
+                        }
+                      >
+                        <SelectTrigger className="h-8 rounded-lg text-[11px]"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {MH_SECTOR_RENTA.map((o) => (
+                            <SelectItem key={o.code} value={o.code} className="text-xs">{o.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[9px] font-black uppercase text-slate-400">Tipo Costo / Gasto</Label>
+                      <Select
+                        value={mhClassification.tipoCostoGasto}
+                        onValueChange={(v) =>
+                          setMhClassification((prev) => ({ ...prev, tipoCostoGasto: v as MhRentClassification['tipoCostoGasto'] }))
+                        }
+                      >
+                        <SelectTrigger className="h-8 rounded-lg text-[11px]"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {MH_TIPO_COSTO_GASTO_RENTA.map((o) => (
+                            <SelectItem key={o.code} value={o.code} className="text-xs">{o.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Vista previa contable del desglose */}
@@ -871,6 +989,16 @@ export default function UtilityBillsTab({
                                     CCF
                                   </Badge>
                                 )}
+                                {(() => {
+                                  const cls =
+                                    bill.mhClassification ||
+                                    inferDefaultRentClassification({ sourceType: 'CONSUMO_SERVICIO', category: bill.category });
+                                  return (
+                                    <Badge variant="outline" className="text-[8px] font-mono px-1.5 h-4 border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-300">
+                                      MH {cls.tipoOperacion}-{cls.clasificacion}-{cls.sector}-{cls.tipoCostoGasto}
+                                    </Badge>
+                                  );
+                                })()}
                               </div>
                             </TableCell>
                             <TableCell className="py-3 text-right align-top">

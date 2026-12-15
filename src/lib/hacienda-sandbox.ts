@@ -69,6 +69,7 @@ export interface BuildDteSaleInput {
     descActividad?: string | null;
     departamento?: string | null;
     municipio?: string | null;
+    distrito?: string | null;
     address?: string | null;
     phone?: string | null;
     email?: string | null;
@@ -83,6 +84,7 @@ export interface BuildDteSaleInput {
     desc_actividad?: string;
     departamento?: string;
     municipio?: string;
+    distrito?: string;
     address?: string;
     phone?: string;
     email?: string;
@@ -183,7 +185,8 @@ export function buildOfficialDteJson(input: BuildDteSaleInput) {
   const emisorDescAct =
     comp.desc_actividad || comp.giro || 'Venta al por mayor de articulos de ferreteria y pinturerias';
   const emisorDept = (comp.departamento || '06').toString().padStart(2, '0').slice(0, 2);
-  const emisorMuni = (comp.municipio || '14').toString().padStart(2, '0').slice(0, 2);
+  const emisorMuni = (comp.municipio || '23').toString().padStart(2, '0').slice(0, 2);
+  const emisorDistrito = (comp.distrito || 'San Salvador').trim();
 
   const emisor = {
     nit: emisorNit,
@@ -196,6 +199,7 @@ export function buildOfficialDteJson(input: BuildDteSaleInput) {
     direccion: {
       departamento: emisorDept,
       municipio: emisorMuni,
+      distrito: emisorDistrito,
       complemento: (comp.address || 'San Salvador, El Salvador').trim(),
     },
     telefono: cleanDigits(comp.phone) || '22000000',
@@ -208,7 +212,8 @@ export function buildOfficialDteJson(input: BuildDteSaleInput) {
 
   const cust = input.customer || {};
   const custDept = (cust.departamento || '06').toString().padStart(2, '0').slice(0, 2);
-  const custMuni = (cust.municipio || '14').toString().padStart(2, '0').slice(0, 2);
+  const custMuni = (cust.municipio || '23').toString().padStart(2, '0').slice(0, 2);
+  const custDistrito = (cust.distrito || 'San Salvador').trim();
 
   const receptor = isCcf
     ? {
@@ -221,6 +226,7 @@ export function buildOfficialDteJson(input: BuildDteSaleInput) {
         direccion: {
           departamento: custDept,
           municipio: custMuni,
+          distrito: custDistrito,
           complemento: (cust.address || 'San Salvador').trim(),
         },
         telefono: cleanDigits(cust.phone) || '22000000',
@@ -236,6 +242,7 @@ export function buildOfficialDteJson(input: BuildDteSaleInput) {
         direccion: {
           departamento: custDept,
           municipio: custMuni,
+          distrito: custDistrito,
           complemento: (cust.address || 'San Salvador').trim(),
         },
         telefono: cleanDigits(cust.phone) || null,
