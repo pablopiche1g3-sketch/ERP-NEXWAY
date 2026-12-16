@@ -169,17 +169,23 @@ export default function InstitutionalModulePage() {
     e.target.value = '';
     if (!file) return;
     try {
-      const parsed = await parseTenderExcelFile(file);
+      const suggestedOc = `OC-${new Date().getFullYear()}-${String(projects.length + 1).padStart(3, '0')}`;
+      const parsed = await parseTenderExcelFile(file, suggestedOc);
       const baseName = file.name.replace(/\.(xlsx|xls|csv)$/i, '').replace(/[_-]+/g, ' ').trim();
       setNewProjName(baseName || 'Nueva Licitación');
-      setNewProjOc(`OC-${new Date().getFullYear()}-${String(projects.length + 1).padStart(3, '0')}`);
+      setNewProjOc(suggestedOc);
       setNewProjBudget(parsed.totalBudget > 0 ? parsed.totalBudget.toFixed(2) : '');
       setNewProjItems(parsed.items);
-      setNewProjExcelLabel(`${file.name} (${parsed.items.length} conceptos detectados)`);
+      setNewProjExcelLabel(
+        `${file.name} (${parsed.items.length} conceptos${parsed.tempCodesCreated > 0 ? ` · ${parsed.tempCodesCreated} códigos TMP` : ''})`
+      );
       setIsNewProjectModalOpen(true);
       toast({
         title: `📊 Excel leído (${parsed.items.length} ítems)`,
-        description: 'Completa el nombre/institución y pulsa Crear Proyecto para abrir su Hoja Viva.',
+        description:
+          parsed.tempCodesCreated > 0
+            ? `Se generaron ${parsed.tempCodesCreated} códigos temporales de proyecto (TMP-...) para vincular facturas de compra sin alterar tu catálogo.`
+            : 'Completa el nombre/institución y pulsa Crear Proyecto para abrir su Hoja Viva.',
       });
     } catch (err: any) {
       toast({

@@ -14,6 +14,7 @@ export interface InstitutionalProjectItem {
   remittedQty: number;
   invoicedQty: number;
   unitPrice: number;
+  isTempCode?: boolean;
   notes?: string;
 }
 
@@ -24,6 +25,18 @@ export interface InstitutionalRemissionItem {
   unit: string;
   qty: number;
   unitPrice: number;
+  note?: string;
+}
+
+export interface InstitutionalRemissionDeliveryRow {
+  sku: string;
+  description: string;
+  unit: string;
+  awardedQty: number;
+  previousDeliveredQty: number;
+  deliveredNowQty: number;
+  pendingAfterQty: number;
+  note?: string;
 }
 
 export interface InstitutionalRemissionRecord {
@@ -41,6 +54,7 @@ export interface InstitutionalRemissionRecord {
   status: 'EMITIDA' | 'FACTURADA';
   invoicedDocNumber?: string;
   items: InstitutionalRemissionItem[];
+  deliverySummary?: InstitutionalRemissionDeliveryRow[];
   total: number;
   createdAt: string;
 }
@@ -74,16 +88,20 @@ export function normalizeProjectItems(rawItems: any): InstitutionalProjectItem[]
     const remitted = Number(it.remittedQty ?? 0) || 0;
     const invoiced = Number(it.invoicedQty ?? 0) || 0;
     const unitPrice = Number(it.unitPrice ?? it.price ?? 0) || 0;
+    const skuVal = String(it.sku || `TMP-PRJ-${String(idx + 1).padStart(3, '0')}`)
+      .trim()
+      .toUpperCase();
     return {
-      id: String(it.id || `line-${idx + 1}-${String(it.sku || 'ITEM').replace(/\s+/g, '')}`),
+      id: String(it.id || `line-${idx + 1}-${skuVal.replace(/\s+/g, '')}`),
       lineNo: Number(it.lineNo || idx + 1),
-      sku: String(it.sku || `ITEM-${String(idx + 1).padStart(3, '0')}`).trim().toUpperCase(),
+      sku: skuVal,
       description: String(it.description || it.name || `Concepto ${idx + 1}`).trim(),
       unit: String(it.unit || 'UNID').trim(),
       awardedQty: awarded,
       remittedQty: remitted,
       invoicedQty: invoiced,
       unitPrice,
+      isTempCode: Boolean(it.isTempCode) || skuVal.startsWith('TMP-'),
       notes: it.notes ? String(it.notes) : undefined,
     };
   });
@@ -112,14 +130,31 @@ function normalizeHeaderText(val: any): string {
 }
 
 /**
+ * Genera un código temporal exclusivo de proyecto (sin afectar el catálogo global de inventario)
+ * para asociar facturas de compra del proyecto con la Hoja Viva.
+ */
+export function buildTempProjectCode(ocHint: string | undefined, lineNo: number): string {
+  const clean = String(ocHint || 'PRJ')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(-6) || 'PRJ';
+  return `TMP-${clean}-${String(lineNo).padStart(3, '0')}`;
+}
+
+/**
  * Lee un archivo Excel (.xlsx / .xls / .csv) de Orden de Compra o Licitación
  * y detecta automáticamente encabezados, columnas y filas de productos.
+ * Si una línea no trae código o trae solo número de ítem, asigna un código temporal TMP- exclusivo del proyecto.
  */
-export async function parseTenderExcelFile(file: File): Promise<{
+export async function parseTenderExcelFile(
+  file: File,
+  ocHint?: string
+): Promise<{
   items: InstitutionalProjectItem[];
   totalBudget: number;
   sheetName: string;
   detectedRows: number;
+  tempCodesCreated: number;
 }> {
   const XLSX = await import('xlsx');
   const buffer = await file.arrayBuffer();
@@ -129,7 +164,7 @@ export async function parseTenderExcelFile(file: File): Promise<{
   const matrix: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }) as any[][];
 
   if (!matrix || matrix.length === 0) {
-    return { items: [], totalBudget: 0, sheetName, detectedRows: 0 };
+    return { items: [], totalBudget: 0, sheetName, detectedRows: 0, tempCodesCreated: 0 };
   }
 
   // Detectar fila de encabezados (escanea primeras 20 filas)
@@ -241,30 +276,94 @@ export async function parseTenderExcelFile(file: File): Promise<{
     const rawSku = colSku >= 0 ? String(row[colSku] ?? '').trim() : '';
     const rawUnit = colUnit >= 0 ? String(row[colUnit] ?? '').trim() : '';
     const lineNo = items.length + 1;
+    const isMissingOrNumericOnly = !rawSku || /^\d{1,4}$/.test(rawSku);
+    const finalSku = isMissingOrNumericOnly
+      ? buildTempProjectCode(ocHint || file.name.replace(/\.[^.]+$/, ''), lineNo)
+      : rawSku.toUpperCase();
+    const isTempCode = isMissingOrNumericOnly || finalSku.startsWith('TMP-');
 
     items.push({
       id: `xl-${Date.now()}-${lineNo}-${Math.random().toString(36).slice(2, 5)}`,
       lineNo,
-      sku: rawSku ? rawSku.toUpperCase() : `IT-${String(lineNo).padStart(3, '0')}`,
+      sku: finalSku,
       description: rawDesc,
       unit: rawUnit || 'UNID',
       awardedQty: qty > 0 ? qty : 1,
       remittedQty: 0,
       invoicedQty: 0,
       unitPrice: Number(unitPrice.toFixed(4)),
+      isTempCode,
     });
   }
 
   const totalBudget = Number(
     items.reduce((sum, it) => sum + it.awardedQty * it.unitPrice, 0).toFixed(2)
   );
+  const tempCodesCreated = items.filter((it) => it.isTempCode).length;
 
   return {
     items,
     totalBudget,
     sheetName,
     detectedRows: items.length,
+    tempCodesCreated,
   };
+}
+
+/**
+ * Construye el texto estructurado de Control de Entregas (Entregado vs. Pendiente + Observaciones)
+ * para imprimir en el pie de la Nota de Remisión (DTE-04).
+ */
+export function buildRemissionSummaryText(rem: InstitutionalRemissionRecord): string {
+  const parts: string[] = [];
+  if (rem.notes && rem.notes.trim()) {
+    parts.push(`OBSERVACIONES: ${rem.notes.trim()}`);
+  }
+  const summary = Array.isArray(rem.deliverySummary) ? rem.deliverySummary : [];
+  if (summary.length > 0) {
+    const lines = summary.map((row) => {
+      const obs = row.note?.trim() ? ` (${row.note.trim()})` : '';
+      return `• [${row.sku}] ${row.description}: Adjud=${row.awardedQty} | Ant=${row.previousDeliveredQty} | Hoy=${row.deliveredNowQty} | Pend=${row.pendingAfterQty}${obs}`;
+    });
+    const totalPending = summary.reduce((s, r) => s + Number(r.pendingAfterQty || 0), 0);
+    parts.push(
+      `CUADRO CONTROL DE ENTREGAS (${totalPending > 0 ? `Saldo Pendiente: ${totalPending} u.` : 'OC Entregada al 100%'}):\n${lines.join('\n')}`
+    );
+  }
+  return parts.join('\n\n');
+}
+
+/**
+ * Verifica el PIN interno de seguridad en el servidor (/api/auth/verify-pin)
+ * para autorizar el cierre o reapertura de proyectos institucionales.
+ */
+export async function verifyInternalSecurityPin(pin: string): Promise<{
+  valid: boolean;
+  authorizedByName: string;
+  authorizedByEmail: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/auth/verify-pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: String(pin || '').trim() }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      valid: Boolean(data?.valid),
+      authorizedByName: String(data?.authorizedByName || ''),
+      authorizedByEmail: String(data?.authorizedByEmail || ''),
+      error: data?.error ? String(data.error) : undefined,
+    };
+  } catch (err: any) {
+    return {
+      valid: false,
+      authorizedByName: '',
+      authorizedByEmail: '',
+      error: err?.message || 'Error de conexión al verificar el PIN.',
+    };
+  }
 }
 
 /**

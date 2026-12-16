@@ -71,6 +71,8 @@ export default function ProjectCostsComparisonTab({
   const [loadingGeneralPurchases, setLoadingGeneralPurchases] = useState(false);
   const [generalPurchases, setGeneralPurchases] = useState<any[]>([]);
 
+  const isLocked = activeProject?.status === 'FINALIZADO';
+
   const projectPurchases = useMemo(
     () => (allPurchases || []).filter((p) => p.projectId === activeProject?.id),
     [allPurchases, activeProject?.id]
@@ -334,6 +336,12 @@ export default function ProjectCostsComparisonTab({
           </Select>
         </div>
 
+        {isLocked && (
+          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-bold">
+            Proyecto cerrado con PIN de autorización. Las compras y comparativas están en modo solo lectura.
+          </div>
+        )}
+
         {activeProject && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="p-3 rounded-xl bg-muted/40 border border-border">
@@ -367,7 +375,7 @@ export default function ProjectCostsComparisonTab({
       {activeProject && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
           {/* Izquierda: Cargar factura de compra a este proyecto */}
-          <Card className="xl:col-span-5 rounded-2xl border-border bg-card shadow-sm">
+          <Card className={`xl:col-span-5 rounded-2xl border-border bg-card shadow-sm ${isLocked ? 'opacity-60 pointer-events-none' : ''}`}>
             <CardHeader className="p-4 border-b border-border flex flex-row items-center justify-between gap-2">
               <div>
                 <CardTitle className="text-xs font-black uppercase tracking-wider flex items-center gap-1.5">

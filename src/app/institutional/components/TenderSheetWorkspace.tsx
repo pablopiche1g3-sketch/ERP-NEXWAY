@@ -19,7 +19,9 @@ import {
   CheckSquare,
   Square,
   ArrowRight,
+  Lock,
   ShieldCheck,
+  Unlock,
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -52,11 +54,13 @@ import {
 } from '@/lib/print-engine';
 import { sendDocumentEmailClient } from '@/lib/mail/client-mail';
 import {
+  buildRemissionSummaryText,
   exportTenderSheetToExcel,
   notifyInstitutionalUpdated,
   parseTenderExcelFile,
   postInstitutionalSaleJournal,
   saveInstitutionalRemissions,
+  verifyInternalSecurityPin,
   type InstitutionalProjectItem,
   type InstitutionalProjectRecord,
   type InstitutionalRemissionRecord,
@@ -114,6 +118,15 @@ export default function TenderSheetWorkspace({
   const [remPlate, setRemPlate] = useState('');
   const [remNotes, setRemNotes] = useState('');
   const [savingRemission, setSavingRemission] = useState(false);
+
+  // Modal de Cierre / Reapertura de Proyecto protegido con PIN interno
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinModalAction, setPinModalAction] = useState<'close' | 'reopen'>('close');
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [pinVerifying, setPinVerifying] = useState(false);
+
+  const isProjectClosed = activeProject?.status === 'FINALIZADO';
 
   // Agregar fila manual a la hoja
   const [showAddRow, setShowAddRow] = useState(false);
@@ -378,7 +391,7 @@ export default function TenderSheetWorkspace({
     if (!file || !activeProject) return;
     setSavingSheet(true);
     try {
-      const parsed = await parseTenderExcelFile(file);
+      const parsed = await parseTenderExcelFile(file, activeProject.purchaseOrder || activeProject.name);
       if (parsed.items.length === 0) {
         toast({
           variant: 'destructive',
@@ -421,6 +434,23 @@ export default function TenderSheetWorkspace({
         validLines.reduce((s, l) => s + Number(l.qty) * Number(l.unitPrice), 0).toFixed(2)
       );
 
+      const deliverySummary = validLines.map((l) => {
+        const orig = projectItems.find((p) => p.id === l.itemId);
+        const awarded = Number(orig?.awardedQty || l.maxQty || l.qty);
+        const prevDelivered = Number(orig?.remittedQty || 0);
+        const nowQty = Number(l.qty || 0);
+        const pendingAfter = Math.max(0, Number((awarded - prevDelivered - nowQty).toFixed(4)));
+        return {
+          sku: l.sku,
+          description: l.description,
+          unit: l.unit,
+          awardedQty: awarded,
+          previousDeliveredQty: prevDelivered,
+          deliveredNowQty: nowQty,
+          pendingAfterQty: pendingAfter,
+        };
+      });
+
       const newRem: InstitutionalRemissionRecord = {
         id: `rem-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         projectId: activeProject.id,
@@ -442,6 +472,7 @@ export default function TenderSheetWorkspace({
           qty: Number(l.qty),
           unitPrice: Number(l.unitPrice),
         })),
+        deliverySummary,
         total: totalAmt,
         createdAt: new Date().toISOString(),
       };
@@ -475,7 +506,7 @@ export default function TenderSheetWorkspace({
           despachadoPor: 'Despacho Institucional',
           transportista: newRem.driverName,
           vehiculoPlaca: newRem.vehiclePlate,
-          observaciones: newRem.notes,
+          observaciones: buildRemissionSummaryText(newRem),
           isFiscalDte04: true,
           numeroControl: `DTE-04-M001P001-${String(remissions.length + 1).padStart(15, '0')}`,
           createdAt: newRem.createdAt,
@@ -518,7 +549,7 @@ export default function TenderSheetWorkspace({
         despachadoPor: 'Despacho Institucional',
         transportista: rem.driverName,
         vehiculoPlaca: rem.vehiclePlate,
-        observaciones: rem.notes,
+        observaciones: buildRemissionSummaryText(rem),
         isFiscalDte04: true,
         numeroControl: `DTE-04-M001P001-${rem.correlative.replace(/\D/g, '').padStart(15, '0').slice(-15)}`,
         createdAt: rem.createdAt,
@@ -753,6 +784,49 @@ export default function TenderSheetWorkspace({
     }
   };
 
+  const openPinStatusModal = (action: 'close' | 'reopen') => {
+    setPinModalAction(action);
+    setPinInput('');
+    setPinError('');
+    setPinModalOpen(true);
+  };
+
+  const handleConfirmPinProjectStatus = async () => {
+    if (!activeProject) return;
+    if (pinInput.trim().length < 4) {
+      setPinError('Ingresa tu PIN interno de al menos 4 dígitos.');
+      return;
+    }
+    setPinVerifying(true);
+    setPinError('');
+    try {
+      const check = await verifyInternalSecurityPin(pinInput.trim());
+      if (!check.valid) {
+        setPinError(check.error || 'PIN incorrecto o no autorizado.');
+        return;
+      }
+      const nextStatus = pinModalAction === 'close' ? 'FINALIZADO' : 'EN_EJECUCION';
+      const { error } = await supabase
+        .from('institutional_projects')
+        .update({ status: nextStatus })
+        .eq('id', activeProject.id);
+      if (error) throw error;
+
+      notifyInstitutionalUpdated();
+      await onRefreshAll();
+      setPinModalOpen(false);
+      setPinInput('');
+      toast({
+        title: nextStatus === 'FINALIZADO' ? 'Proyecto cerrado con PIN' : 'Proyecto reabierto con PIN',
+        description: `Autorizado por ${check.authorizedByName || check.authorizedByEmail || 'Administrador'}.`,
+      });
+    } catch (err: any) {
+      setPinError(err?.message || 'No se pudo actualizar el estado del proyecto.');
+    } finally {
+      setPinVerifying(false);
+    }
+  };
+
   if (!activeProject) {
     return (
       <Card className="rounded-2xl border-dashed bg-card/60 p-12 text-center space-y-3">
@@ -890,8 +964,42 @@ export default function TenderSheetWorkspace({
               >
                 <Download size={12} />
               </Button>
+              {isProjectClosed ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openPinStatusModal('reopen')}
+                  className="h-8 px-2.5 rounded-xl text-[11px] font-bold gap-1 border-amber-500/40 text-amber-600 dark:text-amber-400"
+                  title="Reabrir proyecto con PIN de autorización"
+                >
+                  <Unlock size={12} /> Reabrir (PIN)
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openPinStatusModal('close')}
+                  className="h-8 px-2.5 rounded-xl text-[11px] font-bold gap-1 border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
+                  title="Finalizar y cerrar este proyecto con PIN de autorización"
+                >
+                  <Lock size={12} /> Cerrar (PIN)
+                </Button>
+              )}
             </div>
           </div>
+
+          {isProjectClosed && (
+            <div className="px-3.5 py-2 bg-amber-500/10 border-b border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-bold flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <Lock size={13} /> Proyecto FINALIZADO y bloqueado con PIN. Solo lectura para consulta, reimpresión y contabilidad.
+              </span>
+              <Button type="button" size="sm" variant="ghost" onClick={() => openPinStatusModal('reopen')} className="h-6 text-[10.5px] font-bold">
+                Reabrir con PIN
+              </Button>
+            </div>
+          )}
 
           {/* Formulario rápido para agregar una fila manual a la hoja */}
           {showAddRow && (
@@ -1287,6 +1395,59 @@ export default function TenderSheetWorkspace({
                     className="h-8 text-xs font-mono rounded-xl uppercase"
                   />
                 </div>
+                <Input
+                  placeholder="Observaciones de entrega (se imprimen en la Nota de Remisión)..."
+                  value={remNotes}
+                  onChange={(e) => setRemNotes(e.target.value)}
+                  className="h-8 text-xs rounded-xl"
+                />
+
+                {/* Cuadro en vivo: Entregado vs. Pendiente */}
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 overflow-hidden">
+                  <div className="px-2.5 py-1.5 bg-emerald-500/10 border-b border-emerald-500/20 flex items-center justify-between">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                      Cuadro Entregado vs. Pendiente
+                    </span>
+                    <span className="text-[10px] font-mono text-muted-foreground">Se incluye en DTE-04</span>
+                  </div>
+                  <div className="overflow-x-auto max-h-36">
+                    <table className="w-full text-[10px]">
+                      <thead>
+                        <tr className="border-b border-border/60 text-muted-foreground font-black">
+                          <th className="py-1 px-2 text-left">Producto</th>
+                          <th className="py-1 px-1.5 text-center">Adj.</th>
+                          <th className="py-1 px-1.5 text-center">Ant.</th>
+                          <th className="py-1 px-1.5 text-center text-emerald-600 dark:text-emerald-400">Hoy</th>
+                          <th className="py-1 px-1.5 text-center text-amber-600 dark:text-amber-400">Pend.</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/40">
+                        {selectedLines.map((l) => {
+                          const orig = projectItems.find((p) => p.id === l.itemId);
+                          const adj = Number(orig?.awardedQty || l.maxQty || l.qty);
+                          const ant = Number(orig?.remittedQty || 0);
+                          const hoy = Number(l.qty || 0);
+                          const pend = Math.max(0, Number((adj - ant - hoy).toFixed(2)));
+                          return (
+                            <tr key={`sum-${l.itemId}`}>
+                              <td className="py-1 px-2 font-semibold truncate max-w-[115px]" title={l.description}>
+                                {l.description}
+                              </td>
+                              <td className="py-1 px-1.5 text-center font-mono">{adj}</td>
+                              <td className="py-1 px-1.5 text-center font-mono text-muted-foreground">{ant}</td>
+                              <td className="py-1 px-1.5 text-center font-mono font-black text-emerald-600 dark:text-emerald-400">
+                                +{hoy}
+                              </td>
+                              <td className={`py-1 px-1.5 text-center font-mono font-black ${pend > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600'}`}>
+                                {pend}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -1303,7 +1464,7 @@ export default function TenderSheetWorkspace({
                 <Button
                   type="button"
                   onClick={handleGenerateRemission}
-                  disabled={savingRemission || selectedLines.length === 0}
+                  disabled={isProjectClosed || savingRemission || selectedLines.length === 0}
                   className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black gap-1.5 shadow-sm"
                 >
                   {savingRemission ? <Loader2 size={14} className="animate-spin" /> : <Truck size={14} />}
@@ -1717,12 +1878,93 @@ export default function TenderSheetWorkspace({
             </Button>
             <Button
               type="button"
-              disabled={emittingInvoice || invoiceReviewItems.length === 0}
+              disabled={isProjectClosed || emittingInvoice || invoiceReviewItems.length === 0}
               onClick={handleConfirmEmitInvoice}
               className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black gap-1.5"
             >
               {emittingInvoice ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={14} />}
               Confirmar, Emitir e Imprimir Factura DTE
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL DE CIERRE / REAPERTURA DE PROYECTO PROTEGIDO CON PIN INTERNO */}
+      <Dialog open={pinModalOpen} onOpenChange={setPinModalOpen}>
+        <DialogContent className="max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black flex items-center gap-2">
+              {pinModalAction === 'close' ? (
+                <Lock size={17} className="text-rose-500" />
+              ) : (
+                <Unlock size={17} className="text-amber-500" />
+              )}
+              {pinModalAction === 'close' ? 'Cerrar y Finalizar Proyecto' : 'Reabrir Proyecto Finalizado'}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {pinModalAction === 'close'
+                ? 'Al cerrar el proyecto se bloquearán nuevas remisiones, facturas y ediciones en la Hoja Viva. Requiere PIN de autorización interno.'
+                : 'Ingresa el PIN de autorización interno para volver a habilitar ediciones en este proyecto.'}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-2">
+            <div className="p-3 rounded-xl bg-muted/40 border border-border text-xs space-y-1">
+              <p className="font-black text-foreground">{activeProject.name}</p>
+              <div className="flex justify-between text-muted-foreground">
+                <span>Adjudicado OC:</span>
+                <strong className="font-mono text-foreground">${bottomStats.budget.toFixed(2)}</strong>
+              </div>
+              <div className="flex justify-between text-muted-foreground">
+                <span>Facturado:</span>
+                <strong className="font-mono text-indigo-600 dark:text-indigo-400">${bottomStats.invoiced.toFixed(2)}</strong>
+              </div>
+              <div className="flex justify-between text-muted-foreground">
+                <span>Utilidad Neta:</span>
+                <strong className={`font-mono ${bottomStats.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                  ${bottomStats.netProfit.toFixed(2)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-xs font-bold">PIN de Autorización Interno</Label>
+              <Input
+                type="password"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="Ingresa tu PIN..."
+                value={pinInput}
+                onChange={(e) => {
+                  setPinInput(e.target.value);
+                  setPinError('');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleConfirmPinProjectStatus();
+                  }
+                }}
+                className="h-10 text-center font-mono text-base tracking-[0.35em] rounded-xl"
+              />
+              {pinError && <p className="text-[11px] font-bold text-rose-500">{pinError}</p>}
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setPinModalOpen(false)} className="h-9 rounded-xl text-xs">
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              disabled={pinVerifying || pinInput.trim().length < 4}
+              onClick={handleConfirmPinProjectStatus}
+              className={`h-9 px-4 rounded-xl text-xs font-black text-white gap-1.5 ${
+                pinModalAction === 'close' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700'
+              }`}
+            >
+              {pinVerifying ? <Loader2 size={13} className="animate-spin" /> : <ShieldCheck size={14} />}
+              {pinModalAction === 'close' ? 'Confirmar Cierre' : 'Confirmar Reapertura'}
             </Button>
           </DialogFooter>
         </DialogContent>
