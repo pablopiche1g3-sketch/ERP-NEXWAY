@@ -747,7 +747,11 @@ export function buildInvoiceDocumentHtml(params: {
   const accent = branding.accentColor || '#1e3a8a';
   const qrPayload = encodeURIComponent(officialQrUrl);
   const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=110x110&margin=2&data=${qrPayload}`;
+  const shortDteTitle = isCcf ? 'CRÉDITO FISCAL (DTE-03)' : 'FACTURA (DTE-01)';
+  const gravadasTotal = isCcf ? subtotalGravado : params.total;
 
+  // 10 columnas exactas según estructura oficial solicitada:
+  // N° | Cant. | Código | Descripción | Unidad | Precio unit. | No suj. | Exentas | Gravadas | No gravado
   const rows = params.items
     .map((it, i) => {
       const qty = Number(it.quantity || 0);
@@ -756,19 +760,35 @@ export function buildInvoiceDocumentHtml(params: {
       return `
       <tr>
         <td class="ctr mono">${i + 1}</td>
-        <td class="num mono">${qty.toFixed(2)}</td>
-        <td class="ctr">${esc((it as any).unit || 'Unidad')}</td>
-        <td class="mono">${esc(it.sku || '—')}</td>
+        <td class="ctr mono">${Number.isInteger(qty) ? qty : qty.toFixed(2)}</td>
+        <td class="ctr mono">${esc(it.sku || '—')}</td>
         <td><strong>${esc(it.name)}</strong></td>
-        <td class="num mono">$${unitVal.toFixed(2)}</td>
-        <td class="num mono">$0.00</td>
-        <td class="num mono">$0.00</td>
-        <td class="num mono">$0.00</td>
-        <td class="num mono">$0.00</td>
-        <td class="num mono"><strong>$${lineTotal.toFixed(2)}</strong></td>
+        <td class="ctr">${esc((it as any).unit || 'UNID')}</td>
+        <td class="num mono">${unitVal.toFixed(4)}</td>
+        <td class="num mono">0.00</td>
+        <td class="num mono">0.00</td>
+        <td class="num mono"><strong>${lineTotal.toFixed(2)}</strong></td>
+        <td class="num mono">0.00</td>
       </tr>`;
     })
     .join('');
+
+  const localCode = (() => {
+    const m = numControl.match(/-(M\d{3})(P\d{3})-/i);
+    return m ? `${m[1]} / ${m[2]}` : 'M001 / P001';
+  })();
+
+  const obsLines = [
+    params.creditAuthReason || '',
+    isCreditSale
+      ? `VENTA AL CRÉDITO (CXC): Saldo $${creditAmountVal.toFixed(2)} · Plazo ${creditDaysLabel}${
+          params.creditAuthorizedBy ? ` · Autorizó: ${params.creditAuthorizedBy}` : ''
+        }`
+      : '',
+    branding.termsConditions || '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return `<!DOCTYPE html>
   <html lang="es">
@@ -777,198 +797,222 @@ export function buildInvoiceDocumentHtml(params: {
     <title>${esc(params.correlative)}</title>
     <style>
       @page { size: ${paperSize === 'a4' ? 'A4' : 'letter'} portrait; margin: 10mm; }
-      * { box-sizing: border-box; }
+      * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
       body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; font-size: 9.5px; color: #0f172a; margin: 0; background: #fff; }
-      .frame { border: 1.5px solid #1e293b; border-radius: 14px; padding: 14px 16px 12px 16px; position: relative; min-height: 252mm; display: flex; flex-direction: column; justify-content: space-between; }
-      .top-accent { position: absolute; top: 0; left: 16px; right: 16px; height: 4px; background: linear-gradient(90deg, ${accent}, #4f46e5, #0ea5e9); border-radius: 0 0 6px 6px; }
-      .ver-tag { position: absolute; top: 10px; right: 16px; font-size: 9px; font-weight: 800; color: #475569; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 99px; padding: 1px 8px; }
-      .mh-head { text-align: center; margin-top: 6px; margin-bottom: 10px; }
-      .mh-head .brand-row { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 4px; }
-      .mh-head img.logo { max-height: 36px; max-width: 140px; object-fit: contain; }
-      .mh-head .dte-kicker { font-size: 10px; font-weight: 800; letter-spacing: 1.2px; color: ${accent}; text-transform: uppercase; }
-      .mh-head .dte-title { font-size: 14px; font-weight: 900; text-transform: uppercase; color: #0f172a; margin-top: 1px; }
-      .meta-grid { display: grid; grid-template-columns: 1fr 104px 1fr; gap: 10px; align-items: center; margin-bottom: 12px; padding: 8px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; }
-      .meta-col { font-size: 8.8px; line-height: 1.55; }
-      .meta-col.right { text-align: right; }
-      .meta-col strong { color: #334155; }
+      .page { min-height: 254mm; display: flex; flex-direction: column; justify-content: space-between; }
       .mono { font-family: Consolas, 'Courier New', monospace; }
-      .qr-box { width: 96px; height: 96px; margin: 0 auto; border: 1px solid #cbd5e1; border-radius: 8px; padding: 3px; background: #fff; display: flex; align-items: center; justify-content: center; }
-      .qr-box img { width: 88px; height: 88px; }
-      .twin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 10px; }
-      .party-wrap { display: flex; flex-direction: column; }
-      .party-title { text-align: center; font-size: 9.5px; font-weight: 900; letter-spacing: 0.8px; color: ${accent}; text-transform: uppercase; margin-bottom: 3px; }
-      .party-card { border: 1.2px solid #334155; border-radius: 10px; padding: 9px 11px; flex: 1; font-size: 9px; line-height: 1.48; background: #fff; }
-      .party-row { display: grid; grid-template-columns: 102px 1fr; gap: 4px; margin-bottom: 2px; }
-      .party-row .lbl { text-align: right; font-weight: 700; color: #475569; }
-      .party-row .val { font-weight: 600; color: #0f172a; word-break: break-word; }
-      .aux-strip { border: 1px solid #94a3b8; border-radius: 8px; padding: 5px 10px; margin-bottom: 8px; display: flex; justify-content: space-between; font-size: 8.5px; color: #475569; background: #f8fafc; }
-      table.items { width: 100%; border-collapse: collapse; margin-top: 4px; }
-      table.items th { background: ${accent}; color: #fff; font-size: 8px; font-weight: 800; padding: 5px 4px; border: 1px solid #1e293b; text-align: center; }
-      table.items td { padding: 4.5px 4px; border: 1px solid #94a3b8; font-size: 8.8px; vertical-align: top; }
+
+      /* Encabezado 3 columnas exactas */
+      .header-grid { display: grid; grid-template-columns: 165px 1fr 225px; gap: 12px; align-items: start; margin-bottom: 12px; }
+      .brand-col { text-align: center; padding-top: 2px; }
+      .brand-col img.logo { max-height: 54px; max-width: 145px; object-fit: contain; margin: 0 auto 5px auto; display: block; }
+      .brand-monogram { width: 46px; height: 46px; margin: 0 auto 6px auto; border-radius: 10px; background: ${accent}; color: #fff; font-size: 24px; font-weight: 900; display: flex; align-items: center; justify-content: center; }
+      .brand-col .brand-caption { font-size: 9px; font-weight: 800; color: #0f172a; line-height: 1.3; text-transform: uppercase; }
+
+      .title-col { text-align: center; padding-top: 4px; }
+      .title-col .kicker { font-size: 11px; font-weight: 800; color: #0f172a; letter-spacing: 0.4px; text-transform: uppercase; }
+      .title-col .main-title { font-size: 19px; font-weight: 900; color: ${accent}; letter-spacing: 0.3px; margin: 2px 0 6px 0; text-transform: uppercase; }
+      .title-col .sub-line { font-size: 9px; color: #1e293b; line-height: 1.5; }
+      .title-col .sub-line strong { color: #0f172a; }
+
+      .qr-col { text-align: right; }
+      .qr-wrap { display: inline-block; padding: 5px; border: 1.5px solid #cbd5e1; border-radius: 6px; background: #fff; margin-bottom: 5px; }
+      .qr-wrap img { width: 84px; height: 84px; display: block; }
+      .qr-codes { font-size: 7.5px; line-height: 1.35; color: #1e293b; word-break: break-all; }
+      .qr-codes .code-lbl { font-weight: 800; color: #0f172a; display: block; margin-top: 2px; }
+
+      /* Tarjetas Emisor / Receptor lado a lado */
+      .cards-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+      .box-card { border: 1.2px solid #334155; border-top: 3.5px solid ${accent}; border-radius: 9px; overflow: hidden; background: #fff; }
+      .box-head { background: #f1f5f9; border-bottom: 1px solid #cbd5e1; padding: 5px 10px; font-size: 9.5px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.5px; color: #0f172a; }
+      .box-body { padding: 7px 10px; font-size: 8.8px; line-height: 1.48; color: #1e293b; }
+      .box-body div { margin-bottom: 2px; }
+      .box-body strong { color: #0f172a; }
+
+      /* Tabla de 10 columnas */
+      table.items { width: 100%; border-collapse: collapse; margin-bottom: 12px; border: 1.2px solid #334155; border-radius: 8px; overflow: hidden; }
+      table.items th { background: ${accent}; color: #fff; font-size: 8.3px; font-weight: 800; padding: 6px 5px; border: 1px solid rgba(255,255,255,0.22); text-align: center; }
+      table.items td { padding: 5.5px 5px; border: 1px solid #cbd5e1; font-size: 8.6px; vertical-align: middle; color: #0f172a; }
       table.items tbody tr:nth-child(even) td { background: #f8fafc; }
       .ctr { text-align: center; }
       .num { text-align: right; }
-      .sum-wrap { display: grid; grid-template-columns: 1fr 270px; gap: 0; }
-      .sum-notes { padding: 8px 10px 0 0; font-size: 8.8px; color: #475569; }
-      table.totals { width: 100%; border-collapse: collapse; }
-      table.totals td { border: 1px solid #94a3b8; padding: 3.5px 6px; font-size: 8.8px; }
-      table.totals td.t-lbl { text-align: right; font-weight: 700; background: #f8fafc; color: #334155; }
-      table.totals td.t-val { text-align: right; font-family: Consolas, monospace; font-weight: 700; width: 92px; }
-      table.totals tr.grand td { background: ${accent}; color: #fff; font-size: 10.5px; font-weight: 900; border-color: #1e293b; }
-      .letters-box { border: 1.2px solid #334155; border-radius: 10px; padding: 8px 12px; margin-top: 10px; display: grid; grid-template-columns: 1.5fr 1fr; gap: 10px; font-size: 9px; background: #f8fafc; }
-      .credit-alert { border: 1.5px solid #b45309; background: #fffbeb; color: #78350f; padding: 7px 10px; border-radius: 8px; margin-top: 8px; font-size: 9px; }
-      .sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 26px; text-align: center; }
-      .sig-line { border-top: 1px solid #334155; padding-top: 4px; font-size: 8.8px; }
-      .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; padding-top: 6px; border-top: 1px solid #e2e8f0; font-size: 8.5px; color: #64748b; }
+
+      /* Zona inferior 2 columnas: Izquierda (3 tarjetas) + Derecha (Resumen) */
+      .bottom-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; align-items: start; }
+      .left-stack { display: flex; flex-direction: column; gap: 9px; }
+
+      table.resumen { width: 100%; border-collapse: collapse; }
+      table.resumen td { padding: 4px 10px; font-size: 8.8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; }
+      table.resumen td.r-lbl { text-align: left; }
+      table.resumen td.r-val { text-align: right; font-family: Consolas, monospace; font-weight: 700; width: 90px; }
+      table.resumen tr.subtotal-row td { font-weight: 800; background: #f8fafc; color: #0f172a; }
+      table.resumen tr.grand-row td { background: ${accent}; color: #fff; font-size: 11px; font-weight: 900; padding: 7px 10px; border-bottom: none; }
+
+      /* Pie corporativo: barra acento + valor en letras */
+      .footer-wrap { margin-top: 14px; }
+      .footer-bar { height: 5px; background: ${accent}; border-radius: 3px; margin-bottom: 7px; }
+      .letters-line { text-align: center; font-size: 10px; font-weight: 900; color: #0f172a; letter-spacing: 0.2px; text-transform: uppercase; margin-bottom: 5px; }
+      .page-foot { text-align: center; font-size: 8.5px; color: #64748b; }
     </style>
   </head>
   <body>
-    <div class="frame">
+    <div class="page">
       <div>
-        <div class="top-accent"></div>
-        <div class="ver-tag">Ver. 2 · DTE-${isCcf ? '03' : '01'}</div>
+        <!-- ENCABEZADO 3 COLUMNAS -->
+        <div class="header-grid">
+          <div class="brand-col">
+            ${
+              branding.logoUrl
+                ? `<img class="logo" src="${esc(branding.logoUrl)}" alt="Logo" />`
+                : `<div class="brand-monogram">${esc((branding.companyName || 'N').charAt(0).toUpperCase())}</div>`
+            }
+            <div class="brand-caption">${esc(branding.companyName)}</div>
+            ${
+              branding.razonSocial && branding.razonSocial !== branding.companyName
+                ? `<div style="font-size:8px;color:#475569;margin-top:1px;">${esc(branding.razonSocial)}</div>`
+                : ''
+            }
+          </div>
 
-        <div class="mh-head">
-          <div class="brand-row">
-            ${branding.logoUrl ? `<img class="logo" src="${esc(branding.logoUrl)}" alt="Logo" />` : ''}
-            <div>
-              <div class="dte-kicker">DOCUMENTO TRIBUTARIO ELECTRÓNICO</div>
-              <div class="dte-title">${esc(docTitle)}</div>
+          <div class="title-col">
+            <div class="kicker">DOCUMENTO TRIBUTARIO ELECTRÓNICO Ver. 2</div>
+            <div class="main-title">${esc(shortDteTitle)}</div>
+            <div class="sub-line">
+              <strong>Modelo:</strong> ${isContingencyDoc ? 'Diferido (Contingencia)' : 'Facturación previo'} ·
+              <strong>Transmisión:</strong> ${isContingencyDoc ? 'Por Contingencia' : 'Normal'}
+            </div>
+            <div class="sub-line"><strong>Fecha y hora:</strong> <span class="mono">${esc(dateStr)}</span></div>
+            <div class="sub-line"><strong>Moneda:</strong> USD · <strong>Local:</strong> <span class="mono">${esc(localCode)}</span></div>
+          </div>
+
+          <div class="qr-col">
+            <div class="qr-wrap">
+              <img src="${qrImgUrl}" alt="QR DTE" />
+            </div>
+            <div class="qr-codes mono">
+              <span class="code-lbl">Código de generación:</span>
+              ${esc(codGen)}
+              <span class="code-lbl">Número de control:</span>
+              ${esc(numControl)}
+              <span class="code-lbl">Sello de recepción:</span>
+              ${esc(selloRec)}
             </div>
           </div>
         </div>
 
-        <div class="meta-grid">
-          <div class="meta-col">
-            <div><strong>Código de Generación:</strong> <span class="mono">${esc(codGen)}</span></div>
-            <div><strong>Número de Control:</strong> <span class="mono">${esc(numControl)}</span></div>
-            <div><strong>Sello de Recepción:</strong> <span class="mono">${esc(selloRec)}</span></div>
-          </div>
-          <div class="qr-box">
-            <img src="${qrImgUrl}" alt="QR DTE" />
-          </div>
-          <div class="meta-col right">
-            <div><strong>Modelo de Facturación:</strong> ${isContingencyDoc ? 'Diferido (Contingencia)' : 'Previo'}</div>
-            <div><strong>Tipo de Transmisión:</strong> ${isContingencyDoc ? 'Por Contingencia' : 'Normal'}</div>
-            <div><strong>Fecha y Hora de Generación:</strong> <span class="mono">${esc(dateStr)}</span></div>
-            <div><strong>Correlativo Interno:</strong> <span class="mono">${esc(params.correlative)}</span></div>
-          </div>
-        </div>
         ${
           isContingencyDoc
-            ? `<div style="margin:0 0 10px 0;padding:7px 10px;border:1.5px dashed #d97706;background:#fffbeb;color:#92400e;border-radius:8px;font-size:10px;line-height:1.35;">
+            ? `<div style="margin:0 0 10px 0;padding:7px 10px;border:1.5px dashed #d97706;background:#fffbeb;color:#92400e;border-radius:8px;font-size:9px;line-height:1.35;">
                 <strong>⚠ DOCUMENTO EMITIDO EN CONTINGENCIA MH (MODELO DIFERIDO):</strong>
-                Este documento se entrega sin Sello de Recepción debido a contingencia operativa${params.contingencyReason ? ` (${esc(params.contingencyReason)})` : ''}.
-                Será transmitido al Ministerio de Hacienda con este mismo Código de Generación al restablecer el servicio (Reglamento MH: 24h Evento + 72h DTE).
+                Este documento se entrega sin Sello de Recepción por contingencia operativa${params.contingencyReason ? ` (${esc(params.contingencyReason)})` : ''}.
+                Será transmitido al Ministerio de Hacienda con este mismo Código de Generación al restablecer el servicio (24h Evento + 72h DTE).
               </div>`
             : ''
         }
 
-        <div class="twin-grid">
-          <div class="party-wrap">
-            <div class="party-title">EMISOR</div>
-            <div class="party-card">
-              <div class="party-row"><div class="lbl">Nombre / Razón:</div><div class="val">${esc(branding.razonSocial || branding.companyName)}</div></div>
-              <div class="party-row"><div class="lbl">NIT:</div><div class="val mono">${esc(branding.nit || '—')}</div></div>
-              <div class="party-row"><div class="lbl">NRC:</div><div class="val mono">${esc(branding.nrc || '—')}</div></div>
-              <div class="party-row"><div class="lbl">Actividad Económica:</div><div class="val">${esc(branding.actividadEconomica || (branding as any).giro || 'Comercio al por menor y mayor')}</div></div>
-              <div class="party-row"><div class="lbl">Dirección:</div><div class="val">${esc(branding.address || 'San Salvador, El Salvador')}</div></div>
-              <div class="party-row"><div class="lbl">Teléfono:</div><div class="val">${esc(branding.phone || '—')}</div></div>
-              <div class="party-row"><div class="lbl">Correo Electrónico:</div><div class="val">${esc(branding.email || '—')}</div></div>
-              <div class="party-row"><div class="lbl">Nombre Comercial:</div><div class="val">${esc(branding.companyName)}</div></div>
+        <!-- EMISOR Y RECEPTOR -->
+        <div class="cards-2">
+          <div class="box-card">
+            <div class="box-head">EMISOR</div>
+            <div class="box-body">
+              <div><strong>Razón social:</strong> ${esc(branding.razonSocial || branding.companyName)}</div>
+              <div><strong>NIT / NRC:</strong> <span class="mono">${esc(branding.nit || '—')} · ${esc(branding.nrc || '—')}</span></div>
+              <div><strong>Actividad econ.:</strong> ${esc(branding.actividadEconomica || (branding as any).giro || 'Comercio al por menor y mayor')}</div>
+              <div><strong>Dirección:</strong> ${esc(branding.address || 'San Salvador, El Salvador')}</div>
+              <div><strong>Tel.:</strong> ${esc(branding.phone || '—')} · <strong>Correo:</strong> ${esc(branding.email || '—')}</div>
             </div>
           </div>
 
-          <div class="party-wrap">
-            <div class="party-title">RECEPTOR</div>
-            <div class="party-card">
-              <div class="party-row"><div class="lbl">Nombre / Razón:</div><div class="val">${esc(params.customerName || 'Consumidor Final')}</div></div>
-              <div class="party-row"><div class="lbl">NIT / DUI:</div><div class="val mono">${esc(params.customerNit || '00000000')}</div></div>
-              <div class="party-row"><div class="lbl">NRC:</div><div class="val mono">${esc(params.customerNrc || '—')}</div></div>
-              <div class="party-row"><div class="lbl">Actividad Económica:</div><div class="val">${esc(params.customerGiro || '—')}</div></div>
-              <div class="party-row"><div class="lbl">Dirección:</div><div class="val">${esc(params.customerAddress || '—')}</div></div>
-              <div class="party-row"><div class="lbl">Teléfono:</div><div class="val">${esc(params.customerPhone || '—')}</div></div>
-              <div class="party-row"><div class="lbl">Correo Electrónico:</div><div class="val">${esc(params.customerEmail || '—')}</div></div>
-              <div class="party-row"><div class="lbl">Asesor / Pago:</div><div class="val">${esc(params.sellerName || 'Caja Principal')} · ${esc(params.paymentMethod || 'Efectivo')}</div></div>
+          <div class="box-card">
+            <div class="box-head">RECEPTOR</div>
+            <div class="box-body">
+              <div><strong>Razón social:</strong> ${esc(params.customerName || 'Consumidor Final')}</div>
+              <div><strong>NIT / NRC:</strong> <span class="mono">${esc(params.customerNit || '00000000')} · ${esc(params.customerNrc || '—')}</span></div>
+              <div><strong>Actividad econ.:</strong> ${esc(params.customerGiro || '—')}</div>
+              <div><strong>Dirección:</strong> ${esc(params.customerAddress || '—')}</div>
+              <div><strong>Tel.:</strong> ${esc(params.customerPhone || '—')} · <strong>Correo:</strong> ${esc(params.customerEmail || '—')}</div>
             </div>
           </div>
         </div>
 
-        <div class="aux-strip">
-          <span><strong>VENTA POR CUENTA DE TERCEROS:</strong> NIT: — &nbsp;|&nbsp; Nombre del Tercero: —</span>
-          <span><strong>DOCUMENTOS RELACIONADOS:</strong> —</span>
-          <span><strong>OTROS DOCUMENTOS ASOCIADOS:</strong> —</span>
-        </div>
-
+        <!-- TABLA DE ÍTEMS (10 COLUMNAS) -->
         <table class="items">
           <thead>
             <tr>
               <th style="width:24px;">N°</th>
-              <th style="width:44px;">Cant.</th>
-              <th style="width:46px;">Unidad</th>
-              <th style="width:68px;">Código</th>
+              <th style="width:38px;">Cant.</th>
+              <th style="width:62px;">Código</th>
               <th>Descripción</th>
-              <th style="width:56px;">Precio Unit.</th>
-              <th style="width:48px;">Desc. Ítem</th>
-              <th style="width:52px;">Otros No Af.</th>
-              <th style="width:52px;">Ventas No Suj.</th>
-              <th style="width:52px;">Ventas Exentas</th>
-              <th style="width:62px;">Ventas Gravadas</th>
+              <th style="width:46px;">Unidad</th>
+              <th style="width:64px;">Precio unit.</th>
+              <th style="width:48px;">No suj.</th>
+              <th style="width:48px;">Exentas</th>
+              <th style="width:62px;">Gravadas</th>
+              <th style="width:54px;">No gravado</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
         </table>
 
-        <div class="sum-wrap">
-          <div class="sum-notes">
-            ${
-              isCreditSale
-                ? `<div class="credit-alert">
-                     <strong>VENTA AL CRÉDITO (CXC):</strong> Saldo de <strong>$${creditAmountVal.toFixed(2)}</strong> a plazo de <strong>${esc(creditDaysLabel)}</strong>.${
-                       params.creditAuthorizedBy ? ` Autorizó: <strong>${esc(params.creditAuthorizedBy)}</strong>.` : ''
-                     }
-                   </div>`
-                : `<div style="margin-top:6px;line-height:1.45;">
-                     <strong>Representación Gráfica DTE — ERP NEXWAY</strong><br/>
-                     Verifique la autenticidad escaneando el código QR oficial. Conserve este documento para garantías o cambios.
-                   </div>`
-            }
-          </div>
-          <table class="totals">
-            <tr><td class="t-lbl">Suma de Ventas Gravadas:</td><td class="t-val">$${(isCcf ? subtotalGravado : params.total).toFixed(2)}</td></tr>
-            <tr><td class="t-lbl">Descuento Global:</td><td class="t-val">$0.00</td></tr>
-            <tr><td class="t-lbl">Sub-Total:</td><td class="t-val">$${(isCcf ? subtotalGravado : params.total).toFixed(2)}</td></tr>
-            ${isCcf ? `<tr><td class="t-lbl">IVA (13%):</td><td class="t-val">$${ivaAmount.toFixed(2)}</td></tr>` : ''}
-            <tr><td class="t-lbl">IVA Retenido (1%):</td><td class="t-val">${retention > 0 ? `-$${retention.toFixed(2)}` : '$0.00'}</td></tr>
-            <tr><td class="t-lbl">Monto Total de la Operación:</td><td class="t-val">$${params.total.toFixed(2)}</td></tr>
-            <tr class="grand"><td class="t-lbl" style="background:${accent};color:#fff;">TOTAL A PAGAR:</td><td class="t-val">$${netPayable.toFixed(2)}</td></tr>
-          </table>
-        </div>
+        <!-- ZONA INFERIOR: OBSERVACIONES / CONDICIÓN / EXTENSIÓN + RESUMEN (USD) -->
+        <div class="bottom-grid">
+          <div class="left-stack">
+            <div class="box-card">
+              <div class="box-body">
+                <div><strong>Observaciones:</strong></div>
+                <div style="margin-top:2px;">${esc(obsLines || `CORRELATIVO INTERNO ${params.correlative} · SIN OBSERVACIONES ADICIONALES`)}</div>
+              </div>
+            </div>
 
-        <div class="letters-box">
-          <div>
-            <div><strong>Valor en Letras:</strong> ${esc(amountToSpanishWords(netPayable))}</div>
-            <div style="margin-top:4px;"><strong>Observaciones:</strong> ${esc(params.creditAuthReason || '—')}</div>
+            <div class="box-card">
+              <div class="box-head">CONDICIÓN Y ENTREGA</div>
+              <div class="box-body">
+                <div>
+                  <strong>Condición:</strong> ${isCreditSale ? `Crédito ${esc(creditDaysLabel)}` : 'Contado'} ·
+                  <strong>Vendedor:</strong> ${esc(params.sellerName || 'Caja Principal')}
+                </div>
+                <div>
+                  <strong>Forma de pago:</strong> ${esc(params.paymentMethod || 'Efectivo')} ($${netPayable.toFixed(2)})
+                </div>
+              </div>
+            </div>
+
+            <div class="box-card">
+              <div class="box-head">EXTENSIÓN</div>
+              <div class="box-body">
+                <div><strong>Nombre entrega:</strong> ${esc(params.sellerName || branding.companyName)} · <strong>DUI:</strong> ____________________</div>
+                <div style="margin-top:4px;"><strong>Nombre recibe:</strong> ${esc(isCreditSale ? params.customerName : '______________________')} · <strong>DUI:</strong> ____________________</div>
+              </div>
+            </div>
           </div>
-          <div>
-            <div><strong>Condición de la Operación:</strong> ${isCreditSale ? `Crédito (${esc(creditDaysLabel)})` : 'Contado'}</div>
-            <div style="margin-top:4px;"><strong>Moneda:</strong> Dólares de los Estados Unidos (USD)</div>
+
+          <div class="box-card">
+            <div class="box-head">RESUMEN (USD)</div>
+            <table class="resumen">
+              <tr><td class="r-lbl">Total no sujetas:</td><td class="r-val">0.00</td></tr>
+              <tr><td class="r-lbl">Total exentas:</td><td class="r-val">0.00</td></tr>
+              <tr><td class="r-lbl">Total gravadas:</td><td class="r-val">${gravadasTotal.toFixed(2)}</td></tr>
+              <tr class="subtotal-row"><td class="r-lbl">Suma total de operaciones:</td><td class="r-val">${gravadasTotal.toFixed(2)}</td></tr>
+              <tr><td class="r-lbl">Descuentos:</td><td class="r-val">0.00</td></tr>
+              <tr class="subtotal-row"><td class="r-lbl">Sub-Total:</td><td class="r-val">${gravadasTotal.toFixed(2)}</td></tr>
+              ${isCcf ? `<tr><td class="r-lbl">IVA (13%):</td><td class="r-val">${ivaAmount.toFixed(2)}</td></tr>` : ''}
+              ${retention > 0 ? `<tr><td class="r-lbl">IVA Retenido (1%):</td><td class="r-val">-${retention.toFixed(2)}</td></tr>` : ''}
+              <tr class="subtotal-row"><td class="r-lbl">Monto total de la operación:</td><td class="r-val">${params.total.toFixed(2)}</td></tr>
+              <tr><td class="r-lbl">Otros montos no afectos:</td><td class="r-val">0.00</td></tr>
+              <tr class="grand-row">
+                <td class="r-lbl">TOTAL A PAGAR (USD):</td>
+                <td class="r-val">$${netPayable.toFixed(2)}</td>
+              </tr>
+            </table>
           </div>
         </div>
-
-        ${
-          isCreditSale
-            ? `<div class="sigs">
-                 <div class="sig-line"><strong>Entregado por Caja / Despacho</strong><br/>${esc(params.sellerName || branding.companyName)}</div>
-                 <div class="sig-line"><strong>Recibido Conforme al Crédito</strong><br/>Nombre, DUI/NIT, Firma y Sello del Cliente</div>
-               </div>`
-            : ''
-        }
       </div>
 
-      <div class="foot">
-        <span>${esc(branding.companyName)} · Emitido con ERP NEXWAY</span>
-        <span><strong>Página 1 de 1</strong></span>
+      <!-- PIE CORPORATIVO -->
+      <div class="footer-wrap">
+        <div class="footer-bar"></div>
+        <div class="letters-line">Valor en letras (USD): ${esc(amountToSpanishWords(netPayable))}</div>
+        <div class="page-foot">ERP-NEXWAY · Documento Tributario Electrónico · Página 1 de 1</div>
       </div>
     </div>
   </body>

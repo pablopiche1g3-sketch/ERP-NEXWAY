@@ -1735,26 +1735,66 @@ export default function BillingPage() {
     });
   }, [cart, coOccurrenceIndex, inventory]);
 
-  // Estados para Resiliencia y Modo Offline
+  // Estados para Resiliencia, Modo Offline y Visor Instantáneo de Existencias Offline
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [offlineQueue, setOfflineQueue] = useState<OfflineSaleRecord[]>([]);
   const [isSyncingOffline, setIsSyncingOffline] = useState<boolean>(false);
+  const [isOfflineStockViewerOpen, setIsOfflineStockViewerOpen] = useState<boolean>(false);
+  const [offlineStockSearch, setOfflineStockSearch] = useState<string>('');
+  const [offlineStockSnapshot, setOfflineStockSnapshot] = useState<{
+    products: any[];
+    warehouses: any[];
+    timestamp: number | null;
+  }>({ products: [], warehouses: [], timestamp: null });
+
+  const openOfflineStockViewer = () => {
+    const snap = getOfflineCatalog();
+    setOfflineStockSnapshot({
+      products: snap.products || [],
+      warehouses: snap.warehouses || warehouses || [],
+      timestamp: snap.timestamp,
+    });
+    setOfflineStockSearch('');
+    setIsOfflineStockViewerOpen(true);
+  };
 
   useEffect(() => {
-    // 1. Detectar conectividad inicial
+    // 1. Detectar conectividad inicial y limpiar sesiones de contingencia automáticas vacías si ya hay señal
     if (typeof window !== 'undefined') {
-      setIsOnline(navigator.onLine);
+      const onlineNow = navigator.onLine;
+      setIsOnline(onlineNow);
       setOfflineQueue(getOfflineSalesQueue());
-      setActiveContingency(getActiveContingencySessionLocal());
+
+      const currentSess = getActiveContingencySessionLocal();
+      if (onlineNow && currentSess && currentSess.tipoContingencia === 3 && (currentSess.dtes || []).length === 0) {
+        closeContingencySessionLocal(currentSess.id).catch(() => {});
+        setActiveContingency(null);
+      } else {
+        setActiveContingency(currentSess);
+      }
 
       const syncContingency = () => setActiveContingency(getActiveContingencySessionLocal());
 
       const handleOnline = () => {
         setIsOnline(true);
-        toast({
-          title: "Conexión Restablecida 🌐",
-          description: "La red está activa. Sincronizando ventas pendientes y habilitando envío de Evento de Contingencia..."
-        });
+        const sess = getActiveContingencySessionLocal();
+        // Si la contingencia se abrió automáticamente por falta de red y NO se emitieron DTEs, cerrarla de inmediato
+        if (sess && sess.tipoContingencia === 3 && (sess.dtes || []).length === 0) {
+          closeContingencySessionLocal(sess.id).catch(() => {});
+          setActiveContingency(null);
+          toast({
+            title: "Conexión Restablecida 🌐",
+            description: "La red volvió a estar activa. El POS regresó automáticamente a modo En Línea.",
+          });
+        } else {
+          toast({
+            title: "Conexión Restablecida 🌐",
+            description:
+              sess && (sess.dtes || []).length > 0
+                ? `Ya estás en línea. Tienes ${sess.dtes.length} DTE(s) emitidos en contingencia pendientes de transmitir en Contabilidad.`
+                : "La red está activa. Sincronizando ventas pendientes...",
+          });
+        }
         triggerOfflineSync();
       };
 
@@ -1773,7 +1813,7 @@ export default function BillingPage() {
         toast({
           variant: "destructive",
           title: "Modo Contingencia MH Activado ⚠️",
-          description: "Sin conexión a internet. Los DTE se emitirán en Modelo Diferido (Contingencia) para no detener la caja."
+          description: "Sin conexión a internet. Puedes facturar en Modelo Diferido y consultar existencias locales en 'Existencias (Offline)'.",
         });
       };
 
@@ -3545,6 +3585,36 @@ export default function BillingPage() {
   const addToCart = (product: any, initialFractionValue: string = '1/1') => {
     const opts = getFractionOptionsForSku(product.sku || '');
     const fracOpt = opts.find(f => f.value === initialFractionValue) || opts[0];
+
+    // Validación automática de existencia en bodega/sala activa (excepto servicios)
+    const isServiceItem = Boolean(product?.is_service);
+    if (!isServiceItem && product.quantity !== undefined && product.quantity !== null) {
+      const availableStock = Number(product.quantity) || 0;
+      if (availableStock <= 0) {
+        toast({
+          variant: 'destructive',
+          title: 'Sin existencia disponible',
+          description: `No se puede agregar [${product.sku}] ${product.name} a la factura por falta de existencia (Stock: 0). Puedes usar "Pedir a Bodega".`,
+        });
+        return;
+      }
+      // Calcular consumo actual ya en el carrito para ese SKU (incluyendo fracciones)
+      const currentSkuUnitsInCart = cart.reduce((acc, it: any) => {
+        if (String(it.sku || '').toUpperCase() !== String(product.sku || '').toUpperCase()) return acc;
+        const factor = Number(it.fractionFactor || 1);
+        return acc + (Number(it.quantity) || 0) * factor;
+      }, 0);
+      const nextRequiredUnits = currentSkuUnitsInCart + Number(fracOpt.factor || 1);
+      if (nextRequiredUnits > availableStock + 0.0001) {
+        toast({
+          variant: 'destructive',
+          title: 'Existencia insuficiente',
+          description: `Solo hay ${availableStock} unidad(es) disponibles de [${product.sku}] ${product.name} en tu bodega/sala actual.`,
+        });
+        return;
+      }
+    }
+
     setCart(prev => {
       const cartItemId = fracOpt.value === '1/1' ? product.id : `${product.id}__frac_${fracOpt.value}`;
       const existing = prev.find(item => item.id === cartItemId);
@@ -3577,6 +3647,7 @@ export default function BillingPage() {
         return prev.map(item => item.id === cartItemId ? {
           ...item,
           quantity: Number(item.quantity || 0) + 1,
+          availableStock: product.quantity !== undefined ? Number(product.quantity) : (item as any).availableStock,
           price: effectivePrice,
           originalPrice: basePrice,
           baseUnitPrice: discountedBasePrice,
@@ -3595,6 +3666,7 @@ export default function BillingPage() {
         price: effectivePrice || 0,
         originalPrice: basePrice,
         baseUnitPrice: discountedBasePrice,
+        availableStock: product.quantity !== undefined ? Number(product.quantity) : undefined,
         quantity: 1,
         fractionText: fracOpt.value,
         fractionFactor: fracOpt.factor,
@@ -3701,6 +3773,22 @@ export default function BillingPage() {
 
   const updateCartQuantity = (id: string, qty: number | string) => {
     const numQty = typeof qty === 'string' ? (qty === '' ? '' : parseFloat(qty)) : qty;
+    if (numQty !== '' && Number(numQty) > 0) {
+      const targetItem: any = cart.find(i => i.id === id);
+      const avail = targetItem?.availableStock;
+      if (typeof avail === 'number') {
+        const factor = Number(targetItem?.fractionFactor || 1);
+        const required = Number(numQty) * factor;
+        if (required > avail + 0.0001) {
+          toast({
+            variant: 'destructive',
+            title: 'Existencia insuficiente',
+            description: `Solo hay ${avail} unidad(es) disponibles de ${targetItem?.name || targetItem?.sku} en esta bodega/sala.`,
+          });
+          return;
+        }
+      }
+    }
     setCart(prev => prev.map(item => item.id === id ? { ...item, quantity: (numQty === '' ? '' : (numQty || 0)) as any } : item));
   };
 
@@ -3975,9 +4063,10 @@ export default function BillingPage() {
           .then(() => {});
       }
 
-      // --- RUTA DE CONTINGENCIA MH (MODELO DIFERIDO) SI NO HAY RED O MODO CONTINGENCIA ESTÁ ACTIVO ---
+      // --- RUTA DE CONTINGENCIA MH (MODELO DIFERIDO) SI NO HAY RED O HAY CONTINGENCIA MANUAL ACTIVA ---
+      const isManualContingency = Boolean(activeContingency && activeContingency.tipoContingencia !== 3);
       const isInContingencyFlow =
-        (typeof window !== 'undefined' && !navigator.onLine) || Boolean(activeContingency);
+        (typeof window !== 'undefined' && !navigator.onLine) || isManualContingency;
       if (isInContingencyFlow) {
         const contCode: MhContingencyCode = activeContingency?.tipoContingencia || 3;
         const contReason =
@@ -5794,9 +5883,21 @@ export default function BillingPage() {
             )}
           </div>
 
-          {/* Indicador de Conectividad, Modo Contingencia MH y Cola Offline */}
-          <div className="flex items-center gap-2">
-            {!isOnline || activeContingency ? (
+          {/* Indicador de Conectividad, Modo Contingencia MH, Existencias Offline y Cola */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={openOfflineStockViewer}
+              className="h-8 px-2.5 flex items-center gap-1.5 text-[11px] font-bold rounded-lg border-indigo-500/35 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20"
+              title="Consultar existencias de todas las bodegas y pasillos (funciona incluso sin internet)"
+            >
+              <Package size={13} />
+              <span>Existencias{!isOnline ? ' (Offline)' : ''}</span>
+            </Button>
+
+            {!isOnline || (activeContingency && activeContingency.tipoContingencia !== 3) ? (
               <Button
                 type="button"
                 size="sm"
@@ -5809,6 +5910,18 @@ export default function BillingPage() {
                 <span>
                   CONTINGENCIA MH ({activeContingency?.dtes?.length || offlineQueue.length} DTE)
                 </span>
+              </Button>
+            ) : activeContingency && (activeContingency.dtes?.length || 0) > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setIsContingencyDialogOpen(true)}
+                className="h-8 px-2.5 flex items-center gap-1.5 text-[11px] font-bold rounded-lg border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25"
+                title="Ya estás en línea · Tienes DTEs de contingencia pendientes de transmitir a Hacienda"
+              >
+                <Wifi size={13} className="text-emerald-500" />
+                <span>En Línea · {activeContingency.dtes.length} DTE Contingencia</span>
               </Button>
             ) : offlineQueue.length > 0 ? (
               <Button
@@ -6310,61 +6423,98 @@ export default function BillingPage() {
                       />
                       {inventory.length > 0 && searchTerm.trim() !== '' && (
                         <div className="absolute left-0 right-0 mt-1.5 bg-popover border border-border shadow-2xl z-50 max-h-64 overflow-y-auto no-scrollbar rounded-xl divide-y divide-border/50">
-                          {inventory.map((p) => (
+                          {inventory.map((p) => {
+                            const outOfStock = !p.is_service && (Number(p.quantity) || 0) <= 0;
+                            return (
                             <div
                               key={p.id}
-                              className="px-3.5 py-2.5 hover:bg-muted/60 flex justify-between items-center gap-3 transition-colors"
+                              className={`px-3.5 py-2.5 flex justify-between items-center gap-3 transition-colors ${
+                                outOfStock ? 'bg-rose-500/[0.04] opacity-80' : 'hover:bg-muted/60'
+                              }`}
                             >
                               <div
                                 onClick={() => {
                                   addToCart(p, '1/1');
-                                  setSearchTerm('');
-                                  setInventory([]);
+                                  if (!outOfStock) {
+                                    setSearchTerm('');
+                                    setInventory([]);
+                                  }
                                 }}
                                 className="flex flex-col gap-0.5 flex-1 min-w-0 cursor-pointer"
                               >
-                                <span className="text-xs font-bold text-foreground truncate">{p.name}</span>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-xs font-bold text-foreground truncate">{p.name}</span>
+                                  {outOfStock && (
+                                    <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-rose-600/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 shrink-0">
+                                      Sin existencia (0)
+                                    </span>
+                                  )}
+                                </div>
                                 <span className="text-[10px] text-muted-foreground font-mono">
                                   SKU: {p.sku} {p.category ? `· ${p.category}` : ''} · Stock: {p.quantity}
                                 </span>
                               </div>
                               <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                                {getFractionOptionsForSku(p.sku || '').length > 1 && (
-                                  <Select
-                                    value="1/1"
-                                    onValueChange={(fracVal) => {
-                                      addToCart(p, fracVal);
+                                {outOfStock ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const destId = activeStation?.warehouse_id || warehouses[0]?.id || '';
+                                      const otherWh = warehouses.find((w) => w.id !== destId);
+                                      setQtDestWh(destId);
+                                      if (otherWh) setQtOriginWh(otherWh.id);
+                                      setQtSku(p.sku);
+                                      setQtSkuSearch(p.sku);
+                                      setQtPriority('URGENTE');
+                                      setIsQuickTransferOpen(true);
                                       setSearchTerm('');
                                       setInventory([]);
                                     }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-[10.5px] font-bold"
                                   >
-                                    <SelectTrigger className="h-7 px-2 text-[10px] font-bold rounded-lg bg-indigo-500/10 border-indigo-500/30 text-indigo-600 dark:text-indigo-300 w-[120px]">
-                                      <SelectValue placeholder="Fracción" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      {getFractionOptionsForSku(p.sku || '').map(fOpt => (
-                                        <SelectItem key={fOpt.value} value={fOpt.value} className="text-xs">
-                                          {fOpt.shortLabel}
-                                        </SelectItem>
-                                      ))}
-                                    </SelectContent>
-                                  </Select>
+                                    Pedir a Bodega
+                                  </button>
+                                ) : (
+                                  <>
+                                    {getFractionOptionsForSku(p.sku || '').length > 1 && (
+                                      <Select
+                                        value="1/1"
+                                        onValueChange={(fracVal) => {
+                                          addToCart(p, fracVal);
+                                          setSearchTerm('');
+                                          setInventory([]);
+                                        }}
+                                      >
+                                        <SelectTrigger className="h-7 px-2 text-[10px] font-bold rounded-lg bg-indigo-500/10 border-indigo-500/30 text-indigo-600 dark:text-indigo-300 w-[120px]">
+                                          <SelectValue placeholder="Fracción" />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                          {getFractionOptionsForSku(p.sku || '').map(fOpt => (
+                                            <SelectItem key={fOpt.value} value={fOpt.value} className="text-xs">
+                                              {fOpt.shortLabel}
+                                            </SelectItem>
+                                          ))}
+                                        </SelectContent>
+                                      </Select>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        addToCart(p, '1/1');
+                                        setSearchTerm('');
+                                        setInventory([]);
+                                      }}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold font-mono"
+                                    >
+                                      <span>${p.price.toFixed(2)}</span>
+                                      <Plus size={12} />
+                                    </button>
+                                  </>
                                 )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    addToCart(p, '1/1');
-                                    setSearchTerm('');
-                                    setInventory([]);
-                                  }}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold font-mono"
-                                >
-                                  <span>${p.price.toFixed(2)}</span>
-                                  <Plus size={12} />
-                                </button>
                               </div>
                             </div>
-                          ))}
+                          );
+                          })}
                         </div>
                       )}
                     </div>
@@ -7115,6 +7265,150 @@ export default function BillingPage() {
                   >
                     {sendingQuickTransfer ? <Loader2 size={12} className="animate-spin" /> : null}
                     Enviar Solicitud a Bodega
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+
+            {/* VISOR INSTANTÁNEO DE EXISTENCIAS POR BODEGA (100% FUNCIONAL SIN INTERNET) */}
+            <Dialog open={isOfflineStockViewerOpen} onOpenChange={setIsOfflineStockViewerOpen}>
+              <DialogContent className="sm:max-w-2xl rounded-2xl max-h-[88dvh] flex flex-col overflow-hidden p-0 gap-0">
+                <DialogHeader className="px-5 pt-4 pb-3 border-b border-border/60 shrink-0">
+                  <div className="flex items-center justify-between gap-2 pr-6">
+                    <div>
+                      <DialogTitle className="text-sm font-black flex items-center gap-2">
+                        <Package size={16} className="text-indigo-500" />
+                        Consulta Rápida de Existencias {!isOnline ? '(Modo Sin Internet ⚡)' : '(Respaldo Local Activo)'}
+                      </DialogTitle>
+                      <DialogDescription className="text-[11px] mt-0.5">
+                        {offlineStockSnapshot.products.length} producto(s) disponibles localmente
+                        {offlineStockSnapshot.timestamp
+                          ? ` · Última sincronización: ${new Date(offlineStockSnapshot.timestamp).toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit' })}`
+                          : ''}
+                        . Las ventas en contingencia descuentan este saldo en tiempo real.
+                      </DialogDescription>
+                    </div>
+                  </div>
+                </DialogHeader>
+
+                <div className="px-5 py-3 border-b border-border/50 bg-muted/20 shrink-0">
+                  <div className="relative">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      value={offlineStockSearch}
+                      onChange={(e) => setOfflineStockSearch(e.target.value)}
+                      placeholder="Buscar por SKU, nombre, categoría o pasillo..."
+                      className="h-9 pl-9 pr-8 text-xs rounded-xl"
+                      autoFocus
+                    />
+                    {offlineStockSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setOfflineStockSearch('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-border/50">
+                  {(() => {
+                    const q = offlineStockSearch.trim().toLowerCase();
+                    const list = (offlineStockSnapshot.products || [])
+                      .filter((p: any) => {
+                        if (!q) return true;
+                        return (
+                          String(p.sku || '').toLowerCase().includes(q) ||
+                          String(p.name || '').toLowerCase().includes(q) ||
+                          String(p.category || '').toLowerCase().includes(q) ||
+                          String(p.location || '').toLowerCase().includes(q)
+                        );
+                      })
+                      .slice(0, 120);
+
+                    if (list.length === 0) {
+                      return (
+                        <div className="p-8 text-center text-xs text-muted-foreground">
+                          No hay productos que coincidan en la copia local de existencias.
+                        </div>
+                      );
+                    }
+
+                    return list.map((p: any) => {
+                      const totalQty = Number(p.quantity || 0);
+                      const whEntries =
+                        p.bodegas && typeof p.bodegas === 'object'
+                          ? Object.entries(p.bodegas as Record<string, number>)
+                          : [];
+                      return (
+                        <div key={p.sku} className="px-5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-muted/30">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[10.5px] font-mono font-black text-indigo-600 dark:text-indigo-400">
+                                {p.sku}
+                              </span>
+                              <span className="text-xs font-bold text-foreground truncate">{p.name}</span>
+                              {p.location && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-mono">
+                                  📍 {p.location}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                              {whEntries.length > 0 ? (
+                                whEntries.map(([whName, qty]) => (
+                                  <span
+                                    key={whName}
+                                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                                      Number(qty) > 0
+                                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                        : 'border-border bg-muted/40 text-muted-foreground'
+                                    }`}
+                                  >
+                                    {whName}: <strong className="font-mono">{Number(qty)}</strong>
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="text-[10px] text-muted-foreground">
+                                  Existencia local: <strong className="font-mono">{totalQty}</strong>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-xs font-mono font-black text-foreground">
+                              ${Number(p.price || 0).toFixed(2)}
+                            </span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={!p.is_service && totalQty <= 0}
+                              onClick={() => {
+                                addToCart(p, '1/1');
+                                setIsOfflineStockViewerOpen(false);
+                              }}
+                              className="h-7 px-2.5 text-[10.5px] font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-40"
+                            >
+                              {!p.is_service && totalQty <= 0 ? 'Agotado' : '+ Facturar'}
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+
+                <DialogFooter className="px-5 py-2.5 border-t border-border/60 bg-muted/20 shrink-0 flex flex-row justify-between items-center">
+                  <span className="text-[10.5px] text-muted-foreground">
+                    {!isOnline
+                      ? '⚡ Trabajando sin conexión — los cambios se sincronizarán al volver la señal.'
+                      : '✓ Copia sincronizada para contingencias.'}
+                  </span>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setIsOfflineStockViewerOpen(false)} className="h-8 rounded-xl text-xs">
+                    Cerrar
                   </Button>
                 </DialogFooter>
               </DialogContent>

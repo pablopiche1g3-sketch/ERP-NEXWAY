@@ -242,6 +242,9 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
         setBranchId(null);
         setAssignedWarehouseId(null);
         setPermissions(null);
+        try {
+          localStorage.removeItem('nexway_offline_profile_cache');
+        } catch {}
         setLoading(false);
         return;
       }
@@ -249,8 +252,19 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
       const cleanEmail = currentUser.email?.trim().toLowerCase() || '';
       const userIsAdmin = isAdminEmail(cleanEmail);
 
-      // Cargar rol desde Supabase profiles
+      // Cargar rol desde Supabase profiles (con respaldo seguro de perfil no-sensible si no hay red)
       let currentRole = userIsAdmin ? 'admin' : 'pedidos';
+      let cachedProfile: any = null;
+      try {
+        const rawCached = localStorage.getItem('nexway_offline_profile_cache');
+        if (rawCached) {
+          const parsed = JSON.parse(rawCached);
+          if (parsed && parsed.userId === currentUser.id) {
+            cachedProfile = parsed;
+            if (!userIsAdmin && parsed.role) currentRole = parsed.role;
+          }
+        }
+      } catch {}
 
       try {
         const { data: profile, error } = await supabase
@@ -279,6 +293,21 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
             setCashRegisterId(effectiveStationId);
             setAssignedWarehouseId(effectiveWarehouseId);
             setPermissions(profile.permissions || {});
+
+            // Guardar metadatos no-sensibles del perfil para operar /billing y /logistica si se corta el internet
+            try {
+              localStorage.setItem(
+                'nexway_offline_profile_cache',
+                JSON.stringify({
+                  userId: currentUser.id,
+                  role: currentRole,
+                  branchId: effectiveBranchId,
+                  cashRegisterId: effectiveStationId,
+                  assignedWarehouseId: effectiveWarehouseId,
+                  permissions: profile.permissions || {},
+                })
+              );
+            } catch {}
             
             // Si el usuario no tiene llave multi-sucursal (solo Admin/Gerencia/Encargado), forzar estrictamente su sucursal asignada
             const multiBranchAllowed = canViewAllBranches(profile.role, profile.permissions);
@@ -298,9 +327,20 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
             email: cleanEmail,
             role: currentRole
           });
+        } else if (cachedProfile && mounted) {
+          setBranchId(cachedProfile.branchId || null);
+          setCashRegisterId(cachedProfile.cashRegisterId || null);
+          setAssignedWarehouseId(cachedProfile.assignedWarehouseId || null);
+          setPermissions(cachedProfile.permissions || {});
         }
       } catch (err) {
         console.error("Error cargando perfil de Supabase:", err);
+        if (cachedProfile && mounted) {
+          setBranchId(cachedProfile.branchId || null);
+          setCashRegisterId(cachedProfile.cashRegisterId || null);
+          setAssignedWarehouseId(cachedProfile.assignedWarehouseId || null);
+          setPermissions(cachedProfile.permissions || {});
+        }
       }
 
       if (mounted) {
