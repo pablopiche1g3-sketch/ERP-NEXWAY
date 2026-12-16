@@ -170,7 +170,10 @@ export default function AccountingPage() {
         invRes,
         journalRes,
         linesRes,
-        bRes
+        bRes,
+        instProjRes,
+        instSalesRes,
+        instPurchRes
       ] = await Promise.all([
         supabase.from('customers').select('id, name, nit, nrc'),
         supabase.from('suppliers').select('id, name, nit, nrc'),
@@ -179,7 +182,10 @@ export default function AccountingPage() {
         supabase.from('inventory').select('sku, name, category, price'),
         supabase.from('journal').select('*').order('created_at', { ascending: false }).limit(500),
         supabase.from('journal_lines').select('*').limit(1000),
-        supabase.from('branches').select('*')
+        supabase.from('branches').select('*'),
+        supabase.from('institutional_projects').select('*').order('created_at', { ascending: false }).limit(200),
+        supabase.from('institutional_sales').select('*').order('created_at', { ascending: false }).limit(300),
+        supabase.from('institutional_purchases').select('*').order('created_at', { ascending: false }).limit(300)
       ]);
 
       const custData = custRes.data || [];
@@ -267,9 +273,45 @@ export default function AccountingPage() {
         setExpenses(mappedJournal.filter(j => j.type === 'Egreso'));
       }
 
-      setInstSales([]);
-      setInstPurchases([]);
-      setInstProjects([]);
+      setInstProjects(
+        (instProjRes?.data || []).map((p: any) => ({
+          id: p.id,
+          name: p.name,
+          purchaseOrder: p.purchase_order,
+          totalBudget: parseFloat(p.total_budget) || 0,
+          customerName: p.customer_name || 'Cliente Institucional',
+          items: Array.isArray(p.items) ? p.items : [],
+          status: p.status || 'EN CURSO',
+          createdAt: p.created_at,
+        }))
+      );
+      setInstSales(
+        (instSalesRes?.data || []).map((s: any) => ({
+          id: s.id,
+          projectId: s.project_id,
+          docNumber: s.doc_number,
+          total: parseFloat(s.total) || 0,
+          date: s.date,
+          items: s.items,
+          cartItems: Array.isArray(s.cart_items) ? s.cart_items : [],
+          concept: s.concept,
+          customerName: s.customer_name,
+          status: s.status || 'COMPLETADA',
+          timestamp: s.created_at,
+        }))
+      );
+      setInstPurchases(
+        (instPurchRes?.data || []).map((p: any) => ({
+          id: p.id,
+          projectId: p.project_id,
+          supplier: p.supplier,
+          docNumber: p.doc_number,
+          items: Array.isArray(p.items) ? p.items : [],
+          total: parseFloat(p.total) || 0,
+          date: p.date,
+          timestamp: p.created_at,
+        }))
+      );
 
       setBranches(bRes.data || []);
       setCostCenters([]);
@@ -284,9 +326,25 @@ export default function AccountingPage() {
     }
   };
 
-  // Cargar datos en el montaje
+  // Cargar datos en el montaje + escuchar actualizaciones de Institucional y botón global Actualizar
   useEffect(() => {
     loadAccountingData();
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const ch = (params.get('channel') || '').toLowerCase();
+      if (ch === 'institucional' || ch === 'estandar' || ch === 'consolidado') {
+        setSelectedChannel(ch);
+      }
+    }
+    const onRefresh = () => {
+      void loadAccountingData();
+    };
+    window.addEventListener('nexway:institutional-updated', onRefresh);
+    window.addEventListener('nexway:global-refresh', onRefresh);
+    return () => {
+      window.removeEventListener('nexway:institutional-updated', onRefresh);
+      window.removeEventListener('nexway:global-refresh', onRefresh);
+    };
   }, []);
 
   // Ajustes de Contabilidad Modular
@@ -656,27 +714,33 @@ export default function AccountingPage() {
     if (!instProjects) return [];
     return instProjects.map(p => {
       const budget = p.totalBudget || 0;
-      
+      const billed = instSales
+        ?.filter(s => s.projectId === p.id && s.status !== 'CANCELADA')
+        .reduce((acc, s) => acc + (s.total || 0), 0) || 0;
+
       // Sumar los costos reales cargados a este proyecto en compras institucionales
       const directCosts = instPurchases
         ?.filter(purch => purch.projectId === p.id)
         .reduce((acc, purch) => acc + (purch.total || 0), 0) || 0;
 
-      const netProfit = budget - directCosts;
+      const revenueRef = billed > 0 ? billed : budget;
+      const netProfit = revenueRef - directCosts;
       const roi = directCosts > 0 ? (netProfit / directCosts) * 100 : 0;
 
       return {
         id: p.id,
         name: p.name,
+        purchaseOrder: p.purchaseOrder || '',
         customerName: p.customerName || 'Cliente Institucional',
         budget,
+        billed,
         directCosts,
         netProfit,
         roi,
         status: p.status
       };
     });
-  }, [instProjects, instPurchases]);
+  }, [instProjects, instSales, instPurchases]);
 
   // --- BASE DE DATOS Y FLUJOS CONTABLES GENERALES ---
   const getPeriodKeyFromDate = (dateLike?: string | Date | null) => {
