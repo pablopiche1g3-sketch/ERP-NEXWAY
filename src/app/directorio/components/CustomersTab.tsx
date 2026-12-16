@@ -257,6 +257,12 @@ export default function CustomersTab() {
   useEffect(() => {
     loadCustomersData();
     loadPriceLists();
+    const onGlobalRefresh = () => {
+      void loadCustomersData();
+      void loadPriceLists();
+    };
+    window.addEventListener('nexway:global-refresh', onGlobalRefresh);
+    return () => window.removeEventListener('nexway:global-refresh', onGlobalRefresh);
   }, []);
 
   useEffect(() => {

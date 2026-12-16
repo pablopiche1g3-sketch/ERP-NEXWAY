@@ -1,9 +1,10 @@
 "use client"
 
 import * as React from "react"
-import { usePathname } from "next/navigation"
-import { Moon, Sun, Palette, Building2, Sparkles, Check, Monitor, Inbox, Type, MessageSquare } from "lucide-react"
+import { usePathname, useRouter } from "next/navigation"
+import { Moon, Sun, Palette, Building2, Sparkles, Check, Monitor, Inbox, Type, MessageSquare, RefreshCw } from "lucide-react"
 import { useTheme } from "next-themes"
+import { useToast } from "@/hooks/use-toast"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -130,10 +131,34 @@ function resolveModuleContext(pathname: string): {
 
 export function ModeToggle() {
   const pathname = usePathname()
+  const router = useRouter()
+  const { toast } = useToast()
   const { theme, setTheme } = useTheme()
   const { uiStyle, setUiStyle } = useUiStyle()
   const inbox = useInboxOptional()
+  const [refreshing, setRefreshing] = React.useState(false)
   const moduleCtx = React.useMemo(() => resolveModuleContext(pathname || "/"), [pathname])
+
+  const handleGlobalRefresh = () => {
+    if (refreshing) return
+    setRefreshing(true)
+    try {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("nexway:global-refresh"))
+        window.dispatchEvent(new Event("nexway:inventory-updated"))
+        window.dispatchEvent(new Event("nexway:procurement-updated"))
+        window.dispatchEvent(new Event("nexway:orders-updated"))
+        window.dispatchEvent(new Event("nexway:bms-sync"))
+      }
+      router.refresh()
+      toast({
+        title: "Información actualizada ✓",
+        description: `Se sincronizaron los datos más recientes de ${moduleCtx.shortName}.`,
+      })
+    } finally {
+      setTimeout(() => setRefreshing(false), 750)
+    }
+  }
   const moduleThreadCount = inbox
     ? inbox.getEntityThreadCount(moduleCtx.entityType, moduleCtx.entityId)
     : 0
@@ -145,7 +170,19 @@ export function ModeToggle() {
   const hasApproval = (inbox?.approvalsPendingCount || 0) > 0
 
   return (
-    <div className="inline-flex items-center gap-2 shrink-0">
+    <div className="inline-flex items-center gap-1.5 sm:gap-2 shrink-0">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={handleGlobalRefresh}
+        disabled={refreshing}
+        title={`Actualizar datos de ${moduleCtx.entityLabel}`}
+        className="h-9 rounded-full shadow-sm bg-background border-border hover:bg-accent text-foreground gap-1.5 px-2.5 sm:px-3 text-xs font-bold transition-all"
+      >
+        <RefreshCw className={`h-[0.95rem] w-[0.95rem] shrink-0 text-emerald-600 dark:text-emerald-400 ${refreshing ? "animate-spin" : ""}`} />
+        <span className="hidden md:inline">Actualizar</span>
+      </Button>
       {inbox && (
         <Button
           type="button"

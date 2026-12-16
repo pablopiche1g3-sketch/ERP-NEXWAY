@@ -335,8 +335,18 @@ export default function OrdersTab({ onReceiveToPurchase, onImportDteToPurchase }
     const onStandbyUpdated = () => {
       loadStandbyCatalog().then(setStandbyCatalog).catch(() => {});
     };
+    const onOrdersOrGlobalRefresh = () => {
+      void loadInitialData();
+      loadStandbyCatalog().then(setStandbyCatalog).catch(() => {});
+    };
     window.addEventListener('nexway:standby-catalog-updated', onStandbyUpdated);
-    return () => window.removeEventListener('nexway:standby-catalog-updated', onStandbyUpdated);
+    window.addEventListener('nexway:orders-updated', onOrdersOrGlobalRefresh);
+    window.addEventListener('nexway:global-refresh', onOrdersOrGlobalRefresh);
+    return () => {
+      window.removeEventListener('nexway:standby-catalog-updated', onStandbyUpdated);
+      window.removeEventListener('nexway:orders-updated', onOrdersOrGlobalRefresh);
+      window.removeEventListener('nexway:global-refresh', onOrdersOrGlobalRefresh);
+    };
   }, []);
 
   const handleAddStandbyItemsToOrder = (items: StandbyCatalogItem[]) => {

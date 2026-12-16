@@ -301,6 +301,28 @@ export async function addRequisitionItem(
   };
 
   try {
+    // Validación anti-duplicado en servidor: evitar 2 líneas abiertas del mismo SKU en la misma área
+    const { data: dupCheck, error: dupErr } = await supabase
+      .from('purchase_requisition_items')
+      .select('id, status, linked_po_number')
+      .eq('origin_area', input.originArea)
+      .eq('product_sku', cleanSku)
+      .in('status', ['PENDIENTE', 'EN_OC', 'ENVIADA'])
+      .limit(1);
+
+    if (dupErr && isMissingRelationError(dupErr)) {
+      throw dupErr;
+    }
+    if (!dupErr && Array.isArray(dupCheck) && dupCheck.length > 0) {
+      const existing = dupCheck[0];
+      return {
+        ok: false,
+        error: `${cleanSku} ya está registrado en la Hoja de Pedido (${existing.status}${
+          existing.linked_po_number ? ` · ${existing.linked_po_number}` : ''
+        }).`,
+      };
+    }
+
     // Buscar o crear hoja ABIERTA del área
     const { data: openReq, error: reqQueryErr } = await supabase
       .from('purchase_requisitions')
@@ -370,6 +392,18 @@ export async function addRequisitionItem(
     }
     // Fallback automático a system_config mientras se ejecuta el SQL en Supabase
     const list = await loadFallbackRequisitionItems();
+    const existingFallback = list.find(
+      (it) =>
+        it.origin_area === input.originArea &&
+        String(it.product_sku || '').trim().toUpperCase() === cleanSku &&
+        ['PENDIENTE', 'EN_OC', 'ENVIADA'].includes(it.status)
+    );
+    if (existingFallback) {
+      return {
+        ok: false,
+        error: `${cleanSku} ya está en la Hoja de Pedido (${existingFallback.status}).`,
+      };
+    }
     await saveFallbackRequisitionItems([newItem, ...list]);
     notifyProcurementUpdated();
     return { ok: true, item: newItem };
@@ -436,6 +470,77 @@ export async function deleteRequisitionItem(
     await saveFallbackRequisitionItems(next);
     notifyProcurementUpdated();
     return { ok: true };
+  }
+}
+
+/**
+ * Elimina automáticamente líneas PENDIENTES duplicadas (misma área + mismo SKU),
+ * conservando únicamente la más reciente.
+ */
+export async function deduplicatePendingRequisitionItems(): Promise<{ removed: number }> {
+  const all = await loadRequisitionItems();
+  const seen = new Set<string>();
+  const duplicateRows: RequisitionItemRecord[] = [];
+
+  all
+    .filter((r) => r.status === 'PENDIENTE')
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .forEach((r) => {
+      const k = `${r.origin_area}::${String(r.product_sku || '').trim().toUpperCase()}`;
+      if (seen.has(k)) {
+        duplicateRows.push(r);
+      } else {
+        seen.add(k);
+      }
+    });
+
+  if (duplicateRows.length === 0) return { removed: 0 };
+
+  let removed = 0;
+  for (const dup of duplicateRows) {
+    const res = await deleteRequisitionItem(dup.id, dup.origin_area);
+    if (res.ok) removed++;
+  }
+  return { removed };
+}
+
+/**
+ * Marca como RECIBIDA cualquier línea abierta (PENDIENTE / EN_OC / ENVIADA) en Hojas de Pedido
+ * cuyos SKUs acaban de ser ingresados en una compra cerrada (OC Rápida o compra directa).
+ */
+export async function markRequisitionItemsReceivedBySkus(skus: string[]): Promise<void> {
+  const cleanSkus = Array.from(
+    new Set((skus || []).map((s) => String(s || '').trim().toUpperCase()).filter(Boolean))
+  );
+  if (cleanSkus.length === 0) return;
+
+  try {
+    const { error } = await supabase
+      .from('purchase_requisition_items')
+      .update({ status: 'RECIBIDA' })
+      .in('product_sku', cleanSkus)
+      .in('status', ['PENDIENTE', 'EN_OC', 'ENVIADA']);
+    if (error && isMissingRelationError(error)) throw error;
+    notifyProcurementUpdated();
+  } catch (err: any) {
+    if (!isMissingRelationError(err)) return;
+    const list = await loadFallbackRequisitionItems();
+    const skuSet = new Set(cleanSkus);
+    let changed = false;
+    const next = list.map((it) => {
+      if (
+        skuSet.has(String(it.product_sku || '').trim().toUpperCase()) &&
+        ['PENDIENTE', 'EN_OC', 'ENVIADA'].includes(it.status)
+      ) {
+        changed = true;
+        return { ...it, status: 'RECIBIDA' as RequisitionLineStatus };
+      }
+      return it;
+    });
+    if (changed) {
+      await saveFallbackRequisitionItems(next);
+      notifyProcurementUpdated();
+    }
   }
 }
 

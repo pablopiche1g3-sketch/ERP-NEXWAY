@@ -54,7 +54,9 @@ import {
   RequisitionItemRecord,
   approvePurchaseOrderWithPin,
   createFormalPurchaseOrder,
+  deduplicatePendingRequisitionItems,
   deleteFormalPurchaseOrder,
+  deleteRequisitionItem,
   downloadFormalPoPdf,
   loadFormalPurchaseOrders,
   loadRequisitionItems,
@@ -117,7 +119,11 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
       void loadAll();
     };
     window.addEventListener(PROCUREMENT_UPDATED_EVENT, onUpd);
-    return () => window.removeEventListener(PROCUREMENT_UPDATED_EVENT, onUpd);
+    window.addEventListener('nexway:global-refresh', onUpd);
+    return () => {
+      window.removeEventListener(PROCUREMENT_UPDATED_EVENT, onUpd);
+      window.removeEventListener('nexway:global-refresh', onUpd);
+    };
   }, [loadAll]);
 
   // Agrupación de líneas PENDIENTES por Proveedor (Bodega lado a lado con Sala de Ventas)
@@ -159,6 +165,54 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
     return { pendingReqs, draftPos, readyToSend, sentOrPartial };
   }, [reqItems, pos]);
 
+  const duplicatePendingCount = useMemo(() => {
+    const seen = new Set<string>();
+    let dups = 0;
+    reqItems
+      .filter((r) => r.status === 'PENDIENTE')
+      .forEach((r) => {
+        const k = `${r.origin_area}::${String(r.product_sku || '').trim().toUpperCase()}`;
+        if (seen.has(k)) dups++;
+        else seen.add(k);
+      });
+    return dups;
+  }, [reqItems]);
+
+  const handleDeleteReqLine = async (it: RequisitionItemRecord) => {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`¿Borrar "${it.product_name}" [${it.product_sku}] de la Hoja de Pedido (${it.origin_area === 'BODEGA' ? 'Bodega' : 'Sala de Ventas'})?`)
+    ) {
+      return;
+    }
+    setBusyPoActionId(it.id);
+    try {
+      const res = await deleteRequisitionItem(it.id, it.origin_area);
+      if (!res.ok) {
+        toast({ variant: 'destructive', title: 'No se pudo borrar', description: res.error });
+        return;
+      }
+      toast({ title: 'Ítem eliminado de la Hoja de Pedido', description: `[${it.product_sku}] ${it.product_name}` });
+      await loadAll();
+    } finally {
+      setBusyPoActionId(null);
+    }
+  };
+
+  const handleCleanDuplicateReqs = async () => {
+    setBusyPoActionId('dedup');
+    try {
+      const { removed } = await deduplicatePendingRequisitionItems();
+      toast({
+        title: removed > 0 ? `${removed} duplicado(s) eliminados ✓` : 'Sin duplicados',
+        description: 'Tu Hoja de Pedido quedó limpia sin líneas repetidas.',
+      });
+      await loadAll();
+    } finally {
+      setBusyPoActionId(null);
+    }
+  };
+
   const handleGeneratePoForSupplier = async (
     group: {
       supplierName: string;
@@ -168,6 +222,7 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
     },
     scope: 'CONSOLIDADA' | 'BODEGA' | 'SALA_VENTAS'
   ) => {
+    if (busyPoActionId) return;
     const selectedLines =
       scope === 'BODEGA'
         ? group.bodega
@@ -176,6 +231,8 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
         : [...group.bodega, ...group.sala];
 
     if (selectedLines.length === 0) return;
+    setBusyPoActionId(`gen-${group.supplierName}`);
+    try {
 
     // Consolidar por SKU dejando explícito cuánto va para Bodega y cuánto para Sala de Ventas
     const skuMap = new Map<
@@ -254,6 +311,9 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
     });
     setActiveStepView('borradores');
     await loadAll();
+    } finally {
+      setBusyPoActionId(null);
+    }
   };
 
   const handleDeletePo = async (po: FormalPurchaseOrder) => {
@@ -564,6 +624,18 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
           </button>
         </div>
         <div className="flex items-center gap-2">
+          {duplicatePendingCount > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={handleCleanDuplicateReqs}
+              disabled={busyPoActionId === 'dedup'}
+              className="h-8 rounded-xl text-xs font-bold gap-1.5 border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20"
+            >
+              <Trash2 size={13} /> Limpiar {duplicatePendingCount} duplicado(s)
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"
@@ -673,9 +745,26 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                                     {it.presentation} · Stock: {it.current_stock} {it.note ? `· ${it.note}` : ''}
                                   </div>
                                 </div>
-                                <Badge variant="secondary" className="font-mono font-black shrink-0">
-                                  +{it.requested_qty}
-                                </Badge>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <Badge variant="secondary" className="font-mono font-black shrink-0">
+                                    +{it.requested_qty}
+                                  </Badge>
+                                  <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="ghost"
+                                    disabled={busyPoActionId === it.id}
+                                    onClick={() => handleDeleteReqLine(it)}
+                                    className="h-7 w-7 rounded-lg text-muted-foreground hover:text-rose-600 hover:bg-rose-500/10"
+                                    title="Borrar de la Hoja de Pedido"
+                                  >
+                                    {busyPoActionId === it.id ? (
+                                      <Loader2 size={12} className="animate-spin" />
+                                    ) : (
+                                      <Trash2 size={13} />
+                                    )}
+                                  </Button>
+                                </div>
                               </div>
                             ))}
                           </div>
@@ -702,9 +791,26 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                                     {it.presentation} · Stock: {it.current_stock} {it.note ? `· ${it.note}` : ''}
                                   </div>
                                 </div>
-                                <Badge variant="secondary" className="font-mono font-black shrink-0">
-                                  +{it.requested_qty}
-                                </Badge>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <Badge variant="secondary" className="font-mono font-black shrink-0">
+                                    +{it.requested_qty}
+                                  </Badge>
+                                  <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="ghost"
+                                    disabled={busyPoActionId === it.id}
+                                    onClick={() => handleDeleteReqLine(it)}
+                                    className="h-7 w-7 rounded-lg text-muted-foreground hover:text-rose-600 hover:bg-rose-500/10"
+                                    title="Borrar de la Hoja de Pedido"
+                                  >
+                                    {busyPoActionId === it.id ? (
+                                      <Loader2 size={12} className="animate-spin" />
+                                    ) : (
+                                      <Trash2 size={13} />
+                                    )}
+                                  </Button>
+                                </div>
                               </div>
                             ))}
                           </div>

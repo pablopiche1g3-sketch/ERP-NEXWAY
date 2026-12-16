@@ -263,6 +263,11 @@ export default function SuppliersTab() {
 
   useEffect(() => {
     loadSuppliersData();
+    const onGlobalRefresh = () => {
+      void loadSuppliersData();
+    };
+    window.addEventListener('nexway:global-refresh', onGlobalRefresh);
+    return () => window.removeEventListener('nexway:global-refresh', onGlobalRefresh);
   }, []);
 
   // Cargar historial de órdenes al abrir 360°

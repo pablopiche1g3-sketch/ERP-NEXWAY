@@ -145,7 +145,11 @@ export default function ProcurementRequisitionSheet({
       void loadAll();
     };
     window.addEventListener(PROCUREMENT_UPDATED_EVENT, onUpdated);
-    return () => window.removeEventListener(PROCUREMENT_UPDATED_EVENT, onUpdated);
+    window.addEventListener('nexway:global-refresh', onUpdated);
+    return () => {
+      window.removeEventListener(PROCUREMENT_UPDATED_EVENT, onUpdated);
+      window.removeEventListener('nexway:global-refresh', onUpdated);
+    };
   }, [loadAll]);
 
   const matchedProducts = useMemo(() => {
@@ -184,6 +188,7 @@ export default function ProcurementRequisitionSheet({
 
   const handleAddLine = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (!selectedProd) {
       toast({
         variant: 'destructive',

@@ -71,6 +71,7 @@ import {
   PROCUREMENT_UPDATED_EVENT,
   downloadFormalPoPdf,
   loadFormalPurchaseOrders,
+  markRequisitionItemsReceivedBySkus,
   recordPurchaseOrderReception,
 } from '@/lib/procurement-flow';
 
@@ -106,6 +107,8 @@ export default function PurchasesTab({
   const { toast } = useToast();
   const { auditSystem } = useBms();
   const [loading, setLoading] = useState(false);
+  const isSavingPurchaseRef = useRef(false);
+  const [linkedQuickOrderCode, setLinkedQuickOrderCode] = useState<string | null>(null);
   
   const [activeBranchId, setActiveBranchId] = useState<string | null>(() =>
     typeof window !== 'undefined' ? localStorage.getItem('active_branch_id') : null
@@ -163,9 +166,18 @@ export default function PurchasesTab({
     const onUpd = () => {
       void refreshOpenFormalPos();
     };
+    const onGlobalRefresh = () => {
+      void refreshOpenFormalPos();
+      void loadPurchasesData();
+      if (historyLoaded) void loadPurchasesHistory();
+    };
     window.addEventListener(PROCUREMENT_UPDATED_EVENT, onUpd);
-    return () => window.removeEventListener(PROCUREMENT_UPDATED_EVENT, onUpd);
-  }, []);
+    window.addEventListener('nexway:global-refresh', onGlobalRefresh);
+    return () => {
+      window.removeEventListener(PROCUREMENT_UPDATED_EVENT, onUpd);
+      window.removeEventListener('nexway:global-refresh', onGlobalRefresh);
+    };
+  }, [historyLoaded]);
 
   const applyFormalPoToForm = (po: FormalPurchaseOrder) => {
     setLinkedFormalPo(po);
@@ -629,6 +641,10 @@ export default function PurchasesTab({
     setActiveTab('registro');
     setEditingPurchaseId(null);
     setPedidoId(initialPurchaseOrder.code || '');
+    setLinkedQuickOrderCode(initialPurchaseOrder.code || null);
+    setDocNumber('');
+    setGenerationCode('');
+    setSelectedDteId('none');
 
     // Intentar empatar proveedor exacto por nombre
     const matchedSup = suppliers.find(
@@ -1423,6 +1439,9 @@ export default function PurchasesTab({
   };
 
   const savePurchase = async (status: 'PENDIENTE' | 'CERRADA') => {
+    // Bloqueo inmediato anti-doble-clic (evita duplicar factura, stock y kardex)
+    if (isSavingPurchaseRef.current || loading) return;
+
     if (purchaseItems.length === 0) {
       toast({ variant: "destructive", title: "Error", description: "No hay productos en la compra." });
       return;
@@ -1440,8 +1459,11 @@ export default function PurchasesTab({
       return;
     }
 
-    // REGLA DE RIGOR ("Cero Pedidos Verbales"): exigir OC Aprobada/Enviada al cerrar recepción (salvo excepción autorizada con PIN)
-    if (status === 'CERRADA' && !editingPurchaseId && !linkedFormalPo && !noPoOverrideAuth) {
+    // REGLA DE RIGOR ("Cero Pedidos Verbales"): exigir OC Formal, OC Rápida vinculada o excepción autorizada con PIN
+    const hasQuickOrderRef = Boolean(
+      linkedQuickOrderCode || (pedidoId && /^(OC|NEXBOT|PO)-/i.test(pedidoId.trim()))
+    );
+    if (status === 'CERRADA' && !editingPurchaseId && !linkedFormalPo && !hasQuickOrderRef && !noPoOverrideAuth) {
       toast({
         variant: 'destructive',
         title: 'Orden de Compra Obligatoria (De Rigor)',
@@ -1451,6 +1473,7 @@ export default function PurchasesTab({
       return;
     }
 
+    isSavingPurchaseRef.current = true;
     setLoading(true);
     try {
       const selectedSup = suppliers.find(s => s.name === supplierName);
@@ -1458,11 +1481,69 @@ export default function PurchasesTab({
 
       if (!selectedWh) {
         toast({ variant: 'destructive', title: 'Error', description: 'Bodega de destino no encontrada.' });
-        setLoading(false);
         return;
       }
 
       const fullDocumentNumber = [docNumber.trim(), generationCode.trim()].filter(Boolean).join(' | ');
+
+      // Validación anti-duplicado en Supabase antes de crear una compra nueva CERRADA
+      if (!editingPurchaseId && status === 'CERRADA') {
+        const cleanOrderId = (pedidoId || '').trim();
+        const cleanDoc = docNumber.trim();
+        const cleanGen = generationCode.trim();
+
+        if (cleanOrderId) {
+          const { data: dupOrder } = await supabase
+            .from('purchases')
+            .select('id, order_id, status')
+            .eq('order_id', cleanOrderId)
+            .eq('status', 'CERRADA')
+            .limit(1);
+          if (Array.isArray(dupOrder) && dupOrder.length > 0) {
+            toast({
+              variant: 'destructive',
+              title: 'Compra ya ingresada (Duplicado bloqueado)',
+              description: `La orden/pedido ${cleanOrderId} ya fue cerrada anteriormente. Se limpió el formulario para evitar duplicar stock.`,
+            });
+            setPurchaseItems([]);
+            setDocNumber('');
+            setGenerationCode('');
+            setLinkedQuickOrderCode(null);
+            setLinkedFormalPo(null);
+            const dp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+            setPedidoId(`ORD-${dp}-${Math.floor(1000 + Math.random() * 9000)}`);
+            return;
+          }
+        }
+
+        if (cleanDoc || cleanGen) {
+          let dupDocQuery = supabase
+            .from('purchases')
+            .select('id, document_number, order_id')
+            .eq('status', 'CERRADA')
+            .limit(20);
+          if (selectedSup?.id) {
+            dupDocQuery = dupDocQuery.eq('supplier_id', selectedSup.id);
+          }
+          const { data: recentClosed } = await dupDocQuery;
+          const dupDocHit = (recentClosed || []).find((r: any) => {
+            const existingDoc = String(r.document_number || '').trim().toUpperCase();
+            if (!existingDoc) return false;
+            if (fullDocumentNumber && existingDoc === fullDocumentNumber.toUpperCase()) return true;
+            if (cleanGen && existingDoc.includes(cleanGen.toUpperCase())) return true;
+            if (cleanDoc && existingDoc.split('|')[0].trim() === cleanDoc.toUpperCase()) return true;
+            return false;
+          });
+          if (dupDocHit) {
+            toast({
+              variant: 'destructive',
+              title: 'Factura duplicada bloqueada',
+              description: `El documento "${cleanDoc || cleanGen}" ya fue ingresado anteriormente (${dupDocHit.order_id}). No se volvió a sumar al inventario.`,
+            });
+            return;
+          }
+        }
+      }
       let purchaseIdToUse = editingPurchaseId;
 
       if (editingPurchaseId) {
@@ -1676,12 +1757,18 @@ export default function PurchasesTab({
         try {
           const purchasedSkuSet = new Set(purchaseItems.map(i => String(i.sku).trim().toUpperCase()));
 
-          if (pedidoId && pedidoId.trim()) {
+          const quickCodesToClose = Array.from(
+            new Set([pedidoId?.trim(), linkedQuickOrderCode?.trim()].filter(Boolean) as string[])
+          );
+          if (quickCodesToClose.length > 0) {
             await supabase
               .from('supplier_orders')
               .update({ status: 'RECIBIDA' })
-              .eq('code', pedidoId.trim());
+              .in('code', quickCodesToClose);
           }
+
+          // Cerrar también cualquier línea abierta en Hojas de Pedido cuyos SKUs acaban de entrar a inventario
+          await markRequisitionItemsReceivedBySkus(Array.from(purchasedSkuSet));
 
           // Cruce 3 Vías en Orden de Compra Formal (OC-YYYY-NNNN): actualizar cantidades recibidas, discrepancias y retención CXP
           if (linkedFormalPo && purchaseIdToUse) {
@@ -1827,9 +1914,12 @@ export default function PurchasesTab({
       setPurchaseItems([]);
       setDocNumber('');
       setGenerationCode('');
-      setEnteredBy('');
       setSupplierName('');
       setSelectedDteId('none');
+      setLinkedQuickOrderCode(null);
+      setLinkedFormalPo(null);
+      setNoPoOverrideAuth(null);
+      setDiscrepancyFlags({});
       setPaymentMethod('Efectivo');
       setCreditDays('');
       setEditingPurchaseId(null);
@@ -1839,13 +1929,19 @@ export default function PurchasesTab({
       if (historyLoaded) {
         await loadPurchasesHistory();
       }
-      // Refrescar el BMS de inmediato para que desaparezcan las alertas de stock / órdenes ya ingresadas
+      // Refrescar BMS, Órdenes Rápidas, Circuito e Inventario de inmediato
       auditSystem().catch(() => {});
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('nexway:inventory-updated'));
+        window.dispatchEvent(new Event('nexway:orders-updated'));
+        window.dispatchEvent(new Event(PROCUREMENT_UPDATED_EVENT));
+      }
 
     } catch (error: any) {
       console.error(error);
       toast({ variant: "destructive", title: "Error", description: error.message || "No se pudo procesar la compra." });
     } finally {
+      isSavingPurchaseRef.current = false;
       setLoading(false);
     }
   };

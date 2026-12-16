@@ -274,6 +274,12 @@ export default function TransfersTab() {
     resolveActiveOperator();
     loadPickingDrafts();
     loadStandbyExcludedSkuSet().then(setStandbyExcludedSkus).catch(() => {});
+    const onGlobalRefresh = () => {
+      void loadData();
+      void loadPickingDrafts();
+    };
+    window.addEventListener('nexway:global-refresh', onGlobalRefresh);
+    window.addEventListener('nexway:inventory-updated', onGlobalRefresh);
     if (typeof window !== 'undefined') {
       try {
         const rawDrivers = localStorage.getItem(RECENT_DRIVERS_STORAGE_KEY);
@@ -285,6 +291,10 @@ export default function TransfersTab() {
         }
       } catch {}
     }
+    return () => {
+      window.removeEventListener('nexway:global-refresh', onGlobalRefresh);
+      window.removeEventListener('nexway:inventory-updated', onGlobalRefresh);
+    };
   }, []);
 
   const rememberDriver = (driverName: string) => {

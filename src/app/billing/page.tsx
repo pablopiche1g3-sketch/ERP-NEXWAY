@@ -843,10 +843,92 @@ export default function BillingPage() {
   const [qtDestWh, setQtDestWh] = useState('');
   const [qtSku, setQtSku] = useState('');
   const [qtSkuSearch, setQtSkuSearch] = useState('');
+  const [qtCatalog, setQtCatalog] = useState<Array<{ sku: string; name: string; cost: number; originStock: number }>>([]);
+  const [qtLoadingCatalog, setQtLoadingCatalog] = useState(false);
+  const [qtSelectedProd, setQtSelectedProd] = useState<{ sku: string; name: string; cost: number; originStock: number } | null>(null);
   const [qtQty, setQtQty] = useState('1');
   const [qtNotes, setQtNotes] = useState('');
   const [qtPriority, setQtPriority] = useState<'URGENTE' | 'NORMAL'>('URGENTE');
   const [sendingQuickTransfer, setSendingQuickTransfer] = useState(false);
+
+  // Carga independiente del catálogo para el modal "Pedir a Bodega" (no depende del buscador principal del POS)
+  useEffect(() => {
+    if (!isQuickTransferOpen) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      setQtLoadingCatalog(true);
+      try {
+        const cleanTerm = qtSkuSearch.trim();
+        let invQuery = supabase
+          .from('inventory')
+          .select('sku, name, cost')
+          .order('name')
+          .limit(60);
+
+        if (cleanTerm) {
+          invQuery = invQuery.or(`sku.ilike.%${cleanTerm}%,name.ilike.%${cleanTerm}%`);
+        }
+
+        const { data: invRows, error } = await invQuery;
+        if (error) throw error;
+
+        const rows = invRows || [];
+        const stockMap: Record<string, number> = {};
+        if (rows.length > 0 && qtOriginWh) {
+          const skus = rows.map((r: any) => r.sku);
+          const { data: stRows } = await supabase
+            .from('inventory_stock')
+            .select('sku, quantity')
+            .eq('warehouse_id', qtOriginWh)
+            .in('sku', skus);
+          (stRows || []).forEach((s: any) => {
+            stockMap[s.sku] = Number(s.quantity || 0);
+          });
+        }
+
+        if (!active) return;
+        const mapped = rows.map((r: any) => ({
+          sku: String(r.sku || ''),
+          name: String(r.name || r.sku || ''),
+          cost: Number(r.cost || 0),
+          originStock: stockMap[r.sku] ?? 0,
+        }));
+        setQtCatalog(mapped);
+        if (qtSku) {
+          const hit = mapped.find((m) => m.sku === qtSku);
+          if (hit) setQtSelectedProd(hit);
+        }
+      } catch {
+        if (!active) return;
+        const offlineCat = getOfflineCatalog();
+        const originName = (offlineCat.warehouses || []).find((w: any) => w.id === qtOriginWh)?.name;
+        const q = qtSkuSearch.trim().toLowerCase();
+        const fallback = (offlineCat.products || [])
+          .filter((p: any) => {
+            if (!q) return true;
+            return (
+              String(p.sku || '').toLowerCase().includes(q) ||
+              String(p.name || '').toLowerCase().includes(q)
+            );
+          })
+          .slice(0, 60)
+          .map((p: any) => ({
+            sku: String(p.sku || ''),
+            name: String(p.name || p.sku || ''),
+            cost: Number(p.cost || 0),
+            originStock: originName ? Number(p.bodegas?.[originName] ?? 0) : Number(p.quantity || 0),
+          }));
+        setQtCatalog(fallback);
+      } finally {
+        if (active) setQtLoadingCatalog(false);
+      }
+    }, 200);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [isQuickTransferOpen, qtOriginWh, qtSkuSearch]);
 
   const handleSubmitQuickTransfer = async () => {
     const qtyNum = parseFloat(qtQty) || 0;
@@ -860,7 +942,10 @@ export default function BillingPage() {
     }
     setSendingQuickTransfer(true);
     try {
-      const prodObj = inventory.find(p => p.sku === qtSku);
+      const prodObj =
+        qtSelectedProd ||
+        qtCatalog.find((p) => p.sku === qtSku) ||
+        inventory.find((p) => p.sku === qtSku);
       const originWhObj = warehouses.find(w => w.id === qtOriginWh);
       const destWhObj = warehouses.find(w => w.id === qtDestWh);
       const originName = originWhObj?.name || 'Bodega Origen';
@@ -923,6 +1008,7 @@ export default function BillingPage() {
       });
       setIsQuickTransferOpen(false);
       setQtSku('');
+      setQtSelectedProd(null);
       setQtSkuSearch('');
       setQtQty('1');
       setQtNotes('');
@@ -2643,10 +2729,17 @@ export default function BillingPage() {
     }
   };
 
-  // Cargar datos al montar el componente
+  // Cargar datos al montar el componente + escuchar botón global Actualizar
   useEffect(() => {
     loadBillingData();
+    const onGlobalRefresh = () => {
+      void loadBillingData();
+    };
+    window.addEventListener('nexway:global-refresh', onGlobalRefresh);
+    return () => window.removeEventListener('nexway:global-refresh', onGlobalRefresh);
+  }, []);
 
+  useEffect(() => {
     // Restaurar estados desde sessionStorage
     if (typeof window !== 'undefined') {
       const storedCart = sessionStorage.getItem('bill_cart');
@@ -4903,6 +4996,24 @@ export default function BillingPage() {
   };
 
   const handleDayClosing = async () => {
+    // Regla estricta de Fondo Base: el fondo base configurado no debe cambiar (ni más ni menos)
+    const configuredBaseFloat = Number(cashConfig?.cashFloat || 0);
+    if (configuredBaseFloat > 0 && Math.abs(countedBaseFloat - configuredBaseFloat) >= 0.01) {
+      const diffBase = Number((countedBaseFloat - configuredBaseFloat).toFixed(2));
+      toast({
+        variant: 'destructive',
+        title:
+          diffBase > 0
+            ? '⚠️ No puedes poner más dinero del Fondo Base'
+            : '⚠️ No puedes poner menos dinero del Fondo Base',
+        description:
+          diffBase > 0
+            ? `El Fondo Base configurado es fijo ($${configuredBaseFloat.toFixed(2)}). Tienes +$${diffBase.toFixed(2)} de más en el Paso 1; ese excedente corresponde a Entrega de Efectivo (Paso 3).`
+            : `El Fondo Base configurado es fijo ($${configuredBaseFloat.toFixed(2)}). Faltan $${Math.abs(diffBase).toFixed(2)} para completar el fondo base antes de cerrar caja.`,
+      });
+      return;
+    }
+
     const hasDifference =
       Math.abs(cashDifference) > 0.009 ||
       Math.abs(cardDifference) > 0.009 ||
@@ -4954,7 +5065,7 @@ export default function BillingPage() {
         .from('daily_closings')
         .upsert({
           date: closingDateStr,
-          cash_float: countedBaseFloat || cashConfig?.cashFloat || 0,
+          cash_float: configuredBaseFloat > 0 ? configuredBaseFloat : (countedBaseFloat || 0),
           system_cash_sales: systemCashSales,
           physical_cash_found: totalPhysicalCash,
           expenses: totalExpenses,
@@ -6787,6 +6898,7 @@ export default function BillingPage() {
                   setQtNotes('');
                   setQtQty('1');
                   setQtSku('');
+                  setQtSelectedProd(null);
                   setQtPriority('URGENTE');
                 }
               }}
@@ -6826,49 +6938,117 @@ export default function BillingPage() {
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-[10px] font-bold uppercase text-muted-foreground">Buscar Producto (SKU o Nombre)</Label>
-                    <Input
-                      value={qtSkuSearch}
-                      onChange={(e) => setQtSkuSearch(e.target.value.toUpperCase())}
-                      placeholder="Escribe nombre o SKU para filtrar..."
-                      className="h-8 text-xs font-semibold uppercase"
-                    />
-                  </div>
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <div className="col-span-2">
-                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Producto Seleccionado *</Label>
-                      <Select value={qtSku} onValueChange={setQtSku}>
-                        <SelectTrigger className="h-8 text-xs mt-1"><SelectValue placeholder="Elegir producto..." /></SelectTrigger>
-                        <SelectContent className="max-h-48">
-                          {inventory
-                            .filter((p) => {
-                              const q = qtSkuSearch.trim().toLowerCase();
-                              if (!q) return true;
-                              return (
-                                String(p.sku || '').toLowerCase().includes(q) ||
-                                String(p.name || '').toLowerCase().includes(q)
-                              );
-                            })
-                            .slice(0, 120)
-                            .map(p => (
-                              <SelectItem key={p.sku} value={p.sku} className="text-xs">
-                                {p.sku} — {p.name}
-                              </SelectItem>
-                            ))}
-                        </SelectContent>
-                      </Select>
+                    <div className="flex items-center justify-between">
+                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">
+                        Buscar Producto (SKU o Nombre) *
+                      </Label>
+                      {qtLoadingCatalog && (
+                        <span className="text-[10px] text-indigo-500 font-bold flex items-center gap-1">
+                          <Loader2 size={10} className="animate-spin" /> Buscando...
+                        </span>
+                      )}
                     </div>
-                    <div>
-                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Cantidad *</Label>
+                    <div className="relative">
+                      <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
                       <Input
-                        type="number"
-                        min={1}
-                        step={1}
-                        value={qtQty}
-                        onChange={e => setQtQty(e.target.value)}
-                        className="h-8 text-xs font-mono font-bold mt-1"
+                        value={qtSkuSearch}
+                        onChange={(e) => setQtSkuSearch(e.target.value.toUpperCase())}
+                        placeholder="Escribe nombre o SKU del producto..."
+                        className="h-9 pl-8 pr-8 text-xs font-semibold uppercase rounded-xl"
                       />
+                      {qtSkuSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setQtSkuSearch('')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
                     </div>
+
+                    {/* Producto actualmente elegido */}
+                    {qtSku && (
+                      <div className="px-3 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-mono font-black text-emerald-700 dark:text-emerald-300">
+                            SELECCIONADO: {qtSku}
+                          </p>
+                          <p className="text-xs font-bold text-foreground truncate">
+                            {qtSelectedProd?.name || qtCatalog.find((p) => p.sku === qtSku)?.name || qtSku}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQtSku('');
+                            setQtSelectedProd(null);
+                          }}
+                          className="text-[10px] font-bold text-muted-foreground hover:text-rose-500 shrink-0"
+                        >
+                          Cambiar
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Listado táctil independiente del buscador del POS */}
+                    <div className="max-h-40 overflow-y-auto overscroll-contain rounded-xl border border-border bg-muted/20 divide-y divide-border/50">
+                      {qtLoadingCatalog && qtCatalog.length === 0 ? (
+                        <div className="p-4 text-center text-[11px] text-muted-foreground flex items-center justify-center gap-1.5">
+                          <Loader2 size={12} className="animate-spin" /> Cargando productos...
+                        </div>
+                      ) : qtCatalog.length === 0 ? (
+                        <div className="p-4 text-center text-[11px] text-muted-foreground">
+                          No se encontraron productos para “{qtSkuSearch || 'este filtro'}”.
+                        </div>
+                      ) : (
+                        qtCatalog.map((p) => {
+                          const isChosen = qtSku === p.sku;
+                          return (
+                            <button
+                              key={p.sku}
+                              type="button"
+                              onClick={() => {
+                                setQtSku(p.sku);
+                                setQtSelectedProd(p);
+                              }}
+                              className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors ${
+                                isChosen
+                                  ? 'bg-indigo-600/15 text-foreground'
+                                  : 'hover:bg-muted/60 text-foreground'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <span className="text-[10px] font-mono font-bold text-indigo-600 dark:text-indigo-400 block">
+                                  {p.sku}
+                                </span>
+                                <span className="text-xs font-semibold truncate block">{p.name}</span>
+                              </div>
+                              <span
+                                className={`text-[10px] font-mono font-black px-2 py-0.5 rounded-full shrink-0 ${
+                                  p.originStock > 0
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                Disp: {p.originStock}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <Label className="text-[10px] font-bold uppercase text-muted-foreground">Cantidad a Pedir *</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={qtQty}
+                      onChange={e => setQtQty(e.target.value)}
+                      className="h-9 text-xs font-mono font-bold mt-1 rounded-xl"
+                    />
                   </div>
                   <div className="space-y-1.5">
                     <Label className="text-[10px] font-bold uppercase text-muted-foreground">Prioridad en Mi Buzón</Label>
@@ -8402,12 +8582,44 @@ export default function BillingPage() {
                                 className={`h-full transition-all duration-300 ${
                                   Math.abs(remaining) < 0.01
                                     ? 'bg-emerald-500'
-                                    : remaining < 0
-                                    ? 'bg-blue-500'
-                                    : 'bg-indigo-500'
+                                    : 'bg-rose-500'
                                 }`}
                                 style={{ width: `${pct}%` }}
                               />
+                            </div>
+                          )}
+                          {targetBase > 0 && Math.abs(remaining) >= 0.01 && (
+                            <div className="mt-2 p-3 rounded-xl border-2 border-rose-500/60 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div className="flex items-start gap-2">
+                                <AlertTriangle size={15} className="shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                                <div>
+                                  <p className="font-black uppercase text-[10.5px]">
+                                    {remaining < 0
+                                      ? `No puedes poner más dinero del Fondo Base ($${targetBase.toFixed(2)})`
+                                      : `No puedes poner menos dinero del Fondo Base ($${targetBase.toFixed(2)})`}
+                                  </p>
+                                  <p className="opacity-90 mt-0.5">
+                                    {remaining < 0
+                                      ? `El fondo base es fijo y no cambia. El excedente (+$${Math.abs(remaining).toFixed(2)}) debe pasar a Entrega de Efectivo (Paso 3).`
+                                      : `El fondo base es fijo y no cambia. Faltan $${remaining.toFixed(2)} para completar el fondo antes de cerrar caja.`}
+                                  </p>
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={() => {
+                                  setBaseFloatDenominations({
+                                    '100.00': 0, '50.00': 0, '20.00': 0, '10.00': 0, '5.00': 0, '1.00': 0,
+                                    '0.25': 0, '0.10': 0, '0.05': 0, '0.01': 0
+                                  });
+                                  setBaseFloatDirectAmount(targetBase.toFixed(2));
+                                  setShowBaseDenoms(false);
+                                }}
+                                className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black shrink-0"
+                              >
+                                Ajustar a ${targetBase.toFixed(2)}
+                              </Button>
                             </div>
                           )}
                         </div>
