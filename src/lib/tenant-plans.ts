@@ -23,7 +23,8 @@ export interface TenantPlan {
   ai_enabled: boolean;
   cloud_storage_enabled: boolean;
 
-  // Módulos activables (Core siempre activo: billing, logistica, compras, directorio, management)
+  // Módulos activables (Core: logistica, compras, directorio, management; billing desactivable en modo Solo Inventario)
+  billing_enabled?: boolean;
   finanzas_enabled: boolean;
   crm_enabled: boolean;
   accounting_enabled: boolean;
@@ -64,6 +65,7 @@ export const PLAN_TEMPLATES: Record<PlanCode, PlanTemplateFields> = {
     plan_code: 'COMERCIAL',
     ai_enabled: false,
     cloud_storage_enabled: false,
+    billing_enabled: true,
     finanzas_enabled: false,
     crm_enabled: false,
     accounting_enabled: false,
@@ -79,6 +81,7 @@ export const PLAN_TEMPLATES: Record<PlanCode, PlanTemplateFields> = {
     plan_code: 'FULL',
     ai_enabled: true,
     cloud_storage_enabled: true,
+    billing_enabled: true,
     finanzas_enabled: true,
     crm_enabled: true,
     accounting_enabled: true,
@@ -94,6 +97,7 @@ export const PLAN_TEMPLATES: Record<PlanCode, PlanTemplateFields> = {
     plan_code: 'CUSTOM',
     ai_enabled: false,
     cloud_storage_enabled: false,
+    billing_enabled: true,
     finanzas_enabled: true,
     crm_enabled: false,
     accounting_enabled: true,
@@ -138,6 +142,8 @@ export function isModuleEnabledByPlan(plan: TenantPlan | null | undefined, modul
   if (!key || key === 'login' || key === 'superadmin') return true;
 
   switch (key) {
+    case 'billing':
+      return plan.billing_enabled !== false;
     case 'finanzas':
     case 'quedan':
       return Boolean(plan.finanzas_enabled);

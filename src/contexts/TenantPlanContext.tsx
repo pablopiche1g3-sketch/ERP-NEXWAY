@@ -18,6 +18,7 @@ import {
   CompanyVisibilityConfig,
   DEFAULT_COMPANY_VISIBILITY,
   isCompanyModuleVisible,
+  isCompanySubTabVisible,
   isCompanyTabVisible,
   loadCompanyVisibilityFromSupabase,
   readCachedCompanyVisibility,
@@ -36,6 +37,7 @@ interface TenantPlanContextValue {
   isModuleAllowed: (moduleIdOrRoute: string) => boolean;
   isModuleAllowedByPlanOnly: (moduleIdOrRoute: string) => boolean;
   isTabVisible: (tabId: string) => boolean;
+  isSubTabVisible: (subTabId: string) => boolean;
   singleStoreMode: boolean;
   companyVisibility: CompanyVisibilityConfig;
   refreshVisibility: () => Promise<void>;
@@ -64,6 +66,7 @@ const TenantPlanContext = createContext<TenantPlanContextValue>({
   isModuleAllowed: () => true,
   isModuleAllowedByPlanOnly: () => true,
   isTabVisible: () => true,
+  isSubTabVisible: () => true,
   singleStoreMode: false,
   companyVisibility: DEFAULT_COMPANY_VISIBILITY,
   refreshVisibility: async () => {},
@@ -199,6 +202,11 @@ export function TenantPlanProvider({ children }: { children: React.ReactNode }) 
     [companyVisibility]
   );
 
+  const isSubTabVisible = useCallback(
+    (subTabId: string) => isCompanySubTabVisible(companyVisibility, subTabId),
+    [companyVisibility]
+  );
+
   return (
     <TenantPlanContext.Provider
       value={{
@@ -214,6 +222,7 @@ export function TenantPlanProvider({ children }: { children: React.ReactNode }) 
         isModuleAllowed,
         isModuleAllowedByPlanOnly,
         isTabVisible,
+        isSubTabVisible,
         singleStoreMode: Boolean(companyVisibility.singleStoreMode),
         companyVisibility,
         refreshVisibility,

@@ -191,6 +191,7 @@ import { useTabs } from '@/hooks/use-tabs';
 import { useModuleConfig } from '@/supabase/use-module-config';
 import { useBms, logNexbotEvent } from '@/contexts/BmsContext';
 import { useInbox } from '@/contexts/InboxContext';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import type { CartItem, PaymentMethod } from './components/types';
 import QuotationsTab from './components/QuotationsTab';
 import ProcurementRequisitionSheet from '@/components/ProcurementRequisitionSheet';
@@ -226,6 +227,7 @@ export default function BillingPage() {
   });
   const [isSalesRequisitionOpen, setIsSalesRequisitionOpen] = useState(false);
   const { config } = useModuleConfig();
+  const { isModuleAllowed, isTabVisible, isSubTabVisible } = useTenantPlan();
   const { processChange, triggerArqueoAlert } = useBms();
   const { openEntityThread, submitNewThread } = useInbox();
 
@@ -6617,6 +6619,31 @@ export default function BillingPage() {
     printHtmlDocument(html, `Cuadre_Caja_${activeStation?.name || 'Matriz'}_${todayIso}`);
   };
 
+  if (!isModuleAllowed('billing')) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center p-6">
+        <Card className="max-w-md w-full rounded-2xl border border-border shadow-md">
+          <CardHeader>
+            <CardTitle className="text-base font-black flex items-center gap-2">
+              <Lock size={18} className="text-amber-500" /> Módulo de Facturación Desactivado
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Esta empresa opera en modo <strong>Solo Inventario / Facturador Externo</strong>. Puedes gestionar los descargos automáticos por JSON desde Logística.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            <Button onClick={() => router.push('/logistica?tab=descargos-dte')} className="rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white">
+              Ir a Descargos DTE Externos
+            </Button>
+            <Button variant="outline" onClick={() => router.push('/')} className="rounded-xl text-xs font-bold">
+              Volver al Inicio
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-transparent">
       {/* Header Estilo Terminal */}
@@ -6791,44 +6818,48 @@ export default function BillingPage() {
       <div className="w-full max-w-[1920px] mx-auto px-2 sm:px-4 md:px-6 print:hidden relative z-10">
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6 w-full">
           <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-auto rounded-[22px] flex flex-wrap w-fit max-w-full justify-start gap-1">
-            {config?.['billing_facturacion'] !== false && (
+            {config?.['billing_facturacion'] !== false && isTabVisible('billing_facturacion') && (
               <TabsTrigger data-tour-id="tab-pos" value="facturacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
                 <ShoppingCart size={14} /> Venta
               </TabsTrigger>
             )}
-            {config?.['billing_historial'] !== false && (
+            {config?.['billing_historial'] !== false && isTabVisible('billing_historial') && (
               <TabsTrigger data-tour-id="tab-history" value="historial" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
                 <History size={14} /> Historial
               </TabsTrigger>
             )}
-            {config?.['billing_ajustes'] !== false && (
+            {config?.['billing_ajustes'] !== false && isTabVisible('billing_ajustes') && (
               <TabsTrigger value="ajustes_devoluciones" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
                 <ArrowDownCircle size={14} /> Ajustes y Devoluciones
               </TabsTrigger>
             )}
-            {config?.['billing_arqueo'] !== false && (
+            {config?.['billing_arqueo'] !== false && isTabVisible('billing_arqueo') && (
               <TabsTrigger data-tour-id="tab-arqueo" value="arqueo" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
                 <Calculator size={14} /> Arqueo / Cierre
               </TabsTrigger>
             )}
-            {config?.['billing_creditos'] !== false && (
+            {config?.['billing_creditos'] !== false && isTabVisible('billing_creditos') && (
               <TabsTrigger data-tour-id="tab-creditos" value="creditos" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
                 <Wallet size={14} /> Créditos / Abonos
               </TabsTrigger>
             )}
-            <TabsTrigger value="cotizacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-              <FileText size={14} /> Cotización
-            </TabsTrigger>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setIsRoutineCountOpen(true)}
-              className="rounded-full px-3.5 h-8 font-bold text-xs border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 flex items-center gap-1.5 ml-1"
-              title="Conteo rutinario de revisión en Sala de Ventas (conectado a Toma Física de Logística)"
-            >
-              <ClipboardCheck size={14} /> Conteo Rutinario
-            </Button>
+            {isTabVisible('cotizacion') && (
+              <TabsTrigger value="cotizacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                <FileText size={14} /> Cotización
+              </TabsTrigger>
+            )}
+            {isSubTabVisible('billing_conteo_rutinario') && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setIsRoutineCountOpen(true)}
+                className="rounded-full px-3.5 h-8 font-bold text-xs border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 flex items-center gap-1.5 ml-1"
+                title="Conteo rutinario de revisión en Sala de Ventas (conectado a Toma Física de Logística)"
+              >
+                <ClipboardCheck size={14} /> Conteo Rutinario
+              </Button>
+            )}
           </TabsList>
 
           {/* TAB VENTA (Responsive optimizado para Tablet y Desktop) */}

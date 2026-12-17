@@ -12,13 +12,14 @@ import TransfersTab from './components/TransfersTab';
 import KardexValuedTab from './components/KardexValuedTab';
 import ProductionTab from './components/ProductionTab';
 import FractionAndDischargesTab from './components/FractionAndDischargesTab';
+import ExternalSaleDteTab from './components/ExternalSaleDteTab';
 import ProcurementRequisitionSheet from '@/components/ProcurementRequisitionSheet';
 import { useUser, hasTabPermission } from '@/supabase/use-user';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
-import { Package, Factory, Scissors, ArrowLeftRight, BarChart3, Warehouse, Gift, Shield, ClipboardList } from 'lucide-react';
+import { Package, Factory, Scissors, ArrowLeftRight, BarChart3, Warehouse, Gift, Shield, ClipboardList, FileJson } from 'lucide-react';
 import { ModeToggle } from '@/components/mode-toggle';
 
-type LogisticsTabId = 'inventario' | 'bodegas' | 'fraccionamiento' | 'produccion' | 'traslados' | 'kardex-valued' | 'hoja-pedido';
+type LogisticsTabId = 'inventario' | 'bodegas' | 'fraccionamiento' | 'produccion' | 'traslados' | 'kardex-valued' | 'hoja-pedido' | 'descargos-dte';
 
 const LOGISTICS_TABS: Array<{ id: LogisticsTabId; label: string }> = [
   { id: 'inventario', label: '1. Inventario & Catálogo' },
@@ -28,16 +29,17 @@ const LOGISTICS_TABS: Array<{ id: LogisticsTabId; label: string }> = [
   { id: 'traslados', label: '5. Traslados entre Bodegas' },
   { id: 'kardex-valued', label: '6. Kardex' },
   { id: 'hoja-pedido', label: '7. Hoja de Pedido (Bodega)' },
+  { id: 'descargos-dte', label: '8. Descargos DTE Externos' },
 ];
 
 function LogisticaContent() {
   const searchParams = useSearchParams();
   const { role, isAdmin, permissions } = useUser();
-  const { isTabVisible } = useTenantPlan();
+  const { isTabVisible, isSubTabVisible } = useTenantPlan();
 
   const canTab = (tabId: string) =>
-    tabId === 'hoja-pedido'
-      ? isAdmin || hasTabPermission(role, 'logistica', 'inventario', permissions)
+    tabId === 'hoja-pedido' || tabId === 'descargos-dte'
+      ? isTabVisible(tabId) && (isAdmin || hasTabPermission(role, 'logistica', 'inventario', permissions))
       : isTabVisible(tabId) && (isAdmin || hasTabPermission(role, 'logistica', tabId, permissions));
 
   const canSeeCostsAndPrices = isAdmin || hasTabPermission(role, 'logistica', 'ver_costos_precios', permissions);
@@ -157,6 +159,14 @@ function LogisticaContent() {
                 <ClipboardList size={14} /> 7. Hoja de Pedido (Bodega)
               </TabsTrigger>
             )}
+            {canTab('descargos-dte') && (
+              <TabsTrigger
+                value="descargos-dte"
+                className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-amber-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
+              >
+                <FileJson size={14} /> 8. Descargos DTE Externos
+              </TabsTrigger>
+            )}
           </TabsList>
 
           {canTab('inventario') && (
@@ -171,7 +181,7 @@ function LogisticaContent() {
                 >
                   <Package size={14} /> Inventario y Catálogo
                 </Button>
-                {canSeeCostsAndPrices && (
+                {canSeeCostsAndPrices && isSubTabVisible('logistica_combos') && (
                   <Button
                     type="button"
                     size="sm"
@@ -183,7 +193,7 @@ function LogisticaContent() {
                   </Button>
                 )}
               </div>
-              {invSubView === 'catalogo' || !canSeeCostsAndPrices ? (
+              {invSubView === 'catalogo' || !canSeeCostsAndPrices || !isSubTabVisible('logistica_combos') ? (
                 <InventoryTab
                   canViewCostsAndPrices={canSeeCostsAndPrices}
                   canApproveAdjustments={canApproveAdjustments}
@@ -221,6 +231,11 @@ function LogisticaContent() {
           {canTab('hoja-pedido') && (
             <TabsContent value="hoja-pedido" className="outline-none">
               <ProcurementRequisitionSheet originArea="BODEGA" />
+            </TabsContent>
+          )}
+          {canTab('descargos-dte') && (
+            <TabsContent value="descargos-dte" className="outline-none">
+              <ExternalSaleDteTab />
             </TabsContent>
           )}
         </Tabs>

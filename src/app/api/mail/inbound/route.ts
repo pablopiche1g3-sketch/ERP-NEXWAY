@@ -19,6 +19,11 @@ import {
   type ResendReceivedAttachment,
 } from '@/lib/mail/mail-service';
 import { parseHaciendaDteText } from '@/lib/mail/dte-parser';
+import {
+  detectExternalDte,
+  loadExternalDteSyncConfig,
+  processExternalSaleDteServer,
+} from '@/lib/external-sale-dte';
 
 export const runtime = 'nodejs';
 
@@ -94,6 +99,63 @@ async function persistInboundDteRecord(params: {
   pdfFilename?: string;
   pdfBuffer?: Buffer | null;
 }) {
+  const sb = getAdminSupabase();
+
+  // 0. Verificar si el DTE corresponde a una VENTA EXTERNA emitida por la propia empresa
+  try {
+    const [extCfg, mailCfg] = await Promise.all([
+      loadExternalDteSyncConfig(sb),
+      loadTenantMailConfigServer(params.tenantId).catch(() => null),
+    ]);
+    const isSalesAlias =
+      Boolean(extCfg.sales_inbound_alias) &&
+      params.inboundAlias.toLowerCase().trim() === extCfg.sales_inbound_alias.toLowerCase().trim();
+
+    if (extCfg.enabled && extCfg.auto_deduct_on_email) {
+      const detected = detectExternalDte({
+        rawText: params.jsonText,
+        tenantNit: mailCfg?.nit || null,
+        forceOutbound: isSalesAlias,
+        filename: params.jsonFilename,
+      });
+
+      if (
+        detected.kind === 'OUTBOUND_SALE' ||
+        detected.kind === 'RETURN_NC' ||
+        detected.kind === 'INVALIDATION'
+      ) {
+        const extRes = await processExternalSaleDteServer(sb, {
+          tenantId: params.tenantId,
+          source: 'AUTO_EMAIL',
+          rawText: params.jsonText,
+          filename: params.jsonFilename,
+          emailFrom: params.fromEmail,
+          processedBy: 'CORREO_AUTO',
+          dryRun: false,
+          forceOutbound: isSalesAlias,
+          tenantNit: mailCfg?.nit || null,
+        });
+        if (extRes.ok && extRes.log) {
+          await incrementTenantEmailUsageServer(params.tenantId, 'received').catch(() => {});
+          return {
+            valid: true as const,
+            duplicate: extRes.log.status === 'DUPLICADO',
+            externalSaleRouted: true as const,
+            externalSaleStatus: extRes.log.status,
+            id: extRes.log.id,
+            dte: detected.parsed || {
+              codigo_generacion: extRes.log.codigo_generacion || extRes.log.id,
+              documento_numero: extRes.log.numero_control || extRes.log.id,
+            },
+            pdfStoragePath: null,
+          };
+        }
+      }
+    }
+  } catch (extErr) {
+    console.warn('[Inbound DTE] Error evaluando descargo por venta externa:', extErr);
+  }
+
   const parsed = parseHaciendaDteText(params.jsonText, params.jsonFilename);
   if (!parsed) {
     return { valid: false as const, reason: 'JSON adjunto no corresponde a un DTE oficial de Hacienda.' };
@@ -112,8 +174,6 @@ async function persistInboundDteRecord(params: {
     pdfStoragePath = stored.storagePath;
     pdfSizeBytes = stored.storedBytes;
   }
-
-  const sb = getAdminSupabase();
 
   // Deduplicación por (tenant_id, codigo_generacion)
   const { data: existing } = await sb
