@@ -38,6 +38,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { cacheOfflineCatalog, getOfflineCatalog } from '@/lib/offline-pos';
+import { scoreSmartMatch } from '@/lib/smart-search';
 import { useUser } from '@/supabase/use-user';
 import { verifySecurityPin } from '@/lib/credit-authorization';
 import {
@@ -129,6 +130,7 @@ export default function InventoryTab({
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [showAllInventory, setShowAllInventory] = useState(false);
   const [companySearchTerm, setCompanySearchTerm] = useState('');
   const [selectedWarehouse, setSelectedWarehouse] = useState('Todas');
   const [maestroSubTab, setMaestroSubTab] = useState<'catalogo' | 'empresas'>('catalogo');
@@ -1867,10 +1869,17 @@ export default function InventoryTab({
     };
   }, [inventory, selectedWarehouse]);
 
-  // Filtrado de existencias considerando Bodega, Categoría, Estado de Stock y Búsqueda
+  // Filtrado inteligente por coincidencia (bajo demanda: si no se escribe ni filtra, no despliega tabla automática)
+  const isInventorySearchActive =
+    searchTerm.trim().length > 0 ||
+    selectedCategoryFilter !== 'ALL' ||
+    stockStatusFilter !== 'ALL' ||
+    showAllInventory;
+
   const filteredItems = useMemo(() => {
     if (!inventory) return [];
-    const q = searchTerm.trim().toLowerCase();
+    if (!isInventorySearchActive) return [];
+    const q = searchTerm.trim();
 
     const matchesCategoryAndStatus = (item: any, qty: number, allowZeroWhenGlobal = false) => {
       const cat = String(item.category || 'General');
@@ -1882,56 +1891,61 @@ export default function InventoryTab({
       return true;
     };
 
-    const matchesSearch = (item: any) => {
-      if (!q) return true;
-      return (
-        String(item.sku || '').toLowerCase().includes(q) ||
-        String(item.name || '').toLowerCase().includes(q) ||
-        String(item.category || '').toLowerCase().includes(q) ||
-        String(item.location || '').toLowerCase().includes(q)
-      );
+    const getMatchScore = (item: any) => {
+      if (!q) return 1;
+      return scoreSmartMatch(q, item.sku, item.name, [item.category, item.location, item.brand]);
+    };
+
+    const sortByRelevance = (arr: any[]) => {
+      if (!q) return arr;
+      return [...arr].sort((a, b) => getMatchScore(b) - getMatchScore(a));
     };
 
     if (selectedWarehouse === 'Todas') {
-      return inventory.filter((item) =>
-        matchesSearch(item) && matchesCategoryAndStatus(item, Number(item.quantity || 0))
+      const matched = inventory.filter(
+        (item) => getMatchScore(item) > 0 && matchesCategoryAndStatus(item, Number(item.quantity || 0))
       );
+      return sortByRelevance(matched);
     } else {
       const inWarehouseWithStock = inventory.filter(
         (item) => Number(item.bodegas?.[selectedWarehouse] || 0) > 0
       );
 
       if (stockStatusFilter === 'OUT') {
-        return inventory.filter(
+        const outMatched = inventory.filter(
           (item) =>
             Number(item.bodegas?.[selectedWarehouse] || 0) <= 0 &&
-            matchesSearch(item) &&
+            getMatchScore(item) > 0 &&
             matchesCategoryAndStatus(item, 0)
         );
+        return sortByRelevance(outMatched);
       }
 
-      const localMatches = inWarehouseWithStock.filter(
-        (item) =>
-          matchesSearch(item) &&
-          matchesCategoryAndStatus(item, Number(item.bodegas?.[selectedWarehouse] || 0))
+      const localMatches = sortByRelevance(
+        inWarehouseWithStock.filter(
+          (item) =>
+            getMatchScore(item) > 0 &&
+            matchesCategoryAndStatus(item, Number(item.bodegas?.[selectedWarehouse] || 0))
+        )
       );
 
       if (!q) return localMatches;
 
       const localIds = new Set(localMatches.map((i) => i.id));
-      const globalMatches = inventory
-        .filter(
+      const globalMatches = sortByRelevance(
+        inventory.filter(
           (item) =>
             !localIds.has(item.id) &&
-            matchesSearch(item) &&
+            getMatchScore(item) > 0 &&
             matchesCategoryAndStatus(item, 0, true)
         )
+      )
         .slice(0, 40)
         .map((item) => ({ ...item, _isGlobalCatalogMatch: true }));
 
       return [...localMatches, ...globalMatches];
     }
-  }, [searchTerm, inventory, selectedWarehouse, selectedCategoryFilter, stockStatusFilter]);
+  }, [searchTerm, inventory, selectedWarehouse, selectedCategoryFilter, stockStatusFilter, isInventorySearchActive]);
 
   // Filtrar Códigos de Empresas Asociados
   const filteredCompanyMappings = useMemo(() => {
@@ -2193,18 +2207,30 @@ export default function InventoryTab({
               <div className="p-3.5 border-b border-border bg-muted/20 space-y-2.5">
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
                   {/* Buscador principal */}
-                  <div className="md:col-span-5 relative">
-                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" size={15} />
-                    <Input
-                      placeholder={
-                        selectedWarehouse === 'Todas'
-                          ? 'Buscar por SKU, nombre, categoría o ubicación...'
-                          : `Buscar existencias en "${selectedWarehouse}" (o consultar código global)...`
-                      }
-                      value={searchTerm}
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      className="pl-10 h-10 bg-background border-border rounded-xl text-xs font-medium"
-                    />
+                  <div className="md:col-span-5 relative flex items-center gap-1.5">
+                    <div className="relative flex-1">
+                      <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" size={15} />
+                      <Input
+                        placeholder={
+                          selectedWarehouse === 'Todas'
+                            ? 'Escribe nombre (ej. aceite) o código SKU...'
+                            : `Escribe nombre o código en "${selectedWarehouse}"...`
+                        }
+                        value={searchTerm}
+                        onChange={(e) => setSearchTerm(e.target.value)}
+                        className="pl-10 h-10 bg-background border-border rounded-xl text-xs font-medium"
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={showAllInventory ? 'secondary' : 'outline'}
+                      onClick={() => setShowAllInventory((v) => !v)}
+                      className="h-10 px-2.5 rounded-xl text-[11px] font-bold shrink-0"
+                      title={showAllInventory ? 'Volver a modo solo búsqueda' : 'Mostrar listado completo'}
+                    >
+                      {showAllInventory ? 'Solo buscar' : 'Ver todos'}
+                    </Button>
                   </div>
 
                   {/* Selector de Bodega visible */}
@@ -2334,6 +2360,29 @@ export default function InventoryTab({
                         <TableCell colSpan={effectiveCanSeeCosts ? 5 : 4} className="text-center py-12 text-xs text-muted-foreground">
                           <Loader2 size={22} className="animate-spin mx-auto mb-2 text-primary" />
                           Cargando inventario...
+                        </TableCell>
+                      </TableRow>
+                    ) : !isInventorySearchActive ? (
+                      <TableRow>
+                        <TableCell colSpan={effectiveCanSeeCosts ? 5 : 4} className="text-center py-12 px-4">
+                          <div className="max-w-md mx-auto space-y-2.5">
+                            <Search size={26} className="mx-auto text-indigo-500/60" />
+                            <p className="text-xs font-black text-foreground">
+                              Escribe el nombre o código del producto que buscas
+                            </p>
+                            <p className="text-[11px] text-muted-foreground">
+                              Ejemplo: <strong>&ldquo;aceite&rdquo;</strong> o el <strong>código SKU</strong>. Solo aparecerán las coincidencias exactas sin saturar la pantalla.
+                            </p>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setShowAllInventory(true)}
+                              className="h-8 rounded-xl text-[11px] font-bold mt-1"
+                            >
+                              Ver todos ({inventory?.length || 0} productos)
+                            </Button>
+                          </div>
                         </TableCell>
                       </TableRow>
                     ) : filteredItems.length === 0 ? (

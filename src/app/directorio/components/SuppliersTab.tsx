@@ -27,7 +27,11 @@ import {
   ExternalLink,
   DollarSign,
   Landmark,
-  UserCheck
+  UserCheck,
+  LayoutGrid,
+  LayoutList,
+  Copy,
+  Save,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -48,6 +52,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useRouter } from 'next/navigation';
 import { ModeToggle } from '@/components/mode-toggle';
+import { scoreSmartMatch } from '@/lib/smart-search';
 import * as XLSX from 'xlsx';
 
 const BANCOS_EL_SALVADOR = [
@@ -108,7 +113,11 @@ export default function SuppliersTab() {
   
   // Búsqueda y filtros
   const [searchTerm, setSearchTerm] = useState('');
+  const [showAllSuppliers, setShowAllSuppliers] = useState(false);
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
   const [filterType, setFilterType] = useState<'all' | 'retention' | 'perception' | 'credit'>('all');
+  const [quickSupplierNote, setQuickSupplierNote] = useState('');
+  const [savingSupplierNote, setSavingSupplierNote] = useState(false);
 
   // Formulario de Alta
   const [form, setForm] = useState({
@@ -273,6 +282,7 @@ export default function SuppliersTab() {
   // Cargar historial de órdenes al abrir 360°
   const handleOpen360Modal = async (sup: SupplierRecord) => {
     setSelectedSupplier360(sup);
+    setQuickSupplierNote(sup.notes || '');
     setLoadingOrdersHistory(true);
     try {
       const { data, error } = await supabase
@@ -525,20 +535,25 @@ export default function SuppliersTab() {
     return { total, retentionCount, perceptionCount, granContribCount };
   }, [suppliers]);
 
-  // Filtrado reactivo
-  const filteredSuppliers = useMemo(() => {
-    return suppliers.filter(s => {
-      const q = searchTerm.toLowerCase().trim();
-      const matchSearch = !q || (
-        s.name.toLowerCase().includes(q) ||
-        (s.commercial_name && s.commercial_name.toLowerCase().includes(q)) ||
-        (s.nit && s.nit.toLowerCase().includes(q)) ||
-        (s.nrc && s.nrc.toLowerCase().includes(q)) ||
-        (s.contact_name && s.contact_name.toLowerCase().includes(q)) ||
-        (s.giro && s.giro.toLowerCase().includes(q))
-      );
+  const isSupplierSearchActive =
+    searchTerm.trim().length > 0 || filterType !== 'all' || showAllSuppliers;
 
-      const matchFilter = 
+  // Filtrado reactivo inteligente (bajo demanda)
+  const filteredSuppliers = useMemo(() => {
+    if (!isSupplierSearchActive) return [];
+    const q = searchTerm.trim();
+    const list = suppliers.filter(s => {
+      const matchSearch =
+        !q ||
+        scoreSmartMatch(q, s.nit || s.nrc || '', s.name, [
+          s.commercial_name,
+          s.nrc,
+          s.contact_name,
+          s.giro,
+          s.category,
+        ]) > 0;
+
+      const matchFilter =
         filterType === 'all' ||
         (filterType === 'retention' && s.apply_retention) ||
         (filterType === 'perception' && s.apply_perception) ||
@@ -546,7 +561,65 @@ export default function SuppliersTab() {
 
       return matchSearch && matchFilter;
     });
-  }, [searchTerm, filterType, suppliers]);
+
+    if (!q) return list;
+    return [...list].sort(
+      (a, b) =>
+        scoreSmartMatch(q, b.nit || b.nrc || '', b.name, [b.commercial_name, b.contact_name, b.giro]) -
+        scoreSmartMatch(q, a.nit || a.nrc || '', a.name, [a.commercial_name, a.contact_name, a.giro])
+    );
+  }, [searchTerm, filterType, suppliers, isSupplierSearchActive]);
+
+  const handleSaveQuickSupplierNote = async () => {
+    if (!selectedSupplier360) return;
+    setSavingSupplierNote(true);
+    try {
+      const { error } = await supabase
+        .from('suppliers')
+        .update({ notes: quickSupplierNote.trim() })
+        .eq('id', selectedSupplier360.id);
+      if (error) throw error;
+      setSelectedSupplier360({ ...selectedSupplier360, notes: quickSupplierNote.trim() });
+      setSuppliers((prev) =>
+        prev.map((s) => (s.id === selectedSupplier360.id ? { ...s, notes: quickSupplierNote.trim() } : s))
+      );
+      toast({ title: 'Nota guardada ✓', description: `Seguimiento actualizado para ${selectedSupplier360.name}.` });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error', description: err?.message });
+    } finally {
+      setSavingSupplierNote(false);
+    }
+  };
+
+  const handleOpenEditModal = (supplier: SupplierRecord) => {
+    setEditingSupplier(supplier);
+    setEditForm({
+      id: supplier.id,
+      name: supplier.name,
+      commercial_name: supplier.commercial_name || '',
+      nit: supplier.nit || '',
+      nrc: supplier.nrc || '',
+      giro: supplier.giro || '',
+      category: supplier.category || 'Mercadería General / Distribución',
+      email: supplier.email || '',
+      phone: supplier.phone || '',
+      address: supplier.address || '',
+      contact_name: supplier.contact_name || '',
+      contact_phone: supplier.contact_phone || '',
+      contact_email: supplier.contact_email || '',
+      bank_name: supplier.bank_name || 'Banco Agrícola',
+      bank_account: supplier.bank_account || '',
+      bank_account_type: supplier.bank_account_type || 'Corriente',
+      is_authorized_credit: Boolean(supplier.is_authorized_credit),
+      credit_limit: Number(supplier.credit_limit || 0).toFixed(2),
+      credit_days: (supplier.credit_days || 30).toString(),
+      apply_retention: supplier.apply_retention,
+      apply_perception: supplier.apply_perception,
+      is_gran_contribuyente: !!supplier.is_gran_contribuyente,
+      notes: supplier.notes || '',
+    });
+    setIsEditOpen(true);
+  };
 
   return (
     <div className="min-h-screen bg-transparent p-4 md:p-6 transition-colors duration-300 relative overflow-hidden space-y-6">
@@ -843,19 +916,30 @@ export default function SuppliersTab() {
         {/* Panel Central/Derecho: Tabla Densa y Filtros */}
         <div className="xl:col-span-8 space-y-4">
           
-          {/* Barra de Filtros */}
-          <div className="bg-card p-3 rounded-2xl border border-border/60 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shadow-sm">
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={14} />
-              <Input 
-                placeholder="Buscar proveedor por razón social, NIT, NRC, vendedor o giro..." 
-                value={searchTerm}
-                onChange={e => setSearchTerm(e.target.value)}
-                className="pl-8 h-8 text-xs bg-background"
-              />
+          {/* Barra de Filtros Interactiva */}
+          <div className="bg-card p-3 rounded-2xl border border-border/60 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 shadow-sm">
+            <div className="relative flex-1 flex items-center gap-1.5">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={14} />
+                <Input 
+                  placeholder="Escribe razón social, NIT, NRC o contacto del proveedor..." 
+                  value={searchTerm}
+                  onChange={e => setSearchTerm(e.target.value)}
+                  className="pl-8 h-8 text-xs bg-background"
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant={showAllSuppliers ? 'secondary' : 'outline'}
+                onClick={() => setShowAllSuppliers((v) => !v)}
+                className="h-8 text-[11px] px-2.5 font-bold shrink-0"
+              >
+                {showAllSuppliers ? 'Solo buscar' : `Ver todos (${stats.total})`}
+              </Button>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <Button 
                 size="sm" 
                 variant={filterType === 'all' ? 'default' : 'outline'}
@@ -870,7 +954,7 @@ export default function SuppliersTab() {
                 onClick={() => setFilterType('retention')}
                 className="h-8 text-xs px-2.5"
               >
-                Retención 1% ({stats.retentionCount})
+                Retención ({stats.retentionCount})
               </Button>
               <Button 
                 size="sm" 
@@ -878,12 +962,156 @@ export default function SuppliersTab() {
                 onClick={() => setFilterType('perception')}
                 className="h-8 text-xs px-2.5"
               >
-                Percepción 1% ({stats.perceptionCount})
+                Percepción ({stats.perceptionCount})
               </Button>
+              <div className="flex items-center border border-border rounded-lg p-0.5 bg-background">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('cards')}
+                  className={`p-1 rounded-md ${viewMode === 'cards' ? 'bg-emerald-600 text-white' : 'text-muted-foreground hover:text-foreground'}`}
+                  title="Vista Tarjetas Interactivas"
+                >
+                  <LayoutGrid size={14} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('table')}
+                  className={`p-1 rounded-md ${viewMode === 'table' ? 'bg-emerald-600 text-white' : 'text-muted-foreground hover:text-foreground'}`}
+                  title="Vista Tabla"
+                >
+                  <LayoutList size={14} />
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* Tabla de Proveedores de Alta Densidad (optimizada para scroll táctil en iPad) */}
+          {/* Vista Tarjetas Interactivas de Proveedores */}
+          {!loadingData && !isSupplierSearchActive ? (
+            <Card className="border-dashed border-border/70 rounded-2xl p-10 text-center space-y-2.5 bg-card/60">
+              <Search size={26} className="mx-auto text-emerald-500/60" />
+              <p className="text-xs font-black text-foreground">Escribe el nombre, NIT o vendedor del proveedor que buscas</p>
+              <p className="text-[11px] text-muted-foreground max-w-md mx-auto">
+                Acceso directo en 1 clic a Nueva Orden de Compra, copiar cuenta bancaria, WhatsApp y Expediente 360°.
+              </p>
+              <Button type="button" size="sm" variant="outline" onClick={() => setShowAllSuppliers(true)} className="h-8 rounded-xl text-xs font-bold">
+                Ver todos los proveedores ({stats.total})
+              </Button>
+            </Card>
+          ) : !loadingData && viewMode === 'cards' ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {filteredSuppliers.length === 0 ? (
+                <Card className="md:col-span-2 p-10 text-center text-xs text-muted-foreground rounded-2xl">
+                  No se encontraron proveedores que coincidan con la búsqueda.
+                </Card>
+              ) : (
+                filteredSuppliers.map((supplier) => {
+                  const cleanPhone = (supplier.contact_phone || supplier.phone)
+                    ? (supplier.contact_phone || supplier.phone)!.replace(/[^0-9]/g, '')
+                    : '';
+                  const waLink = cleanPhone ? `https://wa.me/503${cleanPhone}` : null;
+
+                  return (
+                    <Card
+                      key={supplier.id}
+                      onClick={() => handleOpen360Modal(supplier)}
+                      className="rounded-2xl border-border/60 hover:border-emerald-500/50 hover:shadow-md transition-all cursor-pointer p-3.5 space-y-2.5 bg-card"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h4 className="text-xs font-black text-foreground truncate">{supplier.name}</h4>
+                            {supplier.is_gran_contribuyente && (
+                              <Badge className="bg-amber-500 text-white text-[8.5px] h-4 px-1.5">Gran Contrib.</Badge>
+                            )}
+                          </div>
+                          <p className="text-[10.5px] text-muted-foreground font-mono mt-0.5 truncate">
+                            NIT: {supplier.nit || '—'} · NRC: {supplier.nrc || '—'}
+                          </p>
+                        </div>
+                        <Badge variant="outline" className="text-[9.5px] shrink-0">
+                          {supplier.credit_days || 0}d crédito
+                        </Badge>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-muted-foreground">
+                        {(supplier.contact_name || supplier.phone) && (
+                          <span className="inline-flex items-center gap-1">
+                            <Phone size={11} /> {supplier.contact_name ? `${supplier.contact_name} · ` : ''}{supplier.contact_phone || supplier.phone}
+                          </span>
+                        )}
+                        {supplier.bank_account && (
+                          <span className="inline-flex items-center gap-1 font-mono text-amber-600 dark:text-amber-400">
+                            <Landmark size={11} /> {supplier.bank_name || 'Banco'}: {supplier.bank_account}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-1.5" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => router.push(`/compras?tab=orders&supplier=${encodeURIComponent(supplier.name)}`)}
+                            className="h-7 px-2 rounded-lg text-[10px] font-bold gap-1 text-indigo-600 dark:text-indigo-400 border-indigo-500/30"
+                          >
+                            <ShoppingCart size={11} /> Nueva OC
+                          </Button>
+                          {supplier.bank_account && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(`${supplier.bank_name || ''} ${supplier.bank_account}`.trim());
+                                toast({ title: 'Cuenta bancaria copiada ✓', description: `${supplier.bank_name || 'Banco'}: ${supplier.bank_account}` });
+                              }}
+                              className="h-7 px-2 rounded-lg text-[10px] font-bold gap-1 text-amber-600 dark:text-amber-400 border-amber-500/30"
+                            >
+                              <Copy size={11} /> Banco
+                            </Button>
+                          )}
+                          {waLink && (
+                            <a
+                              href={waLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 text-[10px] font-bold"
+                            >
+                              <MessageCircle size={11} /> WA
+                            </a>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleOpen360Modal(supplier)}
+                            className="h-7 px-2 rounded-lg text-[10px] font-black text-emerald-600 dark:text-emerald-400"
+                          >
+                            <Eye size={12} className="mr-1" /> 360°
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleOpenEditModal(supplier)}
+                            className="h-7 w-7 p-0 rounded-lg text-muted-foreground hover:text-foreground"
+                            title="Editar proveedor"
+                          >
+                            <Pencil size={12} />
+                          </Button>
+                        </div>
+                      </div>
+                    </Card>
+                  );
+                })
+              )}
+            </div>
+          ) : (
+
+          /* Tabla de Proveedores de Alta Densidad (optimizada para scroll táctil en iPad) */
           <Card className="border-border/60 shadow-sm rounded-2xl overflow-hidden">
             <div className="max-h-[620px] overflow-x-auto overflow-y-auto touch-pan-x touch-pan-y" style={{ WebkitOverflowScrolling: 'touch' }}>
               <Table className="min-w-[760px]">
@@ -1123,6 +1351,7 @@ export default function SuppliersTab() {
               </Table>
             </div>
           </Card>
+          )}
         </div>
       </div>
 
@@ -1238,6 +1467,29 @@ export default function SuppliersTab() {
                       )}
                     </TableBody>
                   </Table>
+                </div>
+              </div>
+
+              {/* Nota rápida interactiva del proveedor */}
+              <div className="space-y-1.5 pt-1">
+                <Label className="text-[11px] font-bold text-muted-foreground">Nota / Condiciones de Negociación</Label>
+                <div className="flex gap-2">
+                  <Input
+                    value={quickSupplierNote}
+                    onChange={(e) => setQuickSupplierNote(e.target.value)}
+                    placeholder="Ej. Descuento por volumen, despacha martes y jueves..."
+                    className="h-8 text-xs rounded-xl flex-1"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={savingSupplierNote}
+                    onClick={handleSaveQuickSupplierNote}
+                    className="h-8 rounded-xl text-xs font-bold gap-1 shrink-0"
+                  >
+                    {savingSupplierNote ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} Guardar
+                  </Button>
                 </div>
               </div>
 

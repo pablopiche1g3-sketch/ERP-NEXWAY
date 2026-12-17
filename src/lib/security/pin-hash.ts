@@ -73,3 +73,50 @@ export function verifyHashedOrLegacyPin(
   const legacyMatch = crypto.timingSafeEqual(hInput, hStored);
   return { match: legacyMatch, needsUpgrade: legacyMatch };
 }
+
+const PIN_CIPHER_PREFIX = 'aesgcm$';
+
+function getAdminVaultKey(): Buffer {
+  const secret =
+    process.env.PIN_VAULT_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    'nexway-erp-admin-pin-vault-key';
+  return crypto.createHash('sha256').update(secret).digest();
+}
+
+/**
+ * Cifra el PIN con AES-256-GCM en servidor para consulta exclusiva de Administración/Gerencia
+ * mediante `/api/users/reveal-pin`. Nunca se almacena en texto plano ni se expone en consultas normales.
+ */
+export function encryptPinForAdminVault(rawPin: string): string {
+  const clean = String(rawPin || '').trim();
+  if (clean.length < 4) return '';
+  const key = getAdminVaultKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(clean, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${PIN_CIPHER_PREFIX}${iv.toString('hex')}$${tag.toString('hex')}$${enc.toString('hex')}`;
+}
+
+/**
+ * Descifra un PIN desde la bóveda AES-256-GCM (solo invocable en rutas de servidor protegidas para Admin/Gerencia).
+ */
+export function decryptPinFromAdminVault(cipherText?: string | null): string | null {
+  const val = String(cipherText || '').trim();
+  if (!val || !val.startsWith(PIN_CIPHER_PREFIX)) return null;
+  const parts = val.split('$');
+  if (parts.length !== 4) return null;
+  try {
+    const iv = Buffer.from(parts[1], 'hex');
+    const tag = Buffer.from(parts[2], 'hex');
+    const enc = Buffer.from(parts[3], 'hex');
+    const key = getAdminVaultKey();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const dec = Buffer.concat([decipher.update(enc), decipher.final()]);
+    return dec.toString('utf8');
+  } catch {
+    return null;
+  }
+}

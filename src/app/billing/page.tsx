@@ -600,12 +600,67 @@ export default function BillingPage() {
         ...(resolvedFracFactor ? { fractionFactor: resolvedFracFactor } : {}),
         ...(resolvedSupplies ? { fixedSupplies: resolvedSupplies } : {}),
         ...(resolvedSuppliesCost > 0 ? { suppliesCost: resolvedSuppliesCost } : {}),
+        ...(it.isSpecialQuoteItem || String(it.id || '').startsWith('custom-') || resolvedSku.toUpperCase().startsWith('TEMP-')
+          ? { isSpecialQuoteItem: true }
+          : {}),
+        ...(it.isStandby ? { isStandby: true } : {}),
       } as any;
     });
   };
 
-  const loadQuotationToCart = (quote: any) => {
+  const loadQuotationToCart = async (quote: any) => {
     const normalizedItems = normalizeIncomingCartItems(quote.items || []);
+
+    // Bloqueo estricto: productos especiales / sin existencia real son SOLO para cotización
+    const specialBlocked = normalizedItems.filter(
+      (it: any) =>
+        it.isSpecialQuoteItem ||
+        it.isStandby ||
+        String(it.id || '').startsWith('custom-') ||
+        String(it.sku || '').toUpperCase().startsWith('TEMP-')
+    );
+    if (specialBlocked.length > 0) {
+      toast({
+        variant: 'destructive',
+        title: 'No se puede facturar: Producto especial sin existencia',
+        description: `Esta cotización incluye ${specialBlocked.length} producto(s) especial(es) solo para cotización (${specialBlocked.map((x: any) => x.name || x.sku).slice(0, 3).join(', ')}). Primero debe crearse e ingresarse existencia en Inventario/Compras.`,
+      });
+      return false;
+    }
+
+    // Verificar en Supabase que todos los SKUs no-servicio existan con stock disponible
+    try {
+      const skus = Array.from(new Set(normalizedItems.map((i: any) => String(i.sku || '').trim()).filter(Boolean)));
+      if (skus.length > 0) {
+        const { data: invRows } = await supabase
+          .from('inventory_stock')
+          .select('sku, quantity, is_service')
+          .in('sku', skus);
+        const bySku = new Map<string, { qty: number; isService: boolean }>();
+        (invRows || []).forEach((r: any) => {
+          const k = String(r.sku || '').trim().toUpperCase();
+          const prev = bySku.get(k);
+          bySku.set(k, {
+            qty: (prev?.qty || 0) + (Number(r.quantity) || 0),
+            isService: Boolean(prev?.isService || r.is_service),
+          });
+        });
+        const noStockItems = normalizedItems.filter((it: any) => {
+          const st = bySku.get(String(it.sku || '').trim().toUpperCase());
+          const needed = Number(it.quantity || 1) * Number(it.fractionFactor || 1);
+          return !st || (!st.isService && st.qty < needed);
+        });
+        if (noStockItems.length > 0) {
+          toast({
+            variant: 'destructive',
+            title: 'Bloqueado: No hay existencia del producto',
+            description: `No se puede mandar a facturación porque no hay existencia suficiente para: ${noStockItems.map((x: any) => x.name || x.sku).slice(0, 3).join(', ')}.`,
+          });
+          return false;
+        }
+      }
+    } catch {}
+
     setCart(normalizedItems);
     const qCustName = (quote.customer_name || '').trim();
     setCustomerName(qCustName);
@@ -639,6 +694,7 @@ export default function BillingPage() {
           ? `${quote.quote_number || 'Cotización'} configurada a CRÉDITO (${quote.creditDays || 30} días). Recuerde solicitar firma al imprimir.`
           : `Se cargó ${quote.quote_number || 'la cotización'} (${qMethod}) lista para facturar.`
     });
+    return true;
   };
 
   const deleteQuotationFromModal = async (quote: any, e: React.MouseEvent) => {
@@ -3799,6 +3855,22 @@ export default function BillingPage() {
   const handleOpenCheckout = async () => {
     if (cart.length === 0) {
       toast({ variant: "destructive", title: "Carrito vacío" });
+      return;
+    }
+
+    const specialInCart = cart.filter(
+      (i: any) =>
+        i.isSpecialQuoteItem ||
+        i.isStandby ||
+        String(i.id || '').startsWith('custom-') ||
+        String(i.sku || '').toUpperCase().startsWith('TEMP-')
+    );
+    if (specialInCart.length > 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Producto especial no facturable',
+        description: `Retira los productos especiales de cotización (${specialInCart.map((x: any) => x.name || x.sku).join(', ')}) o créalos con existencia en Inventario antes de facturar.`,
+      });
       return;
     }
 
@@ -7667,7 +7739,11 @@ export default function BillingPage() {
                              <Input 
                                placeholder="Nombre del cliente o N° Factura..." 
                                value={invoiceSearchTerm} 
-                               onFocus={() => handleSearchInvoices({ target: { value: invoiceSearchTerm } } as any)}
+                               onFocus={() => {
+                                 if (invoiceSearchTerm.trim()) {
+                                   handleSearchInvoices({ target: { value: invoiceSearchTerm } } as any);
+                                 }
+                               }}
                                onChange={handleSearchInvoices}
                                className="pl-9 h-10 bg-white/50 dark:bg-black/20 border-slate-200 dark:border-white/10 rounded-[10px] text-xs font-medium text-slate-800 dark:text-white/70"
                              />
@@ -10071,9 +10147,11 @@ export default function BillingPage() {
           <TabsContent value="cotizacion" className="space-y-6 outline-none">
             <QuotationsTab
               onQuotationSaved={fetchQuotations}
-              onLoadQuoteToCart={(quote) => {
-                loadQuotationToCart(quote);
-                setActiveTab('facturacion');
+              onLoadQuoteToCart={async (quote) => {
+                const ok = await loadQuotationToCart(quote);
+                if (ok) {
+                  setActiveTab('facturacion');
+                }
               }}
             />
           </TabsContent>

@@ -26,7 +26,9 @@ import {
   Receipt,
   Landmark,
   Layers,
-  ShieldAlert
+  ShieldAlert,
+  FileSpreadsheet,
+  Download,
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -123,6 +125,13 @@ export default function CxcTab() {
   const [emailTargetAddress, setEmailTargetAddress] = useState('');
   const [emailStatementMode, setEmailStatementMode] = useState<'GLOBAL' | 'DESGLOSADO'>('GLOBAL');
   const [sendingEmailStatement, setSendingEmailStatement] = useState(false);
+
+  // Modal de Reporte Cartera Pendiente (PDF / Excel, ordenada de más antigua a más nueva, resaltada en rojo)
+  const [isPendingReportOpen, setIsPendingReportOpen] = useState(false);
+  const [pendingReportSelectedClients, setPendingReportSelectedClients] = useState<string[]>([]);
+  const [pendingReportGrouping, setPendingReportGrouping] = useState<'BY_CLIENT' | 'CHRONOLOGICAL'>('BY_CLIENT');
+  const [pendingReportOrder, setPendingReportOrder] = useState<'OLDEST_FIRST' | 'NEWEST_FIRST'>('OLDEST_FIRST');
+  const [exportingPendingReport, setExportingPendingReport] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
@@ -1018,6 +1027,254 @@ export default function CxcTab() {
     }
   };
 
+  // Clientes y cuentas pendientes para el Reporte Cartera Pendiente (Antigua -> Nueva, resaltado en rojo)
+  const pendingClientsPortfolio = React.useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        clientKey: string;
+        clientName: string;
+        phone: string;
+        totalPending: number;
+        overdueAmount: number;
+        oldestDateTs: number;
+        invoices: any[];
+      }
+    >();
+    processedSales
+      .filter((s) => Number(s.saldoPendiente || 0) > 0.01)
+      .forEach((s) => {
+        const name = String(s.customer_name || s.customers?.name || 'Cliente sin nombre').trim();
+        const key = name.toLowerCase();
+        const ts = new Date(s.created_at || Date.now()).getTime();
+        const entry = map.get(key) || {
+          clientKey: key,
+          clientName: name,
+          phone: String(s.customers?.phone || ''),
+          totalPending: 0,
+          overdueAmount: 0,
+          oldestDateTs: ts,
+          invoices: [],
+        };
+        entry.totalPending += Number(s.saldoPendiente || 0);
+        if (s.isOverdue) entry.overdueAmount += Number(s.saldoPendiente || 0);
+        if (ts < entry.oldestDateTs) entry.oldestDateTs = ts;
+        entry.invoices.push(s);
+        map.set(key, entry);
+      });
+
+    const groups = Array.from(map.values()).map((g) => ({
+      ...g,
+      invoices: [...g.invoices].sort((a, b) => {
+        const ta = new Date(a.created_at || 0).getTime();
+        const tb = new Date(b.created_at || 0).getTime();
+        return pendingReportOrder === 'OLDEST_FIRST' ? ta - tb : tb - ta;
+      }),
+    }));
+
+    return groups.sort((a, b) =>
+      pendingReportOrder === 'OLDEST_FIRST'
+        ? a.oldestDateTs - b.oldestDateTs
+        : b.oldestDateTs - a.oldestDateTs
+    );
+  }, [processedSales, pendingReportOrder]);
+
+  const openPendingReportModal = () => {
+    setPendingReportSelectedClients(pendingClientsPortfolio.map((g) => g.clientKey));
+    setIsPendingReportOpen(true);
+  };
+
+  const selectedPendingGroups = React.useMemo(() => {
+    const sel = new Set(pendingReportSelectedClients);
+    return pendingClientsPortfolio.filter((g) => sel.has(g.clientKey));
+  }, [pendingClientsPortfolio, pendingReportSelectedClients]);
+
+  const handleExportPendingPortfolioPdf = async () => {
+    if (selectedPendingGroups.length === 0) {
+      toast({ variant: 'destructive', title: 'Selecciona al menos un cliente', description: 'Marca uno o más clientes con saldo pendiente.' });
+      return;
+    }
+    setExportingPendingReport(true);
+    try {
+      const branding = await loadPrintBranding('billing');
+      const grandTotal = selectedPendingGroups.reduce((s, g) => s + g.totalPending, 0);
+      const totalDocs = selectedPendingGroups.reduce((s, g) => s + g.invoices.length, 0);
+      const orderLabel =
+        pendingReportOrder === 'OLDEST_FIRST'
+          ? 'Más antigua → Más nueva'
+          : 'Más nueva → Más antigua';
+      const nowStr = new Date().toLocaleString('es-SV');
+
+      const escHtml = (v: any) =>
+        String(v ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+
+      let bodyHtml = '';
+      if (pendingReportGrouping === 'BY_CLIENT') {
+        bodyHtml = selectedPendingGroups
+          .map((group) => {
+            const rowsHtml = group.invoices
+              .map((inv: any) => {
+                const emision = inv.created_at ? new Date(inv.created_at).toLocaleDateString('es-SV') : '—';
+                const vence = inv.dueDate ? new Date(inv.dueDate).toLocaleDateString('es-SV') : '—';
+                const estado = inv.isOverdue
+                  ? `VENCIDA (${inv.daysOverdue} d)`
+                  : 'PENDIENTE';
+                return `
+                  <tr style="background:#fff5f5;">
+                    <td style="padding:6px 8px;border:1px solid #fecaca;font-family:monospace;font-weight:700;">${escHtml(inv.correlative || inv.id?.slice(0, 8))}</td>
+                    <td style="padding:6px 8px;border:1px solid #fecaca;">${emision}</td>
+                    <td style="padding:6px 8px;border:1px solid #fecaca;">${vence}</td>
+                    <td style="padding:6px 8px;border:1px solid #fecaca;text-align:right;font-family:monospace;">$${Number(inv.total || 0).toFixed(2)}</td>
+                    <td style="padding:6px 8px;border:1px solid #fecaca;text-align:right;font-family:monospace;">$${Number(inv.totalAbonado || 0).toFixed(2)}</td>
+                    <td style="padding:6px 8px;border:1px solid #fecaca;text-align:right;font-family:monospace;font-weight:900;color:#b91c1c;">$${Number(inv.saldoPendiente || 0).toFixed(2)}</td>
+                    <td style="padding:6px 8px;border:1px solid #fecaca;text-align:center;font-weight:800;color:#b91c1c;">${estado}</td>
+                  </tr>`;
+              })
+              .join('');
+
+            return `
+              <div style="margin-bottom:18px;page-break-inside:avoid;border:1.5px solid #fca5a5;border-radius:10px;overflow:hidden;">
+                <div style="background:#fee2e2;color:#991b1b;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;">
+                  <div>
+                    <strong style="font-size:13px;">${escHtml(group.clientName)}</strong>
+                    ${group.phone ? `<span style="font-size:11px;margin-left:8px;">Tel: ${escHtml(group.phone)}</span>` : ''}
+                  </div>
+                  <div style="font-family:monospace;font-weight:900;font-size:13px;">
+                    Pendiente: $${group.totalPending.toFixed(2)} (${group.invoices.length} doc.)
+                  </div>
+                </div>
+                <table style="width:100%;border-collapse:collapse;font-size:11px;">
+                  <thead>
+                    <tr style="background:#fef2f2;color:#7f1d1d;">
+                      <th style="padding:6px 8px;border:1px solid #fecaca;text-align:left;">Documento / DTE</th>
+                      <th style="padding:6px 8px;border:1px solid #fecaca;text-align:left;">Fecha Emisión</th>
+                      <th style="padding:6px 8px;border:1px solid #fecaca;text-align:left;">Vencimiento</th>
+                      <th style="padding:6px 8px;border:1px solid #fecaca;text-align:right;">Total</th>
+                      <th style="padding:6px 8px;border:1px solid #fecaca;text-align:right;">Abonado</th>
+                      <th style="padding:6px 8px;border:1px solid #fecaca;text-align:right;">Saldo Pendiente</th>
+                      <th style="padding:6px 8px;border:1px solid #fecaca;text-align:center;">Estado</th>
+                    </tr>
+                  </thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+              </div>`;
+          })
+          .join('');
+      } else {
+        const flat = selectedPendingGroups
+          .flatMap((g) => g.invoices.map((inv: any) => ({ ...inv, _clientName: g.clientName })))
+          .sort((a: any, b: any) => {
+            const ta = new Date(a.created_at || 0).getTime();
+            const tb = new Date(b.created_at || 0).getTime();
+            return pendingReportOrder === 'OLDEST_FIRST' ? ta - tb : tb - ta;
+          });
+        bodyHtml = `
+          <table style="width:100%;border-collapse:collapse;font-size:11px;">
+            <thead>
+              <tr style="background:#fee2e2;color:#991b1b;">
+                <th style="padding:6px 8px;border:1px solid #fca5a5;text-align:left;">Cliente</th>
+                <th style="padding:6px 8px;border:1px solid #fca5a5;text-align:left;">Documento</th>
+                <th style="padding:6px 8px;border:1px solid #fca5a5;text-align:left;">Emisión</th>
+                <th style="padding:6px 8px;border:1px solid #fca5a5;text-align:left;">Vencimiento</th>
+                <th style="padding:6px 8px;border:1px solid #fca5a5;text-align:right;">Saldo Pendiente</th>
+                <th style="padding:6px 8px;border:1px solid #fca5a5;text-align:center;">Estado</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${flat
+                .map((inv: any) => {
+                  const em = inv.created_at ? new Date(inv.created_at).toLocaleDateString('es-SV') : '—';
+                  const vn = inv.dueDate ? new Date(inv.dueDate).toLocaleDateString('es-SV') : '—';
+                  const st = inv.isOverdue ? `VENCIDA (${inv.daysOverdue} d)` : 'PENDIENTE';
+                  return `<tr style="background:#fff5f5;">
+                    <td style="padding:6px 8px;border:1px solid #fecaca;font-weight:700;">${escHtml(inv._clientName)}</td>
+                    <td style="padding:6px 8px;border:1px solid #fecaca;font-family:monospace;">${escHtml(inv.correlative || inv.id?.slice(0, 8))}</td>
+                    <td style="padding:6px 8px;border:1px solid #fecaca;">${em}</td>
+                    <td style="padding:6px 8px;border:1px solid #fecaca;">${vn}</td>
+                    <td style="padding:6px 8px;border:1px solid #fecaca;text-align:right;font-family:monospace;font-weight:900;color:#b91c1c;">$${Number(inv.saldoPendiente || 0).toFixed(2)}</td>
+                    <td style="padding:6px 8px;border:1px solid #fecaca;text-align:center;font-weight:800;color:#b91c1c;">${st}</td>
+                  </tr>`;
+                })
+                .join('')}
+            </tbody>
+          </table>`;
+      }
+
+      const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"/><title>Cartera Pendiente CXC</title>
+        <style>@page{size:letter;margin:14mm;}body{font-family:Segoe UI,Arial,sans-serif;color:#0f172a;margin:0;}</style>
+        </head><body>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #dc2626;padding-bottom:10px;margin-bottom:14px;">
+            <div>
+              <div style="font-size:16px;font-weight:900;color:#0f172a;">${escHtml(branding.companyName || 'ERP NEXWAY')}</div>
+              <div style="font-size:13px;font-weight:800;color:#b91c1c;margin-top:2px;">REPORTE DE CUENTAS PENDIENTES POR COBRAR (SEPARACIÓN POR CLIENTE)</div>
+              <div style="font-size:11px;color:#475569;">Orden: ${orderLabel} · Generado: ${nowStr}</div>
+            </div>
+            <div style="text-align:right;background:#fef2f2;border:1.5px solid #dc2626;border-radius:8px;padding:8px 12px;">
+              <div style="font-size:10px;font-weight:800;color:#991b1b;text-transform:uppercase;">Total Pendiente en Rojo</div>
+              <div style="font-size:18px;font-weight:900;font-family:monospace;color:#b91c1c;">$${grandTotal.toFixed(2)}</div>
+              <div style="font-size:10px;color:#7f1d1d;">${selectedPendingGroups.length} cliente(s) · ${totalDocs} factura(s)</div>
+            </div>
+          </div>
+          ${bodyHtml}
+        </body></html>`;
+
+      printHtmlDocument(html, `Cartera Pendiente CXC - ${new Date().toISOString().slice(0, 10)}`);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error generando PDF', description: err?.message });
+    } finally {
+      setExportingPendingReport(false);
+    }
+  };
+
+  const handleExportPendingPortfolioExcel = async () => {
+    if (selectedPendingGroups.length === 0) {
+      toast({ variant: 'destructive', title: 'Selecciona al menos un cliente', description: 'Marca uno o más clientes con saldo pendiente.' });
+      return;
+    }
+    setExportingPendingReport(true);
+    try {
+      const XLSX = await import('xlsx');
+      const summaryRows = selectedPendingGroups.map((g) => ({
+        Cliente: g.clientName,
+        Telefono: g.phone || '—',
+        'Facturas Pendientes': g.invoices.length,
+        'Factura Más Antigua': new Date(g.oldestDateTs).toLocaleDateString('es-SV'),
+        'Saldo Vencido (USD)': Number(g.overdueAmount.toFixed(2)),
+        'Total Pendiente (USD)': Number(g.totalPending.toFixed(2)),
+        Estado: g.overdueAmount > 0 ? 'ROJO - CON MORA' : 'ROJO - PENDIENTE',
+      }));
+
+      const detailRows = selectedPendingGroups.flatMap((g) =>
+        g.invoices.map((inv: any) => ({
+          Cliente: g.clientName,
+          Documento: inv.correlative || inv.id?.slice(0, 8),
+          'Fecha Emisión': inv.created_at ? new Date(inv.created_at).toLocaleDateString('es-SV') : '—',
+          'Fecha Vencimiento': inv.dueDate ? new Date(inv.dueDate).toLocaleDateString('es-SV') : '—',
+          'Días Atraso': inv.isOverdue ? inv.daysOverdue : 0,
+          'Total Factura (USD)': Number(Number(inv.total || 0).toFixed(2)),
+          'Total Abonado (USD)': Number(Number(inv.totalAbonado || 0).toFixed(2)),
+          'Saldo Pendiente (USD)': Number(Number(inv.saldoPendiente || 0).toFixed(2)),
+          Estado: inv.isOverdue ? 'PENDIENTE VENCIDA (ROJO)' : 'PENDIENTE (ROJO)',
+        }))
+      );
+
+      const wb = XLSX.utils.book_new();
+      const ws1 = XLSX.utils.json_to_sheet(summaryRows);
+      const ws2 = XLSX.utils.json_to_sheet(detailRows);
+      XLSX.utils.book_append_sheet(wb, ws1, 'Resumen Clientes');
+      XLSX.utils.book_append_sheet(wb, ws2, 'Detalle Antigua a Nueva');
+      XLSX.writeFile(wb, `CXC_Cartera_Pendiente_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      toast({ title: 'Excel de Cartera Pendiente descargado ✓', description: `${detailRows.length} factura(s) exportadas.` });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error exportando Excel', description: err?.message });
+    } finally {
+      setExportingPendingReport(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Tarjetas de Métricas Resumen */}
@@ -1157,6 +1414,15 @@ export default function CxcTab() {
                 <SelectItem value="PAGADO">Pagadas Completas</SelectItem>
               </SelectContent>
             </Select>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={openPendingReportModal}
+              className="h-9 text-xs font-black rounded-xl gap-1.5 border-rose-500/50 bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20"
+              title="Generar archivo PDF o Excel separado por cliente con cuentas pendientes (de la más antigua a la más nueva, resaltadas en rojo)"
+            >
+              <AlertTriangle size={14} /> Pendientes PDF / Excel
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -2068,6 +2334,166 @@ export default function CxcTab() {
               {isSavingMultiPay ? <Loader2 size={13} className="animate-spin" /> : <Receipt size={13} />}
               Aplicar Cobro y Emitir Recibo Oficial
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL: REPORTE DE CARTERA PENDIENTE (PDF / EXCEL, MÁS ANTIGUA A MÁS NUEVA, EN ROJO) */}
+      <Dialog open={isPendingReportOpen} onOpenChange={setIsPendingReportOpen}>
+        <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col p-0 overflow-hidden rounded-2xl">
+          <DialogHeader className="px-5 py-4 border-b border-rose-500/25 bg-rose-500/[0.06] shrink-0">
+            <DialogTitle className="text-base font-black text-rose-700 dark:text-rose-400 flex items-center gap-2">
+              <AlertTriangle size={18} />
+              Separación de Cuentas Pendientes (PDF / Excel)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Selecciona los clientes con saldo pendiente. Todas las cuentas pendientes aparecen resaltadas en rojo y ordenadas cronológicamente.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+            {/* Controles de Orden y Separación */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
+              <div className="flex flex-wrap items-center gap-2">
+                <Select value={pendingReportOrder} onValueChange={(v: any) => setPendingReportOrder(v)}>
+                  <SelectTrigger className="h-8 w-52 text-xs font-bold rounded-xl">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="OLDEST_FIRST">Más antigua → Más nueva</SelectItem>
+                    <SelectItem value="NEWEST_FIRST">Más nueva → Más antigua</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Select value={pendingReportGrouping} onValueChange={(v: any) => setPendingReportGrouping(v)}>
+                  <SelectTrigger className="h-8 w-48 text-xs font-bold rounded-xl">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="BY_CLIENT">Separado por cliente</SelectItem>
+                    <SelectItem value="CHRONOLOGICAL">Listado global cronológico</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setPendingReportSelectedClients(pendingClientsPortfolio.map((g) => g.clientKey))}
+                  className="font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  Marcar todos
+                </button>
+                <span className="text-muted-foreground">·</span>
+                <button
+                  type="button"
+                  onClick={() => setPendingReportSelectedClients([])}
+                  className="font-bold text-muted-foreground hover:text-foreground hover:underline"
+                >
+                  Desmarcar
+                </button>
+              </div>
+            </div>
+
+            {pendingClientsPortfolio.length === 0 ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                No hay cuentas pendientes por cobrar en este momento.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {pendingClientsPortfolio.map((group) => {
+                  const checked = pendingReportSelectedClients.includes(group.clientKey);
+                  return (
+                    <div
+                      key={group.clientKey}
+                      className={`rounded-xl border transition-all overflow-hidden ${
+                        checked
+                          ? 'border-rose-500/50 bg-rose-500/[0.05]'
+                          : 'border-border bg-muted/20 opacity-65'
+                      }`}
+                    >
+                      <label className="px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer border-b border-rose-500/20">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setPendingReportSelectedClients((prev) => [...prev, group.clientKey]);
+                              } else {
+                                setPendingReportSelectedClients((prev) => prev.filter((k) => k !== group.clientKey));
+                              }
+                            }}
+                            className="h-4 w-4 accent-rose-600 rounded"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-black text-foreground truncate">{group.clientName}</p>
+                            <p className="text-[10px] text-rose-600 dark:text-rose-400 font-bold">
+                              {group.invoices.length} factura(s) pendiente(s) · Desde{' '}
+                              {new Date(group.oldestDateTs).toLocaleDateString('es-SV')}
+                            </p>
+                          </div>
+                        </div>
+                        <Badge className="bg-rose-600 text-white border-0 font-mono text-xs font-black shrink-0">
+                          ${group.totalPending.toFixed(2)}
+                        </Badge>
+                      </label>
+                      {checked && (
+                        <div className="divide-y divide-rose-500/15 px-3.5 py-1">
+                          {group.invoices.map((inv: any) => (
+                            <div key={inv.id} className="py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
+                                  {inv.correlative || inv.id?.slice(0, 8)}
+                                </span>
+                                <span className="text-muted-foreground">
+                                  {inv.created_at ? new Date(inv.created_at).toLocaleDateString('es-SV') : '—'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-mono font-black text-rose-600 dark:text-rose-400">
+                                  ${Number(inv.saldoPendiente || 0).toFixed(2)}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-rose-600/15 text-rose-600 dark:text-rose-400 text-[9.5px] font-black uppercase">
+                                  {inv.isOverdue ? `Vencida ${inv.daysOverdue}d` : 'Pendiente'}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="px-5 py-3 border-t border-border bg-muted/20 shrink-0 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-black text-rose-600 dark:text-rose-400 font-mono">
+              Total seleccionado: $
+              {selectedPendingGroups.reduce((s, g) => s + g.totalPending, 0).toFixed(2)} ({selectedPendingGroups.length} clientes)
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={exportingPendingReport || selectedPendingGroups.length === 0}
+                onClick={handleExportPendingPortfolioExcel}
+                className="h-9 rounded-xl text-xs font-bold gap-1.5 border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+              >
+                <FileSpreadsheet size={14} /> Descargar Excel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={exportingPendingReport || selectedPendingGroups.length === 0}
+                onClick={handleExportPendingPortfolioPdf}
+                className="h-9 rounded-xl text-xs font-black gap-1.5 bg-rose-600 hover:bg-rose-700 text-white"
+              >
+                {exportingPendingReport ? <Loader2 size={13} className="animate-spin" /> : <Printer size={14} />}
+                Generar PDF en Rojo
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>

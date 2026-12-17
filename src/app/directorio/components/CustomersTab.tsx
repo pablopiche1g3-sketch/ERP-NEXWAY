@@ -36,7 +36,12 @@ import {
   ShieldCheck,
   Filter,
   ExternalLink,
-  Sparkles
+  Sparkles,
+  LayoutGrid,
+  LayoutList,
+  Copy,
+  Receipt,
+  Save,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -63,6 +68,7 @@ import {
   validateContribuyenteMH
 } from '@/lib/hacienda-sv-catalogs';
 import { parseCoordsFromText } from '@/components/CrmMap';
+import { scoreSmartMatch } from '@/lib/smart-search';
 import * as XLSX from 'xlsx';
 
 export interface CustomerRecord {
@@ -104,8 +110,12 @@ export default function CustomersTab() {
 
   // Búsqueda y filtros
   const [searchTerm, setSearchTerm] = useState('');
+  const [showAllCustomers, setShowAllCustomers] = useState(false);
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
   const [typeFilter, setTypeFilter] = useState<'all' | 'cf' | 'ccf' | 'credit'>('all');
   const [activeFormTab, setActiveFormTab] = useState<'cf' | 'ccf'>('cf');
+  const [quickNoteDraft, setQuickNoteDraft] = useState('');
+  const [savingQuickNote, setSavingQuickNote] = useState(false);
 
   // Formulario de Alta
   const [form, setForm] = useState({
@@ -276,6 +286,7 @@ export default function CustomersTab() {
   // Cargar historial de ventas al abrir Ficha 360°
   const handleOpen360Modal = async (cust: CustomerRecord) => {
     setSelectedCust360(cust);
+    setQuickNoteDraft(cust.notes || '');
     setLoadingCustSales(true);
     try {
       const { data, error } = await supabase
@@ -680,20 +691,25 @@ export default function CustomersTab() {
     return { total, ccfCount, cfCount, creditCount, totalCreditLimit, granContribCount };
   }, [customers]);
 
-  // Filtrado reactivo
-  const filteredCustomers = useMemo(() => {
-    return customers.filter(c => {
-      const q = searchTerm.toLowerCase().trim();
-      const matchSearch = !q || (
-        c.name.toLowerCase().includes(q) ||
-        (c.commercial_name && c.commercial_name.toLowerCase().includes(q)) ||
-        (c.nit && c.nit.toLowerCase().includes(q)) ||
-        (c.nrc && c.nrc.toLowerCase().includes(q)) ||
-        (c.phone && c.phone.includes(q)) ||
-        (c.giro && c.giro.toLowerCase().includes(q))
-      );
+  const isCustomerSearchActive =
+    searchTerm.trim().length > 0 || typeFilter !== 'all' || showAllCustomers;
 
-      const matchType = 
+  // Filtrado reactivo inteligente (bajo demanda)
+  const filteredCustomers = useMemo(() => {
+    if (!isCustomerSearchActive) return [];
+    const q = searchTerm.trim();
+    const list = customers.filter(c => {
+      const matchSearch =
+        !q ||
+        scoreSmartMatch(q, c.nit || c.nrc || '', c.name, [
+          c.commercial_name,
+          c.nrc,
+          c.phone,
+          c.giro,
+          c.email,
+        ]) > 0;
+
+      const matchType =
         typeFilter === 'all' ||
         (typeFilter === 'cf' && c.category === 'Consumidor Final') ||
         (typeFilter === 'ccf' && c.category === 'Crédito Fiscal') ||
@@ -701,7 +717,75 @@ export default function CustomersTab() {
 
       return matchSearch && matchType;
     });
-  }, [searchTerm, typeFilter, customers]);
+
+    if (!q) return list;
+    return [...list].sort(
+      (a, b) =>
+        scoreSmartMatch(q, b.nit || b.nrc || '', b.name, [b.commercial_name, b.phone, b.giro]) -
+        scoreSmartMatch(q, a.nit || a.nrc || '', a.name, [a.commercial_name, a.phone, a.giro])
+    );
+  }, [searchTerm, typeFilter, customers, isCustomerSearchActive]);
+
+  const handleSaveQuickCustomerNote = async () => {
+    if (!selectedCust360) return;
+    setSavingQuickNote(true);
+    try {
+      const { error } = await supabase
+        .from('customers')
+        .update({ notes: quickNoteDraft.trim() })
+        .eq('id', selectedCust360.id);
+      if (error) throw error;
+      setSelectedCust360({ ...selectedCust360, notes: quickNoteDraft.trim() });
+      setCustomers((prev) =>
+        prev.map((c) => (c.id === selectedCust360.id ? { ...c, notes: quickNoteDraft.trim() } : c))
+      );
+      toast({ title: 'Nota guardada ✓', description: `Seguimiento actualizado para ${selectedCust360.name}.` });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error', description: err?.message });
+    } finally {
+      setSavingQuickNote(false);
+    }
+  };
+
+  const handleOpenEditModal = (customer: CustomerRecord) => {
+    const deptCode = customer.department_code || findDepartmentCode(customer.department || 'San Salvador') || '06';
+    const munis = findMunicipalityList(deptCode);
+    const matchedMuni =
+      munis.find((m) => m.codigo === customer.municipality_code) ||
+      munis.find((m) => m.descripcion.toLowerCase() === (customer.municipality || '').toLowerCase()) ||
+      munis[0];
+    setEditingCustomer(customer);
+    setEditForm({
+      id: customer.id,
+      name: customer.name,
+      commercial_name: customer.commercial_name || '',
+      nit: customer.nit || '',
+      nrc: customer.nrc || '',
+      giro: customer.giro || '',
+      cod_actividad: customer.cod_actividad || '',
+      email: customer.email || '',
+      phone: customer.phone || '',
+      address: customer.address || '',
+      maps_url:
+        customer.maps_url ||
+        (typeof customer.lat === 'number' && typeof customer.lng === 'number'
+          ? `${customer.lat.toFixed(6)}, ${customer.lng.toFixed(6)}`
+          : ''),
+      department: customer.department || CAT_012_DEPARTAMENTOS.find((d) => d.codigo === deptCode)?.descripcion || 'San Salvador',
+      department_code: deptCode,
+      municipality: matchedMuni?.descripcion || customer.municipality || '',
+      municipality_code: matchedMuni?.codigo || customer.municipality_code || '',
+      type: customer.type || 'Individual',
+      category: customer.category || 'Consumidor Final',
+      is_authorized_credit: !!customer.is_authorized_credit,
+      credit_limit: (customer.credit_limit || 0).toString(),
+      credit_days: (customer.credit_days || 30).toString(),
+      is_gran_contribuyente: !!customer.is_gran_contribuyente,
+      price_list_id: customer.price_list_id || '',
+      notes: customer.notes || '',
+    });
+    setIsEditOpen(true);
+  };
 
   return (
     <div className="min-h-screen bg-transparent p-4 md:p-6 transition-colors duration-300 relative overflow-hidden space-y-6">
@@ -1079,19 +1163,30 @@ export default function CustomersTab() {
             {/* Panel Central/Derecho: Tabla Densa y Filtros */}
             <div className="xl:col-span-8 space-y-4">
               
-              {/* Barra de Filtros */}
-              <div className="bg-card p-3 rounded-2xl border border-border/60 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shadow-sm">
-                <div className="relative flex-1">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={14} />
-                  <Input 
-                    placeholder="Buscar por nombre, NIT, NRC, giro o teléfono..." 
-                    value={searchTerm}
-                    onChange={e => setSearchTerm(e.target.value)}
-                    className="pl-8 h-8 text-xs bg-background"
-                  />
+              {/* Barra de Filtros Interactiva */}
+              <div className="bg-card p-3 rounded-2xl border border-border/60 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 shadow-sm">
+                <div className="relative flex-1 flex items-center gap-1.5">
+                  <div className="relative flex-1">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={14} />
+                    <Input 
+                      placeholder="Escribe nombre, NIT, NRC o teléfono del cliente..." 
+                      value={searchTerm}
+                      onChange={e => setSearchTerm(e.target.value)}
+                      className="pl-8 h-8 text-xs bg-background"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={showAllCustomers ? 'secondary' : 'outline'}
+                    onClick={() => setShowAllCustomers((v) => !v)}
+                    className="h-8 text-[11px] px-2.5 font-bold shrink-0"
+                  >
+                    {showAllCustomers ? 'Solo buscar' : `Ver todos (${stats.total})`}
+                  </Button>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Button 
                     size="sm" 
                     variant={typeFilter === 'all' ? 'default' : 'outline'}
@@ -1114,12 +1209,164 @@ export default function CustomersTab() {
                     onClick={() => setTypeFilter('credit')}
                     className="h-8 text-xs px-2.5 text-emerald-600 dark:text-emerald-400"
                   >
-                    Con Crédito ({stats.creditCount})
+                    Crédito ({stats.creditCount})
                   </Button>
+                  <div className="flex items-center border border-border rounded-lg p-0.5 bg-background">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('cards')}
+                      className={`p-1 rounded-md ${viewMode === 'cards' ? 'bg-indigo-600 text-white' : 'text-muted-foreground hover:text-foreground'}`}
+                      title="Vista Tarjetas Interactivas"
+                    >
+                      <LayoutGrid size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('table')}
+                      className={`p-1 rounded-md ${viewMode === 'table' ? 'bg-indigo-600 text-white' : 'text-muted-foreground hover:text-foreground'}`}
+                      title="Vista Tabla"
+                    >
+                      <LayoutList size={14} />
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              {/* Tabla de Clientes de Alta Densidad (optimizada para scroll táctil en iPad) */}
+              {/* Vista Tarjetas Interactivas (360° en 1 clic) */}
+              {!loadingData && !isCustomerSearchActive ? (
+                <Card className="border-dashed border-border/70 rounded-2xl p-10 text-center space-y-2.5 bg-card/60">
+                  <Search size={26} className="mx-auto text-indigo-500/60" />
+                  <p className="text-xs font-black text-foreground">Escribe el nombre, NIT o teléfono del cliente que buscas</p>
+                  <p className="text-[11px] text-muted-foreground max-w-md mx-auto">
+                    Solo aparecerán las coincidencias exactas con accesos directos a Facturar, Cotizar, WhatsApp y Expediente 360°.
+                  </p>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setShowAllCustomers(true)} className="h-8 rounded-xl text-xs font-bold">
+                    Ver todos los clientes ({stats.total})
+                  </Button>
+                </Card>
+              ) : !loadingData && viewMode === 'cards' ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {filteredCustomers.length === 0 ? (
+                    <Card className="md:col-span-2 p-10 text-center text-xs text-muted-foreground rounded-2xl">
+                      No se encontraron clientes que coincidan con la búsqueda.
+                    </Card>
+                  ) : (
+                    filteredCustomers.map((customer) => {
+                      const cleanPhone = customer.phone ? customer.phone.replace(/[^0-9]/g, '') : '';
+                      const waLink = cleanPhone ? `https://wa.me/503${cleanPhone}` : null;
+                      const creditLimit = Number(customer.credit_limit || 0);
+                      const hasGps = Boolean(customer.maps_url || (customer.lat && customer.lng));
+                      const mapHref =
+                        customer.maps_url ||
+                        (customer.lat && customer.lng ? `https://www.google.com/maps?q=${customer.lat},${customer.lng}` : '');
+
+                      return (
+                        <Card
+                          key={customer.id}
+                          onClick={() => handleOpen360Modal(customer)}
+                          className="rounded-2xl border-border/60 hover:border-indigo-500/50 hover:shadow-md transition-all cursor-pointer p-3.5 space-y-2.5 bg-card"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <h4 className="text-xs font-black text-foreground truncate">{customer.name}</h4>
+                                <Badge variant="outline" className="text-[9px] px-1.5 h-4">
+                                  {customer.category || 'CF'}
+                                </Badge>
+                                {customer.is_gran_contribuyente && (
+                                  <Badge className="bg-amber-500 text-white text-[8.5px] h-4 px-1.5">Gran Contrib.</Badge>
+                                )}
+                              </div>
+                              <p className="text-[10.5px] text-muted-foreground font-mono mt-0.5 truncate">
+                                NIT: {customer.nit || '—'} · NRC: {customer.nrc || '—'}
+                              </p>
+                            </div>
+                            {customer.is_authorized_credit ? (
+                              <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-mono text-[10px] shrink-0">
+                                Crédito ${creditLimit.toFixed(0)}
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" className="text-[10px] text-muted-foreground shrink-0">Contado</Badge>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-muted-foreground">
+                            {customer.phone && <span className="inline-flex items-center gap-1"><Phone size={11} /> {customer.phone}</span>}
+                            {customer.email && <span className="inline-flex items-center gap-1 truncate max-w-[190px]"><Mail size={11} /> {customer.email}</span>}
+                            {customer.department && <span className="inline-flex items-center gap-1"><MapPin size={11} /> {customer.department}</span>}
+                          </div>
+
+                          <div className="pt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-1.5" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => router.push('/billing')}
+                                className="h-7 px-2 rounded-lg text-[10px] font-bold gap-1 text-indigo-600 dark:text-indigo-400 border-indigo-500/30"
+                              >
+                                <Receipt size={11} /> Facturar
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => router.push('/finanzas?tab=creditos')}
+                                className="h-7 px-2 rounded-lg text-[10px] font-bold gap-1"
+                              >
+                                <DollarSign size={11} /> CXC
+                              </Button>
+                              {waLink && (
+                                <a
+                                  href={waLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 text-[10px] font-bold"
+                                >
+                                  <MessageCircle size={11} /> WA
+                                </a>
+                              )}
+                              {hasGps && mapHref && (
+                                <a
+                                  href={mapHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-sky-500/30 text-sky-600 dark:text-sky-400 hover:bg-sky-500/10 text-[10px] font-bold"
+                                >
+                                  <MapPin size={11} /> Mapa
+                                </a>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => handleOpen360Modal(customer)}
+                                className="h-7 px-2 rounded-lg text-[10px] font-black text-indigo-600 dark:text-indigo-400"
+                              >
+                                <Eye size={12} className="mr-1" /> 360°
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => handleOpenEditModal(customer)}
+                                className="h-7 w-7 p-0 rounded-lg text-muted-foreground hover:text-foreground"
+                                title="Editar cliente"
+                              >
+                                <Pencil size={12} />
+                              </Button>
+                            </div>
+                          </div>
+                        </Card>
+                      );
+                    })
+                  )}
+                </div>
+              ) : (
+
+              /* Tabla de Clientes de Alta Densidad (optimizada para scroll táctil en iPad) */
               <Card className="border-border/60 shadow-sm rounded-2xl overflow-hidden">
                 <div className="max-h-[620px] overflow-x-auto overflow-y-auto touch-pan-x touch-pan-y" style={{ WebkitOverflowScrolling: 'touch' }}>
                   <Table className="min-w-[760px]">
@@ -1378,6 +1625,7 @@ export default function CustomersTab() {
                   </Table>
                 </div>
               </Card>
+              )}
             </div>
           </div>
         </TabsContent>
@@ -1559,6 +1807,29 @@ export default function CustomersTab() {
                       )}
                     </TableBody>
                   </Table>
+                </div>
+              </div>
+
+              {/* Bitácora / Nota rápida interactiva */}
+              <div className="space-y-1.5 pt-1">
+                <Label className="text-[11px] font-bold text-muted-foreground">Nota / Seguimiento Interno</Label>
+                <div className="flex gap-2">
+                  <Input
+                    value={quickNoteDraft}
+                    onChange={(e) => setQuickNoteDraft(e.target.value)}
+                    placeholder="Ej. Prefiere entregas por la tarde, contactar por WhatsApp..."
+                    className="h-8 text-xs rounded-xl flex-1"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={savingQuickNote}
+                    onClick={handleSaveQuickCustomerNote}
+                    className="h-8 rounded-xl text-xs font-bold gap-1 shrink-0"
+                  >
+                    {savingQuickNote ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} Guardar
+                  </Button>
                 </div>
               </div>
 

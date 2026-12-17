@@ -43,6 +43,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { printHtmlDocument } from '@/lib/print-engine';
+import { scoreSmartMatch } from '@/lib/smart-search';
 
 const UNIT_OPTIONS = [
   'Unidad',
@@ -183,6 +184,7 @@ export function CatalogAndCategoriesPanel({
 
   // Filtros propios independientes de Existencias
   const [catalogSearch, setCatalogSearch] = useState('');
+  const [showAllCatalog, setShowAllCatalog] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [onlyMissingLocation, setOnlyMissingLocation] = useState(false);
   const [sortBy, setSortBy] = useState<'name' | 'sku' | 'recent' | 'category'>('name');
@@ -228,8 +230,15 @@ export function CatalogAndCategoriesPanel({
     };
   }, [inventory]);
 
+  const isCatalogSearchActive =
+    catalogSearch.trim().length > 0 ||
+    selectedCategory !== 'ALL' ||
+    onlyMissingLocation ||
+    showAllCatalog;
+
   const filteredCatalog = useMemo(() => {
-    const q = catalogSearch.trim().toLowerCase();
+    if (!isCatalogSearchActive) return [];
+    const q = catalogSearch.trim();
     const list = (inventory || []).filter((item) => {
       const itemCat = String(item.category || 'General').trim() || 'General';
       if (selectedCategory !== 'ALL' && itemCat.toLowerCase() !== selectedCategory.toLowerCase()) {
@@ -239,13 +248,24 @@ export function CatalogAndCategoriesPanel({
         return false;
       }
       if (q) {
-        const hay = `${item.sku || ''} ${item.name || ''} ${item.brand || ''} ${itemCat} ${item.location || ''} ${
-          item.default_supplier_name || ''
-        }`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        const sc = scoreSmartMatch(q, item.sku, item.name, [
+          item.brand,
+          itemCat,
+          item.location,
+          item.default_supplier_name,
+        ]);
+        if (sc <= 0) return false;
       }
       return true;
     });
+
+    if (q) {
+      return [...list].sort(
+        (a, b) =>
+          scoreSmartMatch(q, b.sku, b.name, [b.brand, b.category, b.location]) -
+          scoreSmartMatch(q, a.sku, a.name, [a.brand, a.category, a.location])
+      );
+    }
 
     return [...list].sort((a, b) => {
       if (sortBy === 'sku') return String(a.sku || '').localeCompare(String(b.sku || ''));
@@ -258,7 +278,7 @@ export function CatalogAndCategoriesPanel({
       }
       return String(a.name || '').localeCompare(String(b.name || ''));
     });
-  }, [inventory, catalogSearch, selectedCategory, onlyMissingLocation, sortBy]);
+  }, [inventory, catalogSearch, selectedCategory, onlyMissingLocation, sortBy, isCatalogSearchActive]);
 
   const resetForm = () => {
     setEditingSku(null);
@@ -1062,22 +1082,50 @@ export function CatalogAndCategoriesPanel({
                   <span className="text-rose-500 font-bold"> · Sin ubicación asignada</span>
                 )}
               </span>
-              <button
-                type="button"
-                onClick={toggleSelectAllVisible}
-                className="font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
-              >
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowAllCatalog((v) => !v)}
+                  className="font-bold text-muted-foreground hover:text-foreground hover:underline"
+                >
+                  {showAllCatalog ? 'Ocultar listado completo' : `Ver todos (${stats.total})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleSelectAllVisible}
+                  className="font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
                 {filteredCatalog.length > 0 &&
                 filteredCatalog.every((i) => selectedSkus.includes(String(i.sku)))
                   ? 'Deseleccionar visibles'
                   : 'Seleccionar visibles'}
-              </button>
+                </button>
+              </div>
             </div>
 
             {loading ? (
               <div className="py-20 text-center text-xs text-muted-foreground">
                 <Loader2 className="animate-spin mx-auto mb-2" size={20} />
                 Sincronizando Catálogo Maestro...
+              </div>
+            ) : !isCatalogSearchActive ? (
+              <div className="py-14 text-center px-4 space-y-2.5">
+                <Search size={26} className="mx-auto text-indigo-500/60" />
+                <p className="text-xs font-black text-foreground">
+                  Escribe el nombre o código del producto para ver coincidencias
+                </p>
+                <p className="text-[11px] text-muted-foreground max-w-md mx-auto">
+                  Por ejemplo: escribe <strong>&ldquo;aceite&rdquo;</strong> o el <strong>código SKU</strong>. Así evitas tablas saturadas innecesarias.
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setShowAllCatalog(true)}
+                  className="h-8 rounded-xl text-[11px] font-bold"
+                >
+                  Ver todos ({stats.total} productos)
+                </Button>
               </div>
             ) : filteredCatalog.length === 0 ? (
               <div className="py-20 text-center text-xs text-muted-foreground italic px-4">

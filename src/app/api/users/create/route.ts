@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { assertResourceLimitServer } from '@/lib/tenant-plan-server';
 import { requireServerAuth, requireServerRole } from '@/lib/security/server-rbac';
 import { validatePasswordPolicy } from '@/lib/security/password-policy';
-import { hashSecurityPin, isHashedPin } from '@/lib/security/pin-hash';
+import { encryptPinForAdminVault, hashSecurityPin, isHashedPin } from '@/lib/security/pin-hash';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -59,6 +59,7 @@ function sanitizePublicPermissions(perms: any): Record<string, any> {
   const copy = { ...perms };
   delete copy.pin_code;
   delete copy.pin_hash;
+  delete copy.pin_cipher;
   return copy;
 }
 
@@ -299,6 +300,7 @@ export async function POST(request: NextRequest) {
       branch_id,
       warehouse_id,
       pin_code,
+      revoke_pin,
       status,
       permissions,
       allowed_modules,
@@ -433,28 +435,48 @@ export async function POST(request: NextRequest) {
         ? existingProfile.permissions
         : {};
 
-    // Resolver hash seguro del PIN (nuevo hash si envió uno nuevo, o conservar/migrar el existente)
+    // Resolver hash seguro del PIN + bóveda AES-256-GCM para consulta exclusiva de Admin/Gerencia
+    const shouldRevokePin = Boolean(revoke_pin);
     let resolvedPinHash = '';
-    if (cleanPinInput.length >= 4) {
-      resolvedPinHash = isHashedPin(cleanPinInput) ? cleanPinInput : hashSecurityPin(cleanPinInput);
-    } else if (prevPerms.pin_hash && isHashedPin(prevPerms.pin_hash)) {
-      resolvedPinHash = prevPerms.pin_hash;
-    } else if (prevPerms.pin_code && String(prevPerms.pin_code).trim().length >= 4) {
-      resolvedPinHash = hashSecurityPin(String(prevPerms.pin_code).trim());
+    let resolvedPinCipher = '';
+
+    if (!shouldRevokePin) {
+      if (cleanPinInput.length >= 4) {
+        resolvedPinHash = isHashedPin(cleanPinInput) ? cleanPinInput : hashSecurityPin(cleanPinInput);
+        if (!isHashedPin(cleanPinInput)) {
+          resolvedPinCipher = encryptPinForAdminVault(cleanPinInput);
+        } else if (prevPerms.pin_cipher) {
+          resolvedPinCipher = String(prevPerms.pin_cipher);
+        }
+      } else if (prevPerms.pin_hash && isHashedPin(prevPerms.pin_hash)) {
+        resolvedPinHash = prevPerms.pin_hash;
+        if (prevPerms.pin_cipher) {
+          resolvedPinCipher = String(prevPerms.pin_cipher);
+        }
+      } else if (prevPerms.pin_code && String(prevPerms.pin_code).trim().length >= 4) {
+        const rawOld = String(prevPerms.pin_code).trim();
+        resolvedPinHash = hashSecurityPin(rawOld);
+        resolvedPinCipher = encryptPinForAdminVault(rawOld);
+      }
     }
 
     const cleanPrevPerms = { ...prevPerms };
     delete cleanPrevPerms.pin_code;
+    delete cleanPrevPerms.pin_hash;
+    delete cleanPrevPerms.pin_cipher;
 
     const cleanIncomingPerms =
       permissions && typeof permissions === 'object' ? { ...permissions } : {};
     delete cleanIncomingPerms.pin_code;
+    delete cleanIncomingPerms.pin_hash;
+    delete cleanIncomingPerms.pin_cipher;
 
     const mergedPermissions: Record<string, any> = {
       ...cleanPrevPerms,
       ...cleanIncomingPerms,
       full_name: displayFullName,
       ...(resolvedPinHash ? { pin_hash: resolvedPinHash } : {}),
+      ...(resolvedPinCipher ? { pin_cipher: resolvedPinCipher } : {}),
       status: status || prevPerms.status || 'ACTIVO',
       modules: Array.isArray(allowed_modules)
         ? allowed_modules
@@ -547,6 +569,7 @@ export async function POST(request: NextRequest) {
         branch_id: profilePayload.branch_id,
         warehouse_id: resolvedWarehouseId,
         ...(resolvedPinHash ? { pin_hash: resolvedPinHash } : {}),
+        ...(resolvedPinCipher ? { pin_cipher: resolvedPinCipher } : {}),
         status: mergedPermissions.status,
         allowed_modules: mergedPermissions.modules,
         allowed_tabs: mergedPermissions.tabs,

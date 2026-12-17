@@ -42,6 +42,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { smartFilterAndSort } from '@/lib/smart-search';
 import { Badge } from '@/components/ui/badge';
 import { useRouter } from 'next/navigation';
 import { ModeToggle } from '@/components/mode-toggle';
@@ -3006,13 +3007,16 @@ export default function PurchasesTab({
                       />
                       {skuSearch.trim().length > 0 && !inventory.some(p => p.sku === skuSearch.trim().toUpperCase()) && (
                         <div className="absolute z-40 left-0 right-0 top-[60px] bg-popover dark:bg-[#161430] border border-border dark:border-white/15 rounded-xl shadow-2xl max-h-56 overflow-y-auto p-1 divide-y divide-border/50 dark:divide-white/5">
-                          {inventory
-                            .filter(p =>
-                              p.sku.toLowerCase().includes(skuSearch.trim().toLowerCase()) ||
-                              (p.name && p.name.toLowerCase().includes(skuSearch.trim().toLowerCase()))
-                            )
-                            .slice(0, 10)
-                            .map(p => (
+                          {smartFilterAndSort(
+                            inventory,
+                            skuSearch,
+                            {
+                              code: (p) => p.sku,
+                              name: (p) => p.name,
+                              extra: (p) => [p.category, p.brand],
+                            },
+                            { limit: 12 }
+                          ).map(p => (
                               <button
                                 key={p.sku}
                                 type="button"

@@ -12,6 +12,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { useUser } from '@/supabase/use-user';
+import {
+  createEmptyDossier,
+  exportEmployeeDossiersExcel,
+  loadEmployeeDossiers,
+  printEmployeeDossierPdf,
+  saveEmployeeDossier,
+  uploadEmployeeAttachment,
+  type EmployeeAttachment,
+  type EmployeeDossier,
+} from '@/lib/employee-profiles';
 import { saveManagerCreditPin } from '@/lib/credit-authorization';
 import { isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
 import { getAuthHeadersClient } from '@/lib/mail/client-mail';
@@ -43,7 +54,17 @@ import {
   Store,
   TrendingUp,
   Eye,
-  EyeOff
+  EyeOff,
+  FileText,
+  FileSpreadsheet,
+  Upload,
+  Download,
+  Copy,
+  UserX,
+  Briefcase,
+  Printer,
+  Loader2,
+  ExternalLink,
 } from 'lucide-react';
 
 export interface ModuleDefinition {
@@ -202,6 +223,7 @@ export interface AppUser {
 export default function UserAccessManagementTab() {
   const router = useRouter();
   const { toast } = useToast();
+  const { isAdmin } = useUser();
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [users, setUsers] = useState<AppUser[]>([]);
@@ -252,6 +274,211 @@ export default function UserAccessManagementTab() {
     'billing_facturacion', 'billing_historial', 'billing_arqueo'
   ]);
   const [expandedModule, setExpandedModule] = useState<string | null>('billing');
+
+  // Visualización segura de PIN (solo Admin/Gerencia, auto-ocultado en 15s)
+  const [revealedPins, setRevealedPins] = useState<Record<string, string>>({});
+  const [loadingPinEmail, setLoadingPinEmail] = useState<string | null>(null);
+
+  // Expediente Completo del Personal (RRHH) + Carga de CV y Documentos
+  const [dossiersMap, setDossiersMap] = useState<Record<string, EmployeeDossier>>({});
+  const [dossierModalUser, setDossierModalUser] = useState<AppUser | null>(null);
+  const [dossierForm, setDossierForm] = useState<EmployeeDossier | null>(null);
+  const [dossierSubTab, setDossierSubTab] = useState<'datos' | 'documentos'>('datos');
+  const [savingDossier, setSavingDossier] = useState(false);
+  const [uploadingDocKind, setUploadingDocKind] = useState<EmployeeAttachment['kind'] | null>(null);
+
+  // Modal formal de Baja / Retiro de Personal (suspende cuenta + revoca PIN + cierra sesiones)
+  const [retireTargetUser, setRetireTargetUser] = useState<AppUser | null>(null);
+  const [retireDate, setRetireDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [retireReason, setRetireReason] = useState('');
+  const [processingRetire, setProcessingRetire] = useState(false);
+
+  useEffect(() => {
+    loadEmployeeDossiers().then(setDossiersMap).catch(() => {});
+  }, []);
+
+  const handleRevealUserPin = async (u: AppUser) => {
+    const emailKey = u.email.toLowerCase().trim();
+    if (revealedPins[emailKey]) {
+      setRevealedPins((prev) => {
+        const next = { ...prev };
+        delete next[emailKey];
+        return next;
+      });
+      return;
+    }
+    setLoadingPinEmail(emailKey);
+    try {
+      const headers = await getAuthHeadersClient();
+      const res = await fetch('/api/users/reveal-pin', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({ email: emailKey, userId: u.id }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast({
+          variant: 'destructive',
+          title: 'Acceso denegado',
+          description: json?.error || 'Solo Administración o Gerencia puede consultar PINs.',
+        });
+        return;
+      }
+      if (json.pin) {
+        setRevealedPins((prev) => ({ ...prev, [emailKey]: String(json.pin) }));
+        setTimeout(() => {
+          setRevealedPins((prev) => {
+            const next = { ...prev };
+            delete next[emailKey];
+            return next;
+          });
+        }, 15000);
+      } else if (json.legacyUnreadable) {
+        toast({
+          title: 'PIN legado sin bóveda de consulta',
+          description: json.message || 'Pulsa "Configurar" y guarda el PIN nuevamente para poder visualizarlo.',
+        });
+      } else {
+        toast({ title: 'Sin PIN asignado', description: json.message || 'Este usuario no tiene PIN activo.' });
+      }
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error', description: err?.message || 'No se pudo consultar el PIN.' });
+    } finally {
+      setLoadingPinEmail(null);
+    }
+  };
+
+  const handleOpenDossierModal = (u: AppUser) => {
+    const emailKey = u.email.toLowerCase().trim();
+    const existing = dossiersMap[emailKey] || createEmptyDossier(emailKey, u.full_name);
+    setDossierModalUser(u);
+    setDossierForm({
+      ...existing,
+      fullName: existing.fullName || u.full_name,
+      employmentStatus: existing.employmentStatus || (u.status === 'suspended' ? 'BAJA' : 'ACTIVO'),
+    });
+    setDossierSubTab('datos');
+  };
+
+  const handleSaveDossierModal = async () => {
+    if (!dossierForm) return;
+    setSavingDossier(true);
+    try {
+      const updated = await saveEmployeeDossier(dossierForm, dossiersMap);
+      setDossiersMap(updated);
+      toast({ title: 'Expediente guardado ✓', description: `Ficha laboral de ${dossierForm.fullName} actualizada.` });
+      setDossierModalUser(null);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error guardando ficha', description: err?.message });
+    } finally {
+      setSavingDossier(false);
+    }
+  };
+
+  const handleUploadDossierFile = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    kind: EmployeeAttachment['kind']
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !dossierForm) return;
+    setUploadingDocKind(kind);
+    try {
+      const att = await uploadEmployeeAttachment(dossierForm.email, file, kind);
+      const nextForm: EmployeeDossier = {
+        ...dossierForm,
+        attachments: [att, ...(dossierForm.attachments || [])],
+      };
+      setDossierForm(nextForm);
+      const updated = await saveEmployeeDossier(nextForm, dossiersMap);
+      setDossiersMap(updated);
+      toast({ title: `${kind} adjuntado ✓`, description: `${file.name} guardado en el expediente.` });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error subiendo archivo', description: err?.message });
+    } finally {
+      setUploadingDocKind(null);
+    }
+  };
+
+  const handleRemoveDossierAttachment = async (attId: string) => {
+    if (!dossierForm) return;
+    const nextForm: EmployeeDossier = {
+      ...dossierForm,
+      attachments: (dossierForm.attachments || []).filter((a) => a.id !== attId),
+    };
+    setDossierForm(nextForm);
+    try {
+      const updated = await saveEmployeeDossier(nextForm, dossiersMap);
+      setDossiersMap(updated);
+      toast({ title: 'Adjunto eliminado' });
+    } catch {}
+  };
+
+  const handleConfirmRetireEmployee = async () => {
+    if (!retireTargetUser) return;
+    setProcessingRetire(true);
+    try {
+      const headers = await getAuthHeadersClient();
+      const emailKey = retireTargetUser.email.toLowerCase().trim();
+
+      // 1. Suspender cuenta y revocar PIN en el servidor
+      const res = await fetch('/api/users/create', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          email: emailKey,
+          full_name: retireTargetUser.full_name,
+          role: retireTargetUser.role,
+          branch_id: retireTargetUser.branch_id,
+          station_id: retireTargetUser.station_id,
+          warehouse_id: retireTargetUser.warehouse_id,
+          revoke_pin: true,
+          status: 'INACTIVO',
+          allowed_modules: retireTargetUser.allowed_modules,
+          allowed_tabs: retireTargetUser.allowed_tabs,
+        }),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        throw new Error(j?.error || 'No se pudo suspender el usuario en el servidor.');
+      }
+
+      // 2. Actualizar ficha laboral a BAJA con fecha y motivo
+      const existing = dossiersMap[emailKey] || createEmptyDossier(emailKey, retireTargetUser.full_name);
+      const nextDossier: EmployeeDossier = {
+        ...existing,
+        fullName: existing.fullName || retireTargetUser.full_name,
+        employmentStatus: 'BAJA',
+        terminationDate: retireDate || new Date().toISOString().slice(0, 10),
+        terminationReason: retireReason.trim() || 'Retiro / Baja administrativa',
+      };
+      const updatedMap = await saveEmployeeDossier(nextDossier, dossiersMap);
+      setDossiersMap(updatedMap);
+
+      // 3. Actualizar lista local y limpiar cualquier PIN revelado
+      setUsers((prev) =>
+        prev.map((u) => (u.id === retireTargetUser.id ? { ...u, status: 'suspended', pin_code: '' } : u))
+      );
+      setRevealedPins((prev) => {
+        const n = { ...prev };
+        delete n[emailKey];
+        return n;
+      });
+
+      toast({
+        title: `Baja registrada: ${retireTargetUser.full_name}`,
+        description: 'Acceso suspendido, PIN revocado y baja archivada en su expediente (historial conservado).',
+      });
+      setRetireTargetUser(null);
+      setRetireReason('');
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al dar de baja', description: err?.message });
+    } finally {
+      setProcessingRetire(false);
+    }
+  };
 
   const mapProfileToAppUser = (raw: any): AppUser => {
     const rawEmail = (raw.email || '').toLowerCase().trim();
@@ -1050,8 +1277,8 @@ export default function UserAccessManagementTab() {
 
       {/* Buscador y Tabla Principal de Usuarios */}
       <Card className="border shadow-sm rounded-2xl bg-card overflow-hidden">
-        <div className="p-4 border-b flex items-center gap-3">
-          <div className="relative flex-1">
+        <div className="p-4 border-b flex flex-wrap items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-[220px]">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
             <Input
               value={searchTerm}
@@ -1060,6 +1287,15 @@ export default function UserAccessManagementTab() {
               className="pl-10 text-xs h-9 rounded-xl"
             />
           </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => exportEmployeeDossiersExcel(users, dossiersMap)}
+            className="h-9 px-3 rounded-xl text-xs font-bold gap-1.5 border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+          >
+            <FileSpreadsheet size={14} /> Exportar Fichas (Excel)
+          </Button>
         </div>
 
         <Table>
@@ -1146,9 +1382,58 @@ export default function UserAccessManagementTab() {
                 </TableCell>
                 <TableCell className="text-center font-mono font-bold text-xs text-amber-600 dark:text-amber-400">
                   {u.pin_code ? (
-                    <Badge variant="outline" className="text-[10px] border-emerald-500/30 text-emerald-600 dark:text-emerald-400">
-                      🔒 Encriptado
-                    </Badge>
+                    (() => {
+                      const emailKey = u.email.toLowerCase().trim();
+                      const visiblePin = revealedPins[emailKey];
+                      const isLoadingThis = loadingPinEmail === emailKey;
+                      return (
+                        <div className="inline-flex items-center justify-center gap-1">
+                          {visiblePin ? (
+                            <>
+                              <Badge className="bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40 font-mono text-xs font-black tracking-widest">
+                                {visiblePin}
+                              </Badge>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(visiblePin);
+                                  toast({ title: 'PIN copiado ✓' });
+                                }}
+                                className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
+                                title="Copiar PIN"
+                              >
+                                <Copy size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRevealUserPin(u)}
+                                className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
+                                title="Ocultar PIN"
+                              >
+                                <EyeOff size={12} />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <Badge variant="outline" className="text-[10px] border-emerald-500/30 text-emerald-600 dark:text-emerald-400">
+                                🔒 Encriptado
+                              </Badge>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  disabled={isLoadingThis}
+                                  onClick={() => handleRevealUserPin(u)}
+                                  className="p-1 rounded-md hover:bg-amber-500/15 text-amber-600 dark:text-amber-400 transition-colors"
+                                  title="Ver PIN (solo Administración / Gerencia)"
+                                >
+                                  {isLoadingThis ? <Loader2 size={12} className="animate-spin" /> : <Eye size={13} />}
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })()
                   ) : (
                     <span className="text-[10px] text-muted-foreground">Sin PIN</span>
                   )}
@@ -1170,6 +1455,17 @@ export default function UserAccessManagementTab() {
                     <Button
                       size="sm"
                       variant="ghost"
+                      onClick={() => handleOpenDossierModal(u)}
+                      className="h-7 px-2 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 rounded-lg gap-1"
+                      title="Ver / Editar Ficha Laboral, DUI y Currículum (CV)"
+                    >
+                      <Briefcase size={13} />
+                      Ficha{dossiersMap[u.email.toLowerCase().trim()]?.attachments?.length ? ` (${dossiersMap[u.email.toLowerCase().trim()].attachments.length})` : ''}
+                    </Button>
+
+                    <Button
+                      size="sm"
+                      variant="ghost"
                       onClick={() => handleEditUser(u)}
                       className="h-7 px-2 text-[10px] font-bold text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 rounded-lg gap-1"
                       title="Editar Accesos y Pestañas"
@@ -1177,6 +1473,23 @@ export default function UserAccessManagementTab() {
                       <Sliders size={13} />
                       Configurar
                     </Button>
+
+                    {isAdmin && u.status === 'active' && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setRetireTargetUser(u);
+                          setRetireDate(new Date().toISOString().slice(0, 10));
+                          setRetireReason('');
+                        }}
+                        className="h-7 px-2 text-[10px] font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 rounded-lg gap-1"
+                        title="Dar de baja personal (suspende acceso y revoca PIN)"
+                      >
+                        <UserX size={13} />
+                        Baja
+                      </Button>
+                    )}
 
                     <Button
                       size="sm"
@@ -1196,7 +1509,6 @@ export default function UserAccessManagementTab() {
                       title="Eliminar usuario permanentemente"
                     >
                       <Trash2 size={13} />
-                      Eliminar
                     </Button>
                   </div>
                 </TableCell>
@@ -1535,6 +1847,330 @@ export default function UserAccessManagementTab() {
             <Button variant="ghost" onClick={() => setIsModalOpen(false)} className="h-9 text-xs font-semibold">Cancelar</Button>
             <Button onClick={handleSaveUser} className="h-9 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-md">
               Guardar Accesos y Pestañas
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL: EXPEDIENTE COMPLETO DEL PERSONAL (DUI, TELÉFONOS, CARGO Y CARGA DE CV) */}
+      <Dialog open={!!dossierModalUser && !!dossierForm} onOpenChange={(o) => !o && setDossierModalUser(null)}>
+        <DialogContent className="rounded-2xl max-w-2xl max-h-[90vh] flex flex-col p-0 overflow-hidden bg-card border shadow-2xl">
+          <DialogHeader className="px-5 py-4 border-b border-border bg-muted/25 shrink-0">
+            <div className="flex items-center justify-between gap-2 pr-6">
+              <div>
+                <DialogTitle className="text-base font-black flex items-center gap-2">
+                  <Briefcase size={17} className="text-emerald-500" />
+                  Expediente de Personal: {dossierForm?.fullName}
+                </DialogTitle>
+                <DialogDescription className="text-xs">
+                  Control interno de identidad, contactos, cargo laboral y currículum (CV).
+                </DialogDescription>
+              </div>
+              {dossierForm && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => printEmployeeDossierPdf(dossierForm, dossierModalUser?.role || 'Colaborador')}
+                  className="h-8 rounded-xl text-xs font-bold gap-1.5"
+                >
+                  <Printer size={13} /> Imprimir Ficha
+                </Button>
+              )}
+            </div>
+          </DialogHeader>
+
+          {dossierForm && (
+            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+              <div className="flex items-center gap-2 border-b border-border pb-2.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={dossierSubTab === 'datos' ? 'default' : 'outline'}
+                  onClick={() => setDossierSubTab('datos')}
+                  className="h-8 rounded-xl text-xs font-bold"
+                >
+                  Datos Personales y Laborales
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={dossierSubTab === 'documentos' ? 'default' : 'outline'}
+                  onClick={() => setDossierSubTab('documentos')}
+                  className="h-8 rounded-xl text-xs font-bold gap-1.5"
+                >
+                  <FileText size={13} /> Currículum (CV) y Adjuntos ({dossierForm.attachments.length})
+                </Button>
+              </div>
+
+              {dossierSubTab === 'datos' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label className="text-[11px] font-bold">Nombre Completo</Label>
+                    <Input
+                      value={dossierForm.fullName}
+                      onChange={(e) => setDossierForm({ ...dossierForm, fullName: e.target.value })}
+                      className="h-9 text-xs rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px] font-bold">Documento de Identidad (DUI)</Label>
+                    <Input
+                      placeholder="00000000-0"
+                      value={dossierForm.dui}
+                      onChange={(e) => setDossierForm({ ...dossierForm, dui: e.target.value })}
+                      className="h-9 text-xs font-mono rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px] font-bold">NIT</Label>
+                    <Input
+                      placeholder="0614-..."
+                      value={dossierForm.nit}
+                      onChange={(e) => setDossierForm({ ...dossierForm, nit: e.target.value })}
+                      className="h-9 text-xs font-mono rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px] font-bold">Teléfono Personal</Label>
+                    <Input
+                      placeholder="7000-0000"
+                      value={dossierForm.personalPhone}
+                      onChange={(e) => setDossierForm({ ...dossierForm, personalPhone: e.target.value })}
+                      className="h-9 text-xs rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px] font-bold">Teléfono de Empresa / Extensión</Label>
+                    <Input
+                      placeholder="2200-0000 / Ext."
+                      value={dossierForm.companyPhone}
+                      onChange={(e) => setDossierForm({ ...dossierForm, companyPhone: e.target.value })}
+                      className="h-9 text-xs rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px] font-bold">Correo Personal</Label>
+                    <Input
+                      type="email"
+                      placeholder="nombre@correo.com"
+                      value={dossierForm.personalEmail}
+                      onChange={(e) => setDossierForm({ ...dossierForm, personalEmail: e.target.value })}
+                      className="h-9 text-xs rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px] font-bold">Cargo / Puesto</Label>
+                    <Input
+                      placeholder="Ej. Cajero Principal / Bodeguero"
+                      value={dossierForm.jobTitle}
+                      onChange={(e) => setDossierForm({ ...dossierForm, jobTitle: e.target.value })}
+                      className="h-9 text-xs rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px] font-bold">Departamento / Área</Label>
+                    <Input
+                      placeholder="Ventas / Bodega / Administración"
+                      value={dossierForm.department}
+                      onChange={(e) => setDossierForm({ ...dossierForm, department: e.target.value })}
+                      className="h-9 text-xs rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px] font-bold">Fecha de Ingreso</Label>
+                    <Input
+                      type="date"
+                      value={dossierForm.hireDate}
+                      onChange={(e) => setDossierForm({ ...dossierForm, hireDate: e.target.value })}
+                      className="h-9 text-xs rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label className="text-[11px] font-bold">Dirección de Residencia</Label>
+                    <Input
+                      placeholder="Dirección completa..."
+                      value={dossierForm.address}
+                      onChange={(e) => setDossierForm({ ...dossierForm, address: e.target.value })}
+                      className="h-9 text-xs rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px] font-bold">Contacto de Emergencia (Nombre)</Label>
+                    <Input
+                      placeholder="Familiar o contacto"
+                      value={dossierForm.emergencyContactName}
+                      onChange={(e) => setDossierForm({ ...dossierForm, emergencyContactName: e.target.value })}
+                      className="h-9 text-xs rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px] font-bold">Teléfono de Emergencia</Label>
+                    <Input
+                      placeholder="7000-0000"
+                      value={dossierForm.emergencyContactPhone}
+                      onChange={(e) => setDossierForm({ ...dossierForm, emergencyContactPhone: e.target.value })}
+                      className="h-9 text-xs rounded-xl"
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label className="text-[11px] font-bold">Observaciones Internas de Gerencia</Label>
+                    <textarea
+                      rows={2}
+                      value={dossierForm.notes}
+                      onChange={(e) => setDossierForm({ ...dossierForm, notes: e.target.value })}
+                      placeholder="Notas sobre desempeño, capacitaciones, equipo asignado..."
+                      className="w-full rounded-xl border border-input bg-background p-2.5 text-xs"
+                    />
+                  </div>
+                  {dossierForm.employmentStatus === 'BAJA' && (
+                    <div className="sm:col-span-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 space-y-1">
+                      <p className="font-black text-xs">Registro de Baja / Retiro</p>
+                      <p className="text-[11px]">
+                        Fecha: <strong>{dossierForm.terminationDate || '—'}</strong> · Motivo:{' '}
+                        <strong>{dossierForm.terminationReason || '—'}</strong>
+                      </p>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {(['CV', 'DUI', 'CONTRATO'] as const).map((kind) => (
+                      <label
+                        key={kind}
+                        className="p-3.5 rounded-xl border border-dashed border-indigo-500/40 bg-indigo-500/[0.04] hover:bg-indigo-500/10 transition-colors cursor-pointer flex flex-col items-center text-center gap-1.5"
+                      >
+                        {uploadingDocKind === kind ? (
+                          <Loader2 size={18} className="animate-spin text-indigo-500" />
+                        ) : (
+                          <Upload size={18} className="text-indigo-500" />
+                        )}
+                        <span className="text-xs font-black text-foreground">Subir {kind}</span>
+                        <span className="text-[10px] text-muted-foreground">PDF, JPG, PNG o DOCX (máx. 4 MB)</span>
+                        <input
+                          type="file"
+                          accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
+                          className="hidden"
+                          onChange={(e) => handleUploadDossierFile(e, kind)}
+                        />
+                      </label>
+                    ))}
+                  </div>
+
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-black text-muted-foreground uppercase">
+                      Documentos Cargados en Expediente ({dossierForm.attachments.length})
+                    </h4>
+                    {dossierForm.attachments.length === 0 ? (
+                      <div className="py-8 text-center text-xs text-muted-foreground border border-dashed rounded-xl">
+                        Aún no se ha cargado el Currículum (CV) ni documentos de identidad.
+                      </div>
+                    ) : (
+                      dossierForm.attachments.map((att) => (
+                        <div
+                          key={att.id}
+                          className="p-3 rounded-xl border border-border bg-muted/25 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            <Badge className="bg-indigo-600 text-white text-[9.5px] shrink-0">{att.kind}</Badge>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-foreground truncate">{att.fileName}</p>
+                              <p className="text-[10px] text-muted-foreground">
+                                {(att.sizeBytes / 1024).toFixed(0)} KB · {new Date(att.uploadedAt).toLocaleDateString('es-SV')}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <a
+                              href={att.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              download={att.fileName}
+                              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-border bg-background hover:bg-muted text-[11px] font-bold"
+                            >
+                              <Download size={12} /> Ver / Descargar
+                            </a>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => handleRemoveDossierAttachment(att.id)}
+                              className="h-7 w-7 p-0 text-rose-500 hover:bg-rose-500/10"
+                            >
+                              <Trash2 size={13} />
+                            </Button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <DialogFooter className="px-5 py-3 border-t border-border bg-muted/20 shrink-0 gap-2">
+            <Button variant="outline" onClick={() => setDossierModalUser(null)} className="h-9 text-xs rounded-xl">
+              Cerrar
+            </Button>
+            <Button
+              disabled={savingDossier}
+              onClick={handleSaveDossierModal}
+              className="h-9 px-4 text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl gap-1.5"
+            >
+              {savingDossier ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={14} />}
+              Guardar Expediente
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL FORMAL: DAR DE BAJA PERSONAL (SUSPENDE ACCESO + REVOCA PIN) */}
+      <Dialog open={!!retireTargetUser} onOpenChange={(o) => !o && setRetireTargetUser(null)}>
+        <DialogContent className="max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black text-rose-600 dark:text-rose-400 flex items-center gap-2">
+              <UserX size={18} /> Dar de Baja a Personal
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Esta acción suspende inmediatamente el acceso al ERP de <strong>{retireTargetUser?.full_name}</strong>,{' '}
+              <strong>revoca y borra su PIN de autorización</strong> y registra su baja en el expediente sin borrar su historial de facturas.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-2 text-xs">
+            <div className="space-y-1">
+              <Label className="text-xs font-bold">Fecha de Baja / Retiro</Label>
+              <Input
+                type="date"
+                value={retireDate}
+                onChange={(e) => setRetireDate(e.target.value)}
+                className="h-9 rounded-xl text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-bold">Motivo de Baja</Label>
+              <Input
+                placeholder="Ej. Renuncia voluntaria, fin de contrato, traslado..."
+                value={retireReason}
+                onChange={(e) => setRetireReason(e.target.value)}
+                className="h-9 rounded-xl text-xs"
+              />
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => setRetireTargetUser(null)} className="h-9 rounded-xl text-xs">
+              Cancelar
+            </Button>
+            <Button
+              disabled={processingRetire}
+              onClick={handleConfirmRetireEmployee}
+              className="h-9 px-4 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-700 text-white gap-1.5"
+            >
+              {processingRetire ? <Loader2 size={13} className="animate-spin" /> : <UserX size={14} />}
+              Confirmar Baja y Revocar PIN
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -10,13 +10,17 @@ import {
   CheckCheck,
   CheckCircle2,
   Clock,
+  Crosshair,
   ExternalLink,
   Inbox,
   KeyRound,
+  Loader2,
   MessageSquare,
   MessageSquarePlus,
+  Package,
   RefreshCw,
   RotateCcw,
+  Search,
   Send,
   ShieldCheck,
   Truck,
@@ -29,6 +33,7 @@ import {
 } from 'lucide-react';
 import { useInbox, type InboxDirectoryUser, type InboxDrawerTab } from '@/contexts/InboxContext';
 import { useUser } from '@/supabase/use-user';
+import { supabase } from '@/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -189,6 +194,15 @@ export function GlobalInboxDrawer() {
   const [draftText, setDraftText] = useState('');
   const [sendingDraft, setSendingDraft] = useState(false);
 
+  // Selector exacto de elemento / documento + Modo Mira en pantalla
+  const [showEntityPicker, setShowEntityPicker] = useState(false);
+  const [entitySearchKind, setEntitySearchKind] = useState<'PRODUCTO' | 'FACTURA' | 'COMPRA' | 'CLIENTE' | 'PROVEEDOR' | 'PROYECTO'>('PRODUCTO');
+  const [entitySearchQuery, setEntitySearchQuery] = useState('');
+  const [entitySearchResults, setEntitySearchResults] = useState<Array<{ id: string; label: string; sub: string; route: string; type: string }>>([]);
+  const [searchingEntities, setSearchingEntities] = useState(false);
+  const [pickedEntity, setPickedEntity] = useState<{ type: string; id: string; label: string; route: string } | null>(null);
+  const [isScreenPicking, setIsScreenPicking] = useState(false);
+
   // Estado de respuesta dentro del hilo abierto
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
@@ -233,7 +247,184 @@ export function GlobalInboxDrawer() {
     setDraftSubject(composeDraft.subject || '');
     setDraftText(composeDraft.initialMessage || '');
     setShowDraftMentionPicker(false);
+    setPickedEntity(null);
+    setShowEntityPicker(false);
+    setEntitySearchQuery('');
+    setEntitySearchResults([]);
   }, [composeDraft]);
+
+  // Buscador bajo demanda de registros exactos para señalar en el Buzón
+  useEffect(() => {
+    if (!showEntityPicker) return;
+    const q = entitySearchQuery.trim();
+    if (!q) {
+      setEntitySearchResults([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setSearchingEntities(true);
+      try {
+        if (entitySearchKind === 'PRODUCTO') {
+          const { data } = await supabase
+            .from('inventory_stock')
+            .select('id, sku, name, quantity')
+            .or(`sku.ilike.%${q}%,name.ilike.%${q}%`)
+            .limit(8);
+          setEntitySearchResults(
+            (data || []).map((r: any) => ({
+              id: String(r.sku || r.id),
+              label: `[${r.sku}] ${r.name}`,
+              sub: `Stock: ${Number(r.quantity || 0)}`,
+              route: `/logistica`,
+              type: 'PRODUCTO',
+            }))
+          );
+        } else if (entitySearchKind === 'FACTURA') {
+          const { data } = await supabase
+            .from('sales')
+            .select('id, correlative, customer_name, total')
+            .or(`correlative.ilike.%${q}%,customer_name.ilike.%${q}%`)
+            .order('created_at', { ascending: false })
+            .limit(8);
+          setEntitySearchResults(
+            (data || []).map((r: any) => ({
+              id: String(r.id),
+              label: `Factura ${r.correlative || r.id?.slice(0, 8)} — ${r.customer_name || 'Cliente'}`,
+              sub: `Total: $${Number(r.total || 0).toFixed(2)}`,
+              route: `/billing`,
+              type: 'FACTURA',
+            }))
+          );
+        } else if (entitySearchKind === 'COMPRA') {
+          const { data } = await supabase
+            .from('purchases')
+            .select('id, order_id, supplier_name, total')
+            .or(`order_id.ilike.%${q}%,supplier_name.ilike.%${q}%`)
+            .order('created_at', { ascending: false })
+            .limit(8);
+          setEntitySearchResults(
+            (data || []).map((r: any) => ({
+              id: String(r.id),
+              label: `Compra ${r.order_id || r.id?.slice(0, 8)} — ${r.supplier_name || 'Proveedor'}`,
+              sub: `Total: $${Number(r.total || 0).toFixed(2)}`,
+              route: `/compras`,
+              type: 'COMPRA',
+            }))
+          );
+        } else if (entitySearchKind === 'CLIENTE') {
+          const { data } = await supabase
+            .from('customers')
+            .select('id, name, nit, phone')
+            .or(`name.ilike.%${q}%,nit.ilike.%${q}%`)
+            .limit(8);
+          setEntitySearchResults(
+            (data || []).map((r: any) => ({
+              id: String(r.id),
+              label: `Cliente: ${r.name}`,
+              sub: r.nit || r.phone || 'Directorio',
+              route: `/directorio?tab=clientes`,
+              type: 'CLIENTE',
+            }))
+          );
+        } else if (entitySearchKind === 'PROVEEDOR') {
+          const { data } = await supabase
+            .from('suppliers')
+            .select('id, name, nit, phone')
+            .or(`name.ilike.%${q}%,nit.ilike.%${q}%`)
+            .limit(8);
+          setEntitySearchResults(
+            (data || []).map((r: any) => ({
+              id: String(r.id),
+              label: `Proveedor: ${r.name}`,
+              sub: r.nit || r.phone || 'Directorio',
+              route: `/directorio?tab=proveedores`,
+              type: 'PROVEEDOR',
+            }))
+          );
+        } else if (entitySearchKind === 'PROYECTO') {
+          const { data } = await supabase
+            .from('institutional_projects')
+            .select('id, name, purchase_order, customer_name')
+            .or(`name.ilike.%${q}%,purchase_order.ilike.%${q}%`)
+            .limit(8);
+          setEntitySearchResults(
+            (data || []).map((r: any) => ({
+              id: String(r.id),
+              label: `Proyecto: ${r.name}${r.purchase_order ? ` (${r.purchase_order})` : ''}`,
+              sub: r.customer_name || 'Institucional',
+              route: `/institutional`,
+              type: 'PROYECTO',
+            }))
+          );
+        }
+      } catch {
+        setEntitySearchResults([]);
+      } finally {
+        setSearchingEntities(false);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [showEntityPicker, entitySearchKind, entitySearchQuery]);
+
+  // Modo Mira: permite hacer clic en cualquier fila/tarjeta visible en pantalla para señalarla en el Buzón
+  useEffect(() => {
+    if (!isScreenPicking) return;
+    let lastHighlighted: HTMLElement | null = null;
+    const clearHighlight = () => {
+      if (lastHighlighted) {
+        lastHighlighted.style.outline = '';
+        lastHighlighted.style.outlineOffset = '';
+        lastHighlighted = null;
+      }
+    };
+    const handleMouseOver = (e: MouseEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (!el || el.closest('[data-inbox-picker-banner="true"]')) return;
+      clearHighlight();
+      const target = (el.closest('tr, [role="row"], button, a, article, section, .rounded-xl, .rounded-2xl') as HTMLElement) || el;
+      lastHighlighted = target;
+      target.style.outline = '2px solid #4f46e5';
+      target.style.outlineOffset = '2px';
+    };
+    const handleClick = (e: MouseEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (!el || el.closest('[data-inbox-picker-banner="true"]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const target = (el.closest('tr, [role="row"], button, a, article, .rounded-xl, .rounded-2xl') as HTMLElement) || el;
+      const rawText = (target.innerText || target.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 95);
+      const currentPath = typeof window !== 'undefined' ? window.location.pathname : '/';
+      clearHighlight();
+      setIsScreenPicking(false);
+      setPickedEntity({
+        type: 'PANTALLA',
+        id: `pick-${Date.now()}`,
+        label: rawText || `Elemento en ${currentPath}`,
+        route: currentPath,
+      });
+      if (!draftSubject.trim() && rawText) {
+        setDraftSubject(`Señalado: ${rawText.slice(0, 55)}`);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        clearHighlight();
+        setIsScreenPicking(false);
+      }
+    };
+    document.addEventListener('mouseover', handleMouseOver, true);
+    document.addEventListener('click', handleClick, true);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      clearHighlight();
+      document.removeEventListener('mouseover', handleMouseOver, true);
+      document.removeEventListener('click', handleClick, true);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [isScreenPicking, draftSubject]);
 
   useEffect(() => {
     setApprovalActionMode(null);
@@ -306,6 +497,7 @@ export function GlobalInboxDrawer() {
       const targetEmail =
         draftTargetUser && draftTargetUser !== '__AREA_ALL__' ? draftTargetUser : null;
       const finalLabel =
+        pickedEntity?.label ||
         draftSubject.trim() ||
         (composeDraft.entityLabel === 'Consulta Operativa Interna' && targetEmail
           ? `Consulta directa · ${userByEmailMap[targetEmail]?.name || targetEmail.split('@')[0]}`
@@ -313,15 +505,22 @@ export function GlobalInboxDrawer() {
 
       await submitNewThread({
         ...composeDraft,
+        entityType: (pickedEntity?.type as any) || composeDraft.entityType,
+        entityId: pickedEntity?.id || composeDraft.entityId,
         entityLabel: finalLabel,
+        entityRoute: pickedEntity?.route || composeDraft.entityRoute,
         targetArea: draftArea,
         targetUserEmail: targetEmail,
         priority: draftPriority,
         subject: draftSubject.trim() || `${finalLabel} — ${cleanText.slice(0, 60)}`,
-        initialMessage: cleanText,
+        initialMessage: pickedEntity
+          ? `[Elemento señalado: ${pickedEntity.label}]\n${cleanText}`
+          : cleanText,
       });
       setDraftText('');
       setDraftSubject('');
+      setPickedEntity(null);
+      setShowEntityPicker(false);
       setShowDraftMentionPicker(false);
     } finally {
       setSendingDraft(false);
@@ -388,8 +587,28 @@ export function GlobalInboxDrawer() {
 
   return (
     <>
+      {/* Banner flotante cuando el usuario está usando el Modo Mira para señalar un elemento en pantalla */}
+      {isScreenPicking && (
+        <div
+          data-inbox-picker-banner="true"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] bg-indigo-600 text-white px-4 py-2.5 rounded-full shadow-2xl flex items-center gap-3 border border-indigo-300/40 animate-in fade-in"
+        >
+          <Crosshair size={16} className="animate-pulse shrink-0" />
+          <span className="text-xs font-black">
+            Haz clic sobre el producto, fila o tarjeta que quieres indicar en el Buzón
+          </span>
+          <button
+            type="button"
+            onClick={() => setIsScreenPicking(false)}
+            className="text-[11px] font-black bg-white/20 hover:bg-white/30 px-2.5 py-0.5 rounded-full"
+          >
+            Cancelar (ESC)
+          </button>
+        </div>
+      )}
+
       {/* Botón flotante persistente de Mi Buzón siempre visible en todos los módulos */}
-      {!isOpen && (
+      {!isOpen && !isScreenPicking && (
         <div className="fixed bottom-5 right-5 z-[90] print:hidden flex items-center gap-1.5">
           <button
             type="button"
@@ -431,7 +650,7 @@ export function GlobalInboxDrawer() {
       )}
 
       {/* Overlay + Drawer Lateral Derecho estilo Chat Corporativo */}
-      {isOpen && (
+      {isOpen && !isScreenPicking && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[2px] animate-in fade-in duration-150">
           <div className="flex-1" onClick={closeInbox} />
           <aside className="w-full max-w-xl h-full bg-card border-l border-border shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-right duration-200">
@@ -703,6 +922,119 @@ export function GlobalInboxDrawer() {
                       </SelectContent>
                     </Select>
                   </div>
+                </div>
+
+                {/* Selector Exacto de Elemento a Indicar + Modo Mira en Pantalla */}
+                <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/[0.04] p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
+                      <Crosshair size={11} /> Indicar elemento exacto (Opcional)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setShowEntityPicker((v) => !v)}
+                        className="h-7 px-2 rounded-lg text-[10.5px] font-bold gap-1"
+                      >
+                        <Search size={11} /> {showEntityPicker ? 'Ocultar buscador' : 'Buscar registro'}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setIsScreenPicking(true)}
+                        className="h-7 px-2 rounded-lg text-[10.5px] font-bold gap-1 border-indigo-500/40 text-indigo-600 dark:text-indigo-400"
+                        title="Haz clic sobre cualquier fila, producto o sección visible en pantalla para adjuntarla"
+                      >
+                        <Crosshair size={11} /> Señalar en pantalla
+                      </Button>
+                    </div>
+                  </div>
+
+                  {pickedEntity && (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-indigo-600/15 border border-indigo-500/35 text-xs">
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <Package size={12} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                        <span className="font-bold text-foreground truncate">{pickedEntity.label}</span>
+                        <Badge variant="outline" className="text-[9px] shrink-0">{pickedEntity.type}</Badge>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPickedEntity(null)}
+                        className="text-muted-foreground hover:text-rose-500 shrink-0"
+                        title="Quitar referencia"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  )}
+
+                  {showEntityPicker && (
+                    <div className="space-y-2 pt-1">
+                      <div className="grid grid-cols-12 gap-1.5">
+                        <div className="col-span-5">
+                          <Select
+                            value={entitySearchKind}
+                            onValueChange={(v: any) => {
+                              setEntitySearchKind(v);
+                              setEntitySearchResults([]);
+                            }}
+                          >
+                            <SelectTrigger className="h-8 rounded-lg text-[11px] font-bold">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="PRODUCTO" className="text-xs">Producto / SKU</SelectItem>
+                              <SelectItem value="FACTURA" className="text-xs">Factura / Venta</SelectItem>
+                              <SelectItem value="COMPRA" className="text-xs">Compra / OC</SelectItem>
+                              <SelectItem value="CLIENTE" className="text-xs">Cliente</SelectItem>
+                              <SelectItem value="PROVEEDOR" className="text-xs">Proveedor</SelectItem>
+                              <SelectItem value="PROYECTO" className="text-xs">Proyecto Inst.</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="col-span-7 relative">
+                          <Input
+                            value={entitySearchQuery}
+                            onChange={(e) => setEntitySearchQuery(e.target.value)}
+                            placeholder="Escribe nombre o código..."
+                            className="h-8 text-[11px] rounded-lg pr-7"
+                          />
+                          {searchingEntities && (
+                            <Loader2 size={12} className="animate-spin absolute right-2 top-2 text-muted-foreground" />
+                          )}
+                        </div>
+                      </div>
+                      {entitySearchResults.length > 0 && (
+                        <div className="max-h-36 overflow-y-auto rounded-lg border border-border bg-background divide-y divide-border/60">
+                          {entitySearchResults.map((res) => (
+                            <button
+                              key={`${res.type}-${res.id}`}
+                              type="button"
+                              onClick={() => {
+                                setPickedEntity({
+                                  type: res.type,
+                                  id: res.id,
+                                  label: res.label,
+                                  route: res.route,
+                                });
+                                if (!draftSubject.trim()) setDraftSubject(res.label.slice(0, 60));
+                                setShowEntityPicker(false);
+                                setEntitySearchQuery('');
+                                setEntitySearchResults([]);
+                              }}
+                              className="w-full text-left px-2.5 py-1.5 hover:bg-muted/60 transition-colors flex items-center justify-between gap-2"
+                            >
+                              <span className="text-[11px] font-bold text-foreground truncate">{res.label}</span>
+                              <span className="text-[10px] font-mono text-muted-foreground shrink-0">{res.sub}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Selector Directo de Usuario Destinatario */}

@@ -76,6 +76,7 @@ interface QuoteItem {
   fixedSupplies?: any;
   suppliesCost?: number;
   isStandby?: boolean;
+  isSpecialQuoteItem?: boolean;
   standbyCost?: number;
   standbySupplier?: string;
 }
@@ -164,6 +165,8 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
   const [quoteSeq, setQuoteSeq] = useState(() => Math.floor(100000 + Math.random() * 900000));
   const quoteNumber = `PRE-${quoteSeq}`;
   const [isSaving, setIsSaving] = useState(false);
+  const [checkingQuoteId, setCheckingQuoteId] = useState<string | null>(null);
+  const [quoteBlockNotice, setQuoteBlockNotice] = useState<string | null>(null);
 
   const fetchSavedQuotes = async () => {
     setLoadingSavedQuotes(true);
@@ -496,15 +499,116 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
       name: customName.trim(),
       sku: skuString,
       price: priceNum,
-      quantity: qtyNum
+      quantity: qtyNum,
+      availableStock: null,
+      isSpecialQuoteItem: true,
     };
 
     setQuoteItems(prev => [...prev, newItem]);
-    toast({ title: 'Agregado', description: `Producto especial "${customName}" añadido.` });
+    toast({
+      title: 'Producto especial agregado (Solo Cotización)',
+      description: `"${customName}" se añadió únicamente para cotizar. No podrá enviarse a facturación hasta crear el producto con existencia en Inventario.`,
+    });
     setCustomName('');
     setCustomSku('');
     setCustomPrice('');
     setCustomQty('1');
+  };
+
+  const isQuoteItemNonFacturable = (it: any): boolean => {
+    if (!it) return false;
+    const idStr = String(it.id || '');
+    const skuStr = String(it.sku || '').toUpperCase().trim();
+    return Boolean(
+      it.isSpecialQuoteItem ||
+      it.isStandby ||
+      idStr.startsWith('custom-') ||
+      skuStr.startsWith('TEMP-')
+    );
+  };
+
+  const handleTryLoadQuoteToBilling = async (q: any, refCode: string, sellerInfo: any) => {
+    if (!onLoadQuoteToCart) return;
+    const itemsArr: any[] = Array.isArray(q.items) ? q.items : [];
+    setQuoteBlockNotice(null);
+
+    // 1. Verificar productos marcados como Especiales / Bajo Pedido (solo cotización)
+    const specialItems = itemsArr.filter(isQuoteItemNonFacturable);
+    if (specialItems.length > 0) {
+      const names = specialItems.map((i) => `${i.name || i.sku}`).slice(0, 3).join(', ');
+      const msg = `No se puede facturar ${refCode}: contiene ${specialItems.length} producto(s) especial(es) sin existencia real (${names}). Solo es válido para cotización hasta crear e ingresar el producto en Inventario/Compras.`;
+      setQuoteBlockNotice(msg);
+      toast({
+        variant: 'destructive',
+        title: 'Bloqueado: Producto sin existencia en inventario',
+        description: msg,
+      });
+      return;
+    }
+
+    // 2. Verificar existencia real en Supabase `inventory_stock` para cada SKU
+    setCheckingQuoteId(String(q.id));
+    try {
+      const skus = Array.from(
+        new Set(
+          itemsArr
+            .map((it) => String(it.sku || '').replace(/-\d+\/\d+$/, '').trim())
+            .filter(Boolean)
+        )
+      );
+      if (skus.length > 0) {
+        const { data: invRows } = await supabase
+          .from('inventory_stock')
+          .select('sku, name, quantity, is_service')
+          .in('sku', skus);
+
+        const stockMap = new Map<string, { qty: number; isService: boolean; name: string }>();
+        (invRows || []).forEach((r: any) => {
+          const k = String(r.sku || '').trim().toUpperCase();
+          const prev = stockMap.get(k);
+          stockMap.set(k, {
+            qty: (prev?.qty || 0) + (Number(r.quantity) || 0),
+            isService: Boolean(prev?.isService || r.is_service),
+            name: r.name || prev?.name || k,
+          });
+        });
+
+        const missingOrZero: string[] = [];
+        for (const it of itemsArr) {
+          const baseSku = String(it.sku || '').replace(/-\d+\/\d+$/, '').trim().toUpperCase();
+          const found = stockMap.get(baseSku);
+          const needed = Number(it.quantity || 1) * Number(it.fractionFactor || 1);
+          if (!found) {
+            missingOrZero.push(`${it.name || baseSku} (no existe en catálogo)`);
+          } else if (!found.isService && found.qty < needed) {
+            missingOrZero.push(`${it.name || baseSku} (existencia: ${found.qty})`);
+          }
+        }
+
+        if (missingOrZero.length > 0) {
+          const msg = `No se puede facturar ${refCode}: no hay producto en existencia para ${missingOrZero.slice(0, 3).join(', ')}. Ingresa primero existencia en Compras/Inventario para evitar facturar sin stock o duplicar productos.`;
+          setQuoteBlockNotice(msg);
+          toast({
+            variant: 'destructive',
+            title: 'Cotización bloqueada por falta de existencia',
+            description: msg,
+          });
+          return;
+        }
+      }
+
+      onLoadQuoteToCart({
+        ...q,
+        quote_number: refCode,
+        sellerEmail: sellerInfo?.sellerEmail || '',
+        sellerName: sellerInfo?.sellerName || '',
+        paymentMethod: sellerInfo?.paymentMethod || 'Efectivo',
+        creditDays: sellerInfo?.creditDays || 30,
+        isPreFacturaSale: false,
+      });
+    } finally {
+      setCheckingQuoteId(null);
+    }
   };
 
   const total = quoteItems.reduce((acc, item) => acc + item.price * item.quantity, 0);
@@ -1541,6 +1645,22 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                   </Button>
                 </div>
 
+                {quoteBlockNotice && (
+                  <div className="mx-4 mt-3 p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-black">Facturación bloqueada — No hay producto en existencia</p>
+                      <p className="text-[11px] mt-0.5">{quoteBlockNotice}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQuoteBlockNotice(null)}
+                      className="text-[11px] font-bold hover:underline shrink-0"
+                    >
+                      Cerrar
+                    </button>
+                  </div>
+                )}
+
                 {savedQuotes.length === 0 ? (
                   <div className="px-4 py-6 text-center text-xs text-muted-foreground">
                     No hay pre-facturas pendientes enviadas a caja todavía.
@@ -1610,20 +1730,25 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                               <Button
                                 type="button"
                                 size="sm"
-                                onClick={() =>
-                                  onLoadQuoteToCart({
-                                    ...q,
-                                    quote_number: refCode,
-                                    sellerEmail: sellerInfo?.sellerEmail || '',
-                                    sellerName: sellerInfo?.sellerName || '',
-                                    paymentMethod: sellerInfo?.paymentMethod || 'Efectivo',
-                                    creditDays: sellerInfo?.creditDays || 30,
-                                    isPreFacturaSale: false
-                                  })
+                                disabled={checkingQuoteId === String(q.id)}
+                                onClick={() => handleTryLoadQuoteToBilling(q, refCode, sellerInfo)}
+                                className={`h-8 text-xs font-bold rounded-lg gap-1.5 px-3 ${
+                                  itemsArr.some(isQuoteItemNonFacturable)
+                                    ? 'bg-rose-600/15 text-rose-600 dark:text-rose-400 hover:bg-rose-600/25 border border-rose-500/40'
+                                    : ''
+                                }`}
+                                title={
+                                  itemsArr.some(isQuoteItemNonFacturable)
+                                    ? 'Contiene productos especiales sin existencia (solo cotización)'
+                                    : 'Validar existencia y cargar en Caja POS'
                                 }
-                                className="h-8 text-xs font-bold rounded-lg gap-1.5 px-3"
                               >
-                                <ShoppingCart size={13} /> Cobrar en Caja
+                                {checkingQuoteId === String(q.id) ? (
+                                  <Loader2 size={13} className="animate-spin" />
+                                ) : (
+                                  <ShoppingCart size={13} />
+                                )}
+                                {itemsArr.some(isQuoteItemNonFacturable) ? 'Solo Cotización' : 'Cobrar en Caja'}
                               </Button>
                             )}
                             <Button
