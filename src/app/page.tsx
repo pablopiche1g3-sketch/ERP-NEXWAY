@@ -88,7 +88,7 @@ export default function Home() {
   const { user, role, isAdmin, permissions, assignedWarehouseId } = useUser();
   const { isModuleAllowed } = useTenantPlan();
   const { uiStyle } = useUiStyle();
-  const isEnterprise = uiStyle === 'empresarial';
+  const isEnterprise = uiStyle === 'empresarial' || uiStyle === 'coral';
   const { tasks: bmsTasks, operatingDateLabel, isOperatingDateAdvanced } = useBms();
   const { openEntityThread } = useInbox();
   const [bmsSnoozedMap, setBmsSnoozedMap] = useState<Record<string, { date: string; signature: string }>>({});

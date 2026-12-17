@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useTheme } from 'next-themes';
+import { useUiStyle, type UiStyle } from '@/components/theme-provider';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { 
@@ -23,11 +24,13 @@ import {
   Wifi, 
   Cpu, 
   Check,
-  ShieldAlert
+  ShieldAlert,
+  Building2,
 } from 'lucide-react';
 
 export default function PerformanceThemesTab() {
   const { theme, setTheme } = useTheme();
+  const { uiStyle, setUiStyle } = useUiStyle();
   const { toast } = useToast();
 
   // Estados de Rendimiento
@@ -265,11 +268,80 @@ export default function PerformanceThemesTab() {
           </div>
         </Card>
 
-        {/* 2. Selector de Acentos de Color */}
+        {/* 2. Estilo Visual del ERP */}
         <Card className="border shadow-sm p-6 rounded-2xl bg-card">
-          <h5 className="text-xs font-black uppercase text-slate-400 mb-4">2. Color Primario de Acento</h5>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <h5 className="text-xs font-black uppercase text-slate-400 mb-4">2. Estilo Visual del ERP</h5>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             {[
+              {
+                id: 'coral' as UiStyle,
+                name: 'Coral Studio',
+                desc: 'Minimalista coral y grafito — Claro y Oscuro',
+                dotA: '#F4603E',
+                dotB: '#161A22',
+                icon: <Sparkles size={18} className="text-[#F4603E]" />,
+              },
+              {
+                id: 'empresarial' as UiStyle,
+                name: 'Empresarial',
+                desc: 'Sobrio y ejecutivo',
+                dotA: '#1B365D',
+                dotB: '#475569',
+                icon: <Building2 size={18} className="text-slate-600 dark:text-slate-300" />,
+              },
+              {
+                id: 'moderno' as UiStyle,
+                name: 'NexWay Moderno',
+                desc: 'Estilo original',
+                dotA: '#4F46E5',
+                dotB: '#3B82F6',
+                icon: <Palette size={18} className="text-indigo-500" />,
+              },
+            ].map((style) => {
+              const active = uiStyle === style.id;
+              return (
+                <button
+                  key={style.id}
+                  type="button"
+                  onClick={() => {
+                    setUiStyle(style.id);
+                    toast({
+                      title: `Estilo Visual: ${style.name}`,
+                      description: 'La apariencia se aplicó en todo el ERP.',
+                    });
+                  }}
+                  className={`p-4 rounded-2xl border text-left flex items-center justify-between gap-3 transition-all ${
+                    active
+                      ? 'border-primary ring-2 ring-primary/20 bg-primary/5'
+                      : 'border-border hover:border-slate-400 bg-background'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="p-2.5 bg-muted/60 rounded-xl shrink-0">{style.icon}</div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <h6 className="text-xs font-black text-slate-800 dark:text-white truncate">{style.name}</h6>
+                        <span className="inline-flex items-center gap-1 shrink-0">
+                          <span className="w-2.5 h-2.5 rounded-full border border-black/10" style={{ backgroundColor: style.dotA }} />
+                          <span className="w-2.5 h-2.5 rounded-full border border-white/15" style={{ backgroundColor: style.dotB }} />
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 mt-0.5 truncate">{style.desc}</p>
+                    </div>
+                  </div>
+                  {active && <Check size={16} className="text-primary shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+
+        {/* 3. Selector de Acentos de Color */}
+        <Card className="border shadow-sm p-6 rounded-2xl bg-card">
+          <h5 className="text-xs font-black uppercase text-slate-400 mb-4">3. Color Primario de Acento</h5>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {[
+              { id: 'coral', name: 'Coral Studio', colorClass: 'bg-[#F4603E]' },
               { id: 'indigo', name: 'Índigo Eléctrico', colorClass: 'bg-indigo-600' },
               { id: 'emerald', name: 'Esmeralda Cyber', colorClass: 'bg-emerald-600' },
               { id: 'blue', name: 'Azul Rey Corporativo', colorClass: 'bg-blue-600' },

@@ -49,7 +49,7 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   const { isModuleAllowed, isSuperAdmin, singleStoreMode } = useTenantPlan();
   const { openInbox, totalActionableCount, unreadCount } = useInbox();
   const { uiStyle } = useUiStyle();
-  const isEnterprise = uiStyle === 'empresarial';
+  const isEnterprise = uiStyle === 'empresarial' || uiStyle === 'coral';
   const activeTenant = getTenantName();
 
   const [branches, setBranches] = useState<any[]>([]);

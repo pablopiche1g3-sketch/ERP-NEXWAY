@@ -133,6 +133,62 @@
     --tint-glow-2: 100 116 139;
     --tint-text: 147 182 227;
   }
+
+  /* Estilo Coral Studio Claro (Minimalista Coral & Perla) */
+  :root[data-ui-style='coral'] {
+    --background: 220 14% 96%;
+    --foreground: 222 22% 9%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 22% 9%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 22% 9%;
+    --primary: 12 89% 60%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 220 14% 93%;
+    --secondary-foreground: 222 22% 14%;
+    --muted: 220 14% 93%;
+    --muted-foreground: 220 10% 44%;
+    --accent: 14 85% 95%;
+    --accent-foreground: 12 75% 36%;
+    --destructive: 0 74% 52%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 220 14% 89%;
+    --input: 220 14% 87%;
+    --ring: 12 89% 60%;
+    --radius: 0.875rem;
+
+    --tint-glow-1: 244 96 62;
+    --tint-glow-2: 251 146 60;
+    --tint-text: 224 74 42;
+  }
+
+  /* Estilo Coral Studio Noche (Grafito Mate & Coral) */
+  .dark[data-ui-style='coral'] {
+    --background: 218 22% 7%;
+    --foreground: 210 20% 96%;
+    --card: 220 20% 11%;
+    --card-foreground: 210 20% 96%;
+    --popover: 220 20% 11%;
+    --popover-foreground: 210 20% 96%;
+    --primary: 12 91% 62%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 220 16% 16%;
+    --secondary-foreground: 210 20% 94%;
+    --muted: 220 16% 15%;
+    --muted-foreground: 218 12% 64%;
+    --accent: 220 16% 18%;
+    --accent-foreground: 13 94% 72%;
+    --destructive: 0 65% 48%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 220 15% 19%;
+    --input: 220 15% 21%;
+    --ring: 12 91% 62%;
+    --radius: 0.875rem;
+
+    --tint-glow-1: 249 109 75;
+    --tint-glow-2: 251 146 60;
+    --tint-text: 251 138 106;
+  }
 }
 
 @layer base {
@@ -211,4 +267,78 @@
 .dark[data-ui-style='empresarial'] .shadow-lg,
 .dark[data-ui-style='empresarial'] .shadow-xl {
   box-shadow: 0 6px 18px -4px rgb(0 0 0 / 0.45);
+}
+
+/* ============================================================================
+ * REFINAMIENTOS ARQUITECTÓNICOS CORAL STUDIO (MODO CLARO Y GRAFITO NOCHE)
+ * - Acotado a @media screen para no alterar formatos de impresión PDF/DTE
+ * ============================================================================ */
+@media screen {
+  [data-ui-style='coral'] table,
+  [data-ui-style='coral'] td,
+  [data-ui-style='coral'] th {
+    font-variant-numeric: tabular-nums;
+  }
+
+  [data-ui-style='coral'] .shadow-sm {
+    box-shadow: 0 1px 2px 0 rgb(15 23 42 / 0.04);
+  }
+
+  [data-ui-style='coral'] .shadow-md,
+  [data-ui-style='coral'] .shadow-lg,
+  [data-ui-style='coral'] .shadow-xl {
+    box-shadow: 0 4px 14px -3px rgb(15 23 42 / 0.07), 0 1px 3px 0 rgb(15 23 42 / 0.04);
+  }
+
+  .dark[data-ui-style='coral'] .shadow-sm,
+  .dark[data-ui-style='coral'] .shadow-md,
+  .dark[data-ui-style='coral'] .shadow-lg,
+  .dark[data-ui-style='coral'] .shadow-xl {
+    box-shadow: 0 6px 18px -4px rgb(0 0 0 / 0.48), inset 0 1px 0 0 rgb(255 255 255 / 0.03);
+  }
+
+  /* Armonización de acentos primarios legacy a Coral Studio (preservando verde/ámbar/rojo semánticos) */
+  [data-ui-style='coral'] .bg-indigo-600 {
+    background-color: hsl(12 89% 58%) !important;
+  }
+
+  [data-ui-style='coral'] .hover\:bg-indigo-700:hover {
+    background-color: hsl(12 86% 50%) !important;
+  }
+
+  [data-ui-style='coral'] .bg-indigo-500 {
+    background-color: hsl(12 89% 60%) !important;
+  }
+
+  [data-ui-style='coral'] .text-indigo-600,
+  [data-ui-style='coral'] .text-indigo-500 {
+    color: hsl(12 84% 52%) !important;
+  }
+
+  .dark[data-ui-style='coral'] .dark\:text-indigo-400,
+  .dark[data-ui-style='coral'] .dark\:text-indigo-300 {
+    color: hsl(13 94% 69%) !important;
+  }
+
+  [data-ui-style='coral'] .bg-indigo-500\/10,
+  [data-ui-style='coral'] .bg-indigo-500\/15 {
+    background-color: hsl(12 89% 60% / 0.12) !important;
+  }
+
+  [data-ui-style='coral'] .border-indigo-500,
+  [data-ui-style='coral'] .border-indigo-500\/30,
+  [data-ui-style='coral'] .border-indigo-500\/40,
+  [data-ui-style='coral'] .border-indigo-500\/50 {
+    border-color: hsl(12 89% 60% / 0.42) !important;
+  }
+
+  [data-ui-style='coral'] .data-\[state\=active\]\:bg-indigo-600[data-state='active'] {
+    background-color: hsl(12 89% 58%) !important;
+    color: #ffffff !important;
+  }
+
+  /* Píldoras limpias en listas de pestañas */
+  [data-ui-style='coral'] [role='tablist'] {
+    border: 1px solid hsl(var(--border));
+  }
 }

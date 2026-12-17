@@ -271,6 +271,19 @@ export function ModeToggle() {
           Estilo Visual
         </DropdownMenuLabel>
         <DropdownMenuItem
+          onClick={() => setUiStyle("coral")}
+          className="rounded-xl cursor-pointer flex items-center justify-between gap-2 py-2"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-3.5 h-3.5 rounded-full bg-[#F4603E] ring-2 ring-[#F4603E]/25 shrink-0" />
+            <div className="flex flex-col leading-tight">
+              <span className="text-xs font-bold">Coral Studio</span>
+              <span className="text-[10px] text-muted-foreground">Minimalista coral y grafito</span>
+            </div>
+          </div>
+          {uiStyle === "coral" && <Check size={14} className="text-primary shrink-0" />}
+        </DropdownMenuItem>
+        <DropdownMenuItem
           onClick={() => setUiStyle("empresarial")}
           className="rounded-xl cursor-pointer flex items-center justify-between gap-2 py-2"
         >

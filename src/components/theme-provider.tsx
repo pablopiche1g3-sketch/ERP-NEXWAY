@@ -3,7 +3,7 @@
 import * as React from "react"
 import { ThemeProvider as NextThemesProvider } from "next-themes"
 
-export type UiStyle = 'empresarial' | 'moderno';
+export type UiStyle = 'coral' | 'empresarial' | 'moderno';
 export type UiScale = 'compact' | 'normal' | 'comfortable' | 'large';
 
 export const UI_STYLE_STORAGE_KEY = 'nexway_ui_style';
@@ -24,7 +24,7 @@ interface UiStyleContextValue {
 }
 
 const UiStyleContext = React.createContext<UiStyleContextValue>({
-  uiStyle: 'empresarial',
+  uiStyle: 'coral',
   setUiStyle: () => {},
   uiScale: 'normal',
   setUiScale: () => {},
@@ -38,14 +38,14 @@ export function ThemeProvider({
   children,
   ...props
 }: React.ComponentProps<typeof NextThemesProvider>) {
-  const [uiStyle, setUiStyleState] = React.useState<UiStyle>('empresarial');
+  const [uiStyle, setUiStyleState] = React.useState<UiStyle>('coral');
   const [uiScale, setUiScaleState] = React.useState<UiScale>('normal');
 
   React.useEffect(() => {
-    let effectiveStyle: UiStyle = 'empresarial';
+    let effectiveStyle: UiStyle = 'coral';
     try {
       const saved = window.localStorage.getItem(UI_STYLE_STORAGE_KEY);
-      if (saved === 'moderno' || saved === 'empresarial') {
+      if (saved === 'coral' || saved === 'moderno' || saved === 'empresarial') {
         effectiveStyle = saved;
       }
     } catch {}
