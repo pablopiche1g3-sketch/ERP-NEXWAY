@@ -587,8 +587,10 @@ export default function PurchasesTab({
           cost: parseFloat(item.precioUni) || 0
         });
       } else {
+        const autoSku = generateRandomInternalSku();
         uncreated.push({
-          sku: resolvedSku || `TEMP-${Date.now().toString().slice(-4)}`,
+          rowKey: `un-${Date.now()}-${uncreated.length}-${rawCode || 'NOCODE'}`,
+          sku: autoSku,
           originalProviderCode: rawCode,
           name: item.descripcion || 'Producto sin nombre',
           quantity: parseFloat(item.cantidad) || 0,
@@ -756,11 +758,41 @@ export default function PurchasesTab({
     }
   };
 
+  const generateRandomInternalSku = (extraTaken: Set<string> = new Set()): string => {
+    const existing = new Set<string>([
+      ...inventory.map((i) => String(i.sku || '').trim().toUpperCase()),
+      ...uncreatedDteProducts.map((u) => String(u.sku || '').trim().toUpperCase()),
+      ...Array.from(extraTaken),
+    ]);
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const rand = Math.floor(100000 + Math.random() * 900000);
+      const candidate = `NX-${rand}`;
+      if (!existing.has(candidate)) return candidate;
+    }
+    return `NX-${Date.now().toString().slice(-6)}`;
+  };
+
+  const handleGenerateRandomSkusForAll = () => {
+    const taken = new Set<string>();
+    setUncreatedDteProducts((prev) =>
+      prev.map((item) => {
+        const nextSku = generateRandomInternalSku(taken);
+        taken.add(nextSku);
+        return { ...item, sku: nextSku };
+      })
+    );
+    toast({
+      title: 'Códigos aleatorios generados ✓',
+      description: 'Puedes editar cualquier SKU manualmente antes de crear y vincular con el proveedor.',
+    });
+  };
+
   const handleCreateUncreatedProduct = async (productIndex: number) => {
     const p = uncreatedDteProducts[productIndex];
-    const cleanedSku = p.sku.trim().toUpperCase();
-    const category = selectedUncreatedCategory[p.sku] || 'Inventario de Mercadería';
-    const priceVal = parseFloat(selectedUncreatedPrice[p.sku] || '0') || (p.cost * 1.3); // default PVP is Cost * 1.3
+    const rowKey = p.rowKey || p.originalProviderCode || p.sku;
+    const cleanedSku = (p.sku || generateRandomInternalSku()).trim().toUpperCase();
+    const category = selectedUncreatedCategory[rowKey] || selectedUncreatedCategory[p.sku] || 'Inventario de Mercadería';
+    const priceVal = parseFloat(selectedUncreatedPrice[rowKey] || selectedUncreatedPrice[p.sku] || '0') || (p.cost * 1.3); // default PVP is Cost * 1.3
 
     try {
       // Check database directly first to prevent unique key violation
@@ -940,9 +972,10 @@ export default function PurchasesTab({
       const newInventoryItems: any[] = [];
 
       for (const p of uncreatedDteProducts) {
-        const cleanedSku = p.sku.trim().toUpperCase();
-        const category = selectedUncreatedCategory[p.sku] || 'Inventario de Mercadería';
-        const priceVal = parseFloat(selectedUncreatedPrice[p.sku] || '0') || (p.cost * 1.3);
+        const rowKey = p.rowKey || p.originalProviderCode || p.sku;
+        const cleanedSku = (p.sku || generateRandomInternalSku()).trim().toUpperCase();
+        const category = selectedUncreatedCategory[rowKey] || selectedUncreatedCategory[p.sku] || 'Inventario de Mercadería';
+        const priceVal = parseFloat(selectedUncreatedPrice[rowKey] || selectedUncreatedPrice[p.sku] || '0') || (p.cost * 1.3);
 
         const { data: dbProduct } = await supabase
           .from('inventory')
@@ -4135,36 +4168,49 @@ export default function PurchasesTab({
             </DialogDescription>
           </DialogHeader>
 
-          {uncreatedDteProducts.length > 1 && (
-            <div className="p-3 bg-indigo-500/10 border border-indigo-500/25 rounded-xl flex items-center justify-between gap-3 shrink-0">
-              <div className="text-xs text-indigo-300">
-                <span className="font-bold">¿Deseas procesar todos a la vez?</span> Se registrarán con PVP sugerido (Costo + 30%).
+          {uncreatedDteProducts.length >= 1 && (
+            <div className="p-3 bg-indigo-500/10 border border-indigo-500/25 rounded-xl flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+              <div className="text-xs text-foreground/90">
+                <span className="font-bold">Registro automático y vínculo directo:</span> cada producto se crea con código aleatorio (editable) y queda vinculado automáticamente al código de la factura del proveedor.
               </div>
-              <Button
-                size="sm"
-                onClick={handleCreateAllUncreatedProducts}
-                disabled={processingAllUncreated}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs h-8 px-3 rounded-lg flex items-center gap-1.5 shrink-0"
-              >
-                {processingAllUncreated ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                Vincular y Añadir Todos ({uncreatedDteProducts.length})
-              </Button>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleGenerateRandomSkusForAll}
+                  className="font-bold text-xs h-8 px-3 rounded-lg"
+                  title="Generar nuevos códigos aleatorios para todos los productos pendientes"
+                >
+                  🎲 Aleatorios
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={handleCreateAllUncreatedProducts}
+                  disabled={processingAllUncreated}
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs h-8 px-3 rounded-lg flex items-center gap-1.5 shrink-0"
+                >
+                  {processingAllUncreated ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                  Crear y Vincular Todos ({uncreatedDteProducts.length})
+                </Button>
+              </div>
             </div>
           )}
 
           <div className="flex-1 min-h-0 overflow-y-auto max-h-[55vh] pr-2 space-y-3 py-1">
             {uncreatedDteProducts.map((p, index) => {
-              const category = selectedUncreatedCategory[p.sku] || 'Inventario de Mercadería';
-              const priceVal = selectedUncreatedPrice[p.sku] || '';
+              const rowKey = p.rowKey || p.originalProviderCode || String(index);
+              const category = selectedUncreatedCategory[rowKey] || selectedUncreatedCategory[p.sku] || 'Inventario de Mercadería';
+              const priceVal = selectedUncreatedPrice[rowKey] || selectedUncreatedPrice[p.sku] || '';
               const suggestedPrice = (p.cost * 1.3).toFixed(2);
               const existingProduct = inventory?.find(inv => inv.sku.trim().toUpperCase() === p.sku.trim().toUpperCase());
               const targetSkuExists = !!existingProduct;
               return (
-                <div key={`${p.originalProviderCode || 'prod'}-${index}`} className="p-4 border rounded-2xl bg-muted/20 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div key={`${rowKey}-${index}`} className="p-4 border rounded-2xl bg-muted/20 flex flex-col md:flex-row md:items-center justify-between gap-4">
                   <div className="flex-1 space-y-2">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[10px] font-black uppercase text-muted-foreground tracking-wider bg-black/10 dark:bg-white/10 px-2 py-0.5 rounded">
-                        Cód. Prov: {p.originalProviderCode || p.sku}
+                      <span className="text-[10px] font-black uppercase text-indigo-600 dark:text-indigo-300 tracking-wider bg-indigo-500/10 border border-indigo-500/25 px-2 py-0.5 rounded">
+                        Cód. Prov: {p.originalProviderCode || 'S/C'} ➔ {p.sku || 'AUTO'}
                       </span>
                       <span className="text-xs font-bold text-muted-foreground">
                         Costo: ${p.cost.toFixed(2)}
@@ -4175,19 +4221,36 @@ export default function PurchasesTab({
                     </div>
                     <h4 className="text-sm font-bold text-foreground leading-snug">{p.name}</h4>
                     
-                    <div className="space-y-1 max-w-[220px]">
-                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">SKU Nexway Destino</Label>
-                      <Input 
-                        placeholder="SKU Destino"
-                        value={p.sku} 
-                        onChange={(e) => {
-                          const newSku = e.target.value.toUpperCase();
-                          setUncreatedDteProducts(prev => prev.map((item, idx) => 
-                            idx === index ? { ...item, sku: newSku } : item
-                          ));
-                        }}
-                        className="h-8 text-xs font-bold bg-card rounded-xl border uppercase font-mono"
-                      />
+                    <div className="space-y-1 max-w-[280px]">
+                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">SKU Interno NexWay (Aleatorio o Editable)</Label>
+                      <div className="flex items-center gap-1.5">
+                        <Input 
+                          placeholder="SKU Destino"
+                          value={p.sku} 
+                          onChange={(e) => {
+                            const newSku = e.target.value.toUpperCase();
+                            setUncreatedDteProducts(prev => prev.map((item, idx) => 
+                              idx === index ? { ...item, sku: newSku } : item
+                            ));
+                          }}
+                          className="h-8 text-xs font-bold bg-card rounded-xl border uppercase font-mono flex-1"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            const randSku = generateRandomInternalSku();
+                            setUncreatedDteProducts(prev => prev.map((item, idx) =>
+                              idx === index ? { ...item, sku: randSku } : item
+                            ));
+                          }}
+                          className="h-8 px-2 rounded-xl text-[11px] font-bold shrink-0"
+                          title="Generar nuevo código aleatorio"
+                        >
+                          🎲
+                        </Button>
+                      </div>
                     </div>
                   </div>
 
@@ -4203,7 +4266,7 @@ export default function PurchasesTab({
                         <Label className="text-[10px] font-bold uppercase text-muted-foreground">Vínculo Contable</Label>
                         <Select 
                           value={category} 
-                          onValueChange={(val) => setSelectedUncreatedCategory(prev => ({ ...prev, [p.sku]: val }))}
+                          onValueChange={(val) => setSelectedUncreatedCategory(prev => ({ ...prev, [rowKey]: val }))}
                         >
                           <SelectTrigger className="h-9 text-xs rounded-xl bg-card border">
                             <SelectValue placeholder="Seleccione Categoría" />
@@ -4227,7 +4290,7 @@ export default function PurchasesTab({
                           type="number" 
                           placeholder={suggestedPrice}
                           value={priceVal} 
-                          onChange={(e) => setSelectedUncreatedPrice(prev => ({ ...prev, [p.sku]: e.target.value }))}
+                          onChange={(e) => setSelectedUncreatedPrice(prev => ({ ...prev, [rowKey]: e.target.value }))}
                           className="h-9 text-xs font-bold text-emerald-600 dark:text-emerald-400 bg-card rounded-xl border"
                         />
                       </div>

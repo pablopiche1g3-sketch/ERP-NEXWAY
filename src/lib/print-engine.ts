@@ -619,7 +619,7 @@ export function buildInvoiceDocumentHtml(params: {
         <div class="hr"></div>
         <div class="ctr" style="font-weight:900;">${isCcf ? 'CRÉDITO FISCAL (CCF)' : 'FACTURA CONSUMIDOR FINAL'}</div>
         <div><strong>No.:</strong> ${esc(params.correlative)}</div>
-        <div><strong>Fecha:</strong> ${esc(dateStr)}</div>
+        <div><strong>Fecha de emisión:</strong> ${esc(dateStr)}</div>
         <div><strong>Cliente:</strong> ${esc(params.customerName || 'Consumidor Final')}</div>
         ${params.customerNit ? `<div><strong>NIT:</strong> ${esc(params.customerNit)}</div>` : ''}
         ${params.customerNrc ? `<div><strong>NRC:</strong> ${esc(params.customerNrc)}</div>` : ''}
@@ -881,7 +881,7 @@ export function buildInvoiceDocumentHtml(params: {
               <strong>Modelo:</strong> ${isContingencyDoc ? 'Diferido (Contingencia)' : 'Facturación previo'} ·
               <strong>Transmisión:</strong> ${isContingencyDoc ? 'Por Contingencia' : 'Normal'}
             </div>
-            <div class="sub-line"><strong>Fecha y hora:</strong> <span class="mono">${esc(dateStr)}</span></div>
+            <div class="sub-line"><strong>Fecha de emisión:</strong> <span class="mono">${esc(dateStr)}</span></div>
             <div class="sub-line"><strong>Moneda:</strong> USD · <strong>Local:</strong> <span class="mono">${esc(localCode)}</span></div>
           </div>
 

@@ -117,6 +117,7 @@ import {
   syncOfflineSalesQueue,
   OfflineSaleRecord
 } from '@/lib/offline-pos';
+import { smartFilterAndSort } from '@/lib/smart-search';
 import {
   enqueueInvoiceToMotoRoute,
   loadMotoRoutesState,
@@ -1775,7 +1776,16 @@ export default function BillingPage() {
   // Estados para datos cargados desde Supabase
   const [cashConfig, setCashConfig] = useState<any>({ cashFloat: 100 });
   const [inventory, setInventory] = useState<any[]>([]);
+  const [masterCatalog, setMasterCatalog] = useState<any[]>([]);
   const [pendingIncomingQty, setPendingIncomingQty] = useState<Record<string, number>>({});
+
+  // Hidratación instantánea (<5ms) del catálogo local en memoria para facturación rápida sin trabones
+  useEffect(() => {
+    const snap = getOfflineCatalog();
+    if (snap.products && snap.products.length > 0) {
+      setMasterCatalog(snap.products);
+    }
+  }, []);
 
   const crossSellSuggestions = useMemo(() => {
     if (cart.length === 0 || inventory.length === 0) return [];
@@ -2705,7 +2715,8 @@ export default function BillingPage() {
             bodegas: bodegasMap
           };
         });
-        setInventory(mappedInit);
+        setMasterCatalog(mappedInit);
+        setInventory([]);
         try {
           const sMap: Record<string, number> = {};
           mappedInit.forEach(p => { sMap[p.sku] = p.quantity; });
@@ -2718,7 +2729,8 @@ export default function BillingPage() {
       // Fallback a catálogo local offline si falla la conexión
       const offlineCat = getOfflineCatalog();
       if (offlineCat.products.length > 0) {
-        setInventory(offlineCat.products);
+        setMasterCatalog(offlineCat.products);
+        setInventory([]);
         if (offlineCat.warehouses.length > 0) {
           setWarehouses(prev => (prev.length > 0 ? prev : offlineCat.warehouses));
         }
@@ -2735,6 +2747,31 @@ export default function BillingPage() {
     }
   };
 
+  const filterLocalCatalogInstant = (rawQuery: string) => {
+    const term = rawQuery.trim();
+    if (!term) return [];
+    const source = masterCatalog.length > 0 ? masterCatalog : getOfflineCatalog().products;
+    if (!source || source.length === 0) return [];
+    const stationWhName = activeWarehouse?.name || null;
+    const normalized = source.map((p: any) => {
+      const bodegasObj = p.bodegas && typeof p.bodegas === 'object' ? p.bodegas : {};
+      const qty = stationWhName
+        ? (bodegasObj[stationWhName] !== undefined ? Number(bodegasObj[stationWhName]) : Number(p.quantity || 0))
+        : Number(p.quantity || 0);
+      return { ...p, quantity: qty };
+    });
+    return smartFilterAndSort(
+      normalized,
+      term,
+      {
+        code: (p: any) => p.sku,
+        name: (p: any) => p.name,
+        extra: (p: any) => [p.category, p.brand, p.location],
+      },
+      { limit: 25 }
+    );
+  };
+
   const handleSearchInventory = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!searchTerm.trim()) {
@@ -2742,15 +2779,23 @@ export default function BillingPage() {
       return;
     }
 
-    // Si estamos offline, buscar directamente en la caché local
-    if (typeof window !== 'undefined' && !navigator.onLine) {
-      const offlineCat = getOfflineCatalog();
-      const term = searchTerm.toLowerCase().trim();
-      const matched = offlineCat.products.filter(p => 
-        (p.sku && p.sku.toLowerCase().includes(term)) ||
-        (p.name && p.name.toLowerCase().includes(term))
+    // Modo Caja Ultrarrápido: buscar instantáneamente en el catálogo local en memoria (0 peticiones HTTP)
+    const localMatches = filterLocalCatalogInstant(searchTerm);
+    if (localMatches.length > 0 || masterCatalog.length > 0 || (typeof window !== 'undefined' && !navigator.onLine)) {
+      const exactSku = localMatches.find(
+        (p: any) => String(p.sku || '').toUpperCase() === searchTerm.trim().toUpperCase()
       );
-      setInventory(matched);
+      if (e && (exactSku || localMatches.length === 1)) {
+        const chosen = exactSku || localMatches[0];
+        const outOfStock = !chosen.is_service && (Number(chosen.quantity) || 0) <= 0;
+        addToCart(chosen, '1/1');
+        if (!outOfStock) {
+          setSearchTerm('');
+          setInventory([]);
+        }
+        return;
+      }
+      setInventory(localMatches);
       return;
     }
 
@@ -3892,40 +3937,68 @@ export default function BillingPage() {
 
     const deductWh = activeWarehouse || (warehouses.length > 0 ? warehouses[0] : null);
     if (deductWh) {
-      try {
-        const skusInCart = cart.map(i => i.sku);
-        const { data: dbStocks, error: stockCheckErr } = await supabase
-          .from('inventory_stock')
-          .select('*')
-          .eq('warehouse_id', deductWh.id)
-          .in('sku', skusInCart);
-
-        if (stockCheckErr) throw stockCheckErr;
-
-        const stockMap: Record<string, number> = {};
-        (dbStocks || []).forEach(s => {
-          stockMap[s.sku] = parseFloat(s.quantity) || 0;
-        });
-
+      const localCatalogSource = masterCatalog.length > 0 ? masterCatalog : getOfflineCatalog().products;
+      if (localCatalogSource.length > 0) {
+        // Validación instantánea (<1ms) contra el inventario local en memoria sin congelar la caja
         for (const item of cart) {
-          const physical = stockMap[item.sku] || 0;
+          if ((item as any).is_service) continue;
+          const localProd = localCatalogSource.find(
+            (p: any) => String(p.sku || '').toUpperCase() === String(item.sku || '').toUpperCase()
+          );
+          const physical = localProd
+            ? (localProd.bodegas && localProd.bodegas[deductWh.name] !== undefined
+                ? Number(localProd.bodegas[deductWh.name])
+                : Number(localProd.quantity || 0))
+            : 0;
           const pendingIncoming = pendingIncomingQty[item.sku] || 0;
           const available = physical + pendingIncoming;
           const fracFactor = Number((item as any).fractionFactor) || 1;
           const requiredStock = Number(((Number(item.quantity) || 0) * fracFactor).toFixed(4));
           if (available < requiredStock) {
-            toast({ 
+            toast({
               variant: "destructive",
-              title: "Stock Insuficiente", 
-              description: `El producto "${item.name}" no tiene existencias suficientes en "${deductWh.name}". Disponible: ${physical}, Requerido: ${requiredStock} (${item.quantity} × ${(item as any).fractionText || '1/1'}). No se puede facturar.` 
+              title: "Stock Insuficiente",
+              description: `El producto "${item.name}" no tiene existencias suficientes en "${deductWh.name}". Disponible: ${physical}, Requerido: ${requiredStock}. No se puede facturar.`
             });
             return;
           }
         }
-      } catch (err) {
-        console.error(err);
-        toast({ variant: "destructive", title: "Error de Validación", description: "No se pudo verificar el stock." });
-        return;
+      } else {
+        try {
+          const skusInCart = cart.map(i => i.sku);
+          const { data: dbStocks, error: stockCheckErr } = await supabase
+            .from('inventory_stock')
+            .select('*')
+            .eq('warehouse_id', deductWh.id)
+            .in('sku', skusInCart);
+
+          if (stockCheckErr) throw stockCheckErr;
+
+          const stockMap: Record<string, number> = {};
+          (dbStocks || []).forEach(s => {
+            stockMap[s.sku] = parseFloat(s.quantity) || 0;
+          });
+
+          for (const item of cart) {
+            const physical = stockMap[item.sku] || 0;
+            const pendingIncoming = pendingIncomingQty[item.sku] || 0;
+            const available = physical + pendingIncoming;
+            const fracFactor = Number((item as any).fractionFactor) || 1;
+            const requiredStock = Number(((Number(item.quantity) || 0) * fracFactor).toFixed(4));
+            if (available < requiredStock) {
+              toast({ 
+                variant: "destructive",
+                title: "Stock Insuficiente", 
+                description: `El producto "${item.name}" no tiene existencias suficientes en "${deductWh.name}". Disponible: ${physical}, Requerido: ${requiredStock} (${item.quantity} × ${(item as any).fractionText || '1/1'}). No se puede facturar.` 
+              });
+              return;
+            }
+          }
+        } catch (err) {
+          console.error(err);
+          toast({ variant: "destructive", title: "Error de Validación", description: "No se pudo verificar el stock." });
+          return;
+        }
       }
     }
 
@@ -4837,6 +4910,32 @@ export default function BillingPage() {
           })
           .catch(() => {});
       }
+      // Descontar inmediatamente del catálogo local en memoria y localStorage para respuesta instantánea en la siguiente venta
+      const soldSnapshot = [...cart];
+      const whNameForDeduct = activeWarehouse?.name || warehouses[0]?.name || null;
+      try {
+        deductOfflineCatalogStock(
+          soldSnapshot.map((i) => ({
+            sku: i.sku,
+            quantity: Number(((Number(i.quantity) || 0) * (Number((i as any).fractionFactor) || 1)).toFixed(4)),
+          })),
+          whNameForDeduct
+        );
+      } catch {}
+      setMasterCatalog((prev) =>
+        prev.map((p) => {
+          const soldLine = soldSnapshot.find((s) => String(s.sku || '').toUpperCase() === String(p.sku || '').toUpperCase());
+          if (!soldLine) return p;
+          const soldQty = Number(((Number(soldLine.quantity) || 0) * (Number((soldLine as any).fractionFactor) || 1)).toFixed(4));
+          const nextQty = Math.max(0, Number((Number(p.quantity || 0) - soldQty).toFixed(4)));
+          const nextBodegas = p.bodegas && typeof p.bodegas === 'object' ? { ...p.bodegas } : {};
+          if (whNameForDeduct && nextBodegas[whNameForDeduct] !== undefined) {
+            nextBodegas[whNameForDeduct] = Math.max(0, Number((Number(nextBodegas[whNameForDeduct]) - soldQty).toFixed(4)));
+          }
+          return { ...p, quantity: nextQty, bodegas: nextBodegas };
+        })
+      );
+
       setSendToMotoRoute(false);
       setMotoRoutePriority('NORMAL');
       setCart([]);
@@ -4856,7 +4955,8 @@ export default function BillingPage() {
       setCardLast4('');
       setTransferReference('');
       setIsCheckoutOpen(false);
-      await loadBillingData();
+      // Sincronizar historial y saldos en segundo plano sin trabar la caja
+      loadBillingData().catch(() => {});
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('nexway:inventory-updated'));
       }
@@ -6115,10 +6215,43 @@ export default function BillingPage() {
                     </button>
                   </div>
 
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-background border border-border text-muted-foreground">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-bold bg-background border border-border text-muted-foreground">
                     <Calendar size={11} className="text-indigo-500" />
-                    {activeShiftDateObj.toLocaleDateString('es-SV', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
+                    Emisión: {activeShiftDateObj.toLocaleDateString('es-SV', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
                   </span>
+
+                  {docType === 'CCF' && selectedCustomer && (
+                    ccfMhValidation?.isReady ? (
+                      <span
+                        title={`NIT: ${selectedCustomer.nit || '—'} · NRC: ${selectedCustomer.nrc || '—'}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30"
+                      >
+                        <ShieldCheck size={11} /> MH Listo
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuickCustomerMode(selectedCustomer?.id ? 'edit' : 'new');
+                          setIsQuickCustomerModalOpen(true);
+                        }}
+                        title={[
+                          ...(ccfMhValidation?.formatErrors || []),
+                          ...(ccfMhValidation?.missing?.length ? [`Faltan: ${ccfMhValidation.missing.join(', ')}`] : []),
+                        ].join(' · ')}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-500/40 hover:bg-amber-500/25 transition-colors"
+                      >
+                        <AlertTriangle size={11} />
+                        Datos MH ({(ccfMhValidation?.missing?.length || 0) + (ccfMhValidation?.formatErrors?.length || 0)}) · Corregir
+                      </button>
+                    )
+                  )}
+
+                  {selectedCustomer?.is_gran_contribuyente && docType === 'CCF' && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9.5px] font-black bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/35">
+                      Ret. 1% IVA
+                    </span>
+                  )}
 
                   {cart.length > 0 && (
                     <span className="text-[10.5px] font-mono font-bold text-indigo-600 dark:text-indigo-300 px-2 py-0.5 rounded-md bg-indigo-500/10">
@@ -6447,58 +6580,6 @@ export default function BillingPage() {
                 </div>
               </div>
 
-              {/* FRANJA FISCAL INLINE (SOLO CUANDO ES CCF CON CLIENTE SELECCIONADO) */}
-              {docType === 'CCF' && selectedCustomer && (
-                <div className={`px-4 py-2 border-b border-border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
-                  ccfMhValidation && !ccfMhValidation.isReady
-                    ? 'bg-amber-500/10 text-amber-800 dark:text-amber-200'
-                    : 'bg-indigo-500/5 text-foreground'
-                }`}>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span className="text-[10px] font-black uppercase text-indigo-600 dark:text-indigo-300 inline-flex items-center gap-1">
-                      <ShieldCheck size={12} /> CCF MH:
-                    </span>
-                    <span className="font-mono font-semibold">NIT: {selectedCustomer.nit || '—'}</span>
-                    <span className="font-mono font-semibold">NRC: {selectedCustomer.nrc || '—'}</span>
-                    <span className="text-muted-foreground truncate max-w-xs">
-                      Giro: {selectedCustomer.giro || 'No asignado'}
-                    </span>
-                    {selectedCustomer.is_gran_contribuyente && (
-                      <Badge className="bg-amber-500 text-white text-[9px] h-4 px-1.5 font-bold">
-                        Retención 1% IVA
-                      </Badge>
-                    )}
-                  </div>
-                  {ccfMhValidation?.isReady ? (
-                    <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                      ✓ Listo para Hacienda
-                    </span>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[10.5px] font-bold inline-flex items-center gap-1">
-                        <AlertTriangle size={12} />
-                        {[
-                          ...(ccfMhValidation?.formatErrors || []),
-                          ...(ccfMhValidation?.missing?.length ? [`Faltan: ${ccfMhValidation.missing.join(', ')}`] : []),
-                        ].join(' · ')}
-                      </span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => {
-                          setQuickCustomerMode(selectedCustomer?.id ? 'edit' : 'new');
-                          setIsQuickCustomerModalOpen(true);
-                        }}
-                        className="h-6 text-[10px] px-2 border-amber-500/50 font-bold"
-                      >
-                        Corregir aquí
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              )}
-
               {/* CUERPO PRINCIPAL UNIDO (DIVIDIDO SOLO POR LÍNEA VERTICAL FINA 1px) */}
               <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-border">
                 {/* ZONA IZQUIERDA (68%): BUSCADOR PROTAGONISTA + TABLA VIVA DE FACTURA */}
@@ -6511,8 +6592,13 @@ export default function BillingPage() {
                         placeholder="Escribe nombre, SKU o escanea código de barras (Enter para agregar)..."
                         value={searchTerm}
                         onChange={e => {
-                          setSearchTerm(e.target.value);
-                          if (!e.target.value) setInventory([]);
+                          const val = e.target.value;
+                          setSearchTerm(val);
+                          if (!val.trim()) {
+                            setInventory([]);
+                          } else {
+                            setInventory(filterLocalCatalogInstant(val));
+                          }
                         }}
                         className="pl-10 h-11 bg-background border-border rounded-xl text-xs md:text-sm font-medium focus-visible:ring-indigo-500"
                       />
@@ -8097,7 +8183,7 @@ export default function BillingPage() {
               <Table>
                 <TableHeader className="bg-slate-100/50 dark:bg-transparent">
                   <TableRow className="border-b border-slate-200 dark:border-white/5 hover:bg-transparent">
-                    <TableHead className="px-6 text-[10px] font-medium uppercase text-slate-500 dark:text-white/40 tracking-wide">Hora</TableHead>
+                    <TableHead className="px-6 text-[10px] font-medium uppercase text-slate-500 dark:text-white/40 tracking-wide">Fecha y Hora Emisión</TableHead>
                     <TableHead className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/40 tracking-wide">Tipo</TableHead>
                     <TableHead className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/40 tracking-wide">Cliente</TableHead>
                     <TableHead className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/40 tracking-wide">Forma Pago</TableHead>
@@ -8120,7 +8206,9 @@ export default function BillingPage() {
                       className="cursor-pointer hover:bg-slate-50/50 dark:hover:bg-white/5 select-none transition-colors border-b border-slate-100 dark:border-white/5"
                       onDoubleClick={() => handleFetchSaleDetails(sale)}
                     >
-                      <TableCell className="px-6 text-[11px] text-slate-600 dark:text-white/60 font-mono">{new Date(sale.timestamp).toLocaleTimeString()}</TableCell>
+                      <TableCell className="px-6 text-[11px] text-slate-600 dark:text-white/60 font-mono whitespace-nowrap">
+                        {new Date(sale.timestamp).toLocaleDateString('es-SV', { day: '2-digit', month: '2-digit', year: 'numeric' })} · {new Date(sale.timestamp).toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit' })}
+                      </TableCell>
                       <TableCell><Badge variant="outline" className="text-[9px] border-slate-200 dark:border-white/10 dark:text-white/70">{sale.docType}</Badge></TableCell>
                       <TableCell className="font-medium text-[12px] text-slate-800 dark:text-white/80">{sale.customer}</TableCell>
                       <TableCell className="font-medium text-[11px] text-slate-600 dark:text-white/60">{sale.paymentMethod || 'Efectivo'}</TableCell>
@@ -10987,6 +11075,14 @@ export default function BillingPage() {
               )}
 
               <div className="bg-slate-900 text-white p-4 rounded-xl space-y-2 text-xs">
+                <div className="flex justify-between">
+                  <span>Fecha de Emisión:</span>
+                  <span className="font-mono font-bold text-slate-200">
+                    {completedSaleData.fecEmi
+                      ? `${completedSaleData.fecEmi}${completedSaleData.horEmi ? ` · ${completedSaleData.horEmi}` : ''}`
+                      : new Date().toLocaleString('es-SV', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                </div>
                 <div className="flex justify-between"><span>Cliente:</span><span className="font-bold">{completedSaleData.customerName}</span></div>
                 <div className="flex justify-between"><span>Tipo Doc:</span><span className="font-bold uppercase text-amber-400">{completedSaleData.docType}</span></div>
                 <div className="flex justify-between"><span>Condición / Pago:</span><span className="font-bold text-indigo-300">{completedSaleData.paymentMethod || 'Efectivo'}</span></div>
