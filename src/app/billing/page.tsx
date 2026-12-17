@@ -3874,6 +3874,22 @@ export default function BillingPage() {
       return;
     }
 
+    // Validación estricta MH para Crédito Fiscal (CCF) antes de pasar a cobro/transmisión
+    if (docType === 'CCF' && ccfMhValidation && !ccfMhValidation.isReady) {
+      const issues = [
+        ...ccfMhValidation.formatErrors,
+        ...(ccfMhValidation.missing.length > 0 ? [`Faltan: ${ccfMhValidation.missing.join(', ')}`] : []),
+      ];
+      toast({
+        variant: 'destructive',
+        title: 'Datos fiscales del cliente incompletos para Hacienda (CCF)',
+        description: `${issues.join(' · ')}. Se abrió el ajuste rápido del cliente para corregirlo sin perder tu venta.`,
+      });
+      setQuickCustomerMode(selectedCustomer?.id ? 'edit' : 'new');
+      setIsQuickCustomerModalOpen(true);
+      return;
+    }
+
     const deductWh = activeWarehouse || (warehouses.length > 0 ? warehouses[0] : null);
     if (deductWh) {
       try {
@@ -6458,18 +6474,25 @@ export default function BillingPage() {
                       ✓ Listo para Hacienda
                     </span>
                   ) : (
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[10.5px] font-bold inline-flex items-center gap-1">
-                        <AlertTriangle size={12} /> Faltan: {ccfMhValidation?.missing.join(', ')}
+                        <AlertTriangle size={12} />
+                        {[
+                          ...(ccfMhValidation?.formatErrors || []),
+                          ...(ccfMhValidation?.missing?.length ? [`Faltan: ${ccfMhValidation.missing.join(', ')}`] : []),
+                        ].join(' · ')}
                       </span>
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => router.push('/directorio')}
-                        className="h-6 text-[10px] px-2 border-amber-500/50"
+                        onClick={() => {
+                          setQuickCustomerMode(selectedCustomer?.id ? 'edit' : 'new');
+                          setIsQuickCustomerModalOpen(true);
+                        }}
+                        className="h-6 text-[10px] px-2 border-amber-500/50 font-bold"
                       >
-                        Completar
+                        Corregir aquí
                       </Button>
                     </div>
                   )}
@@ -11015,13 +11038,39 @@ export default function BillingPage() {
                       <span className="font-bold">UUID:</span> {completedSaleData.codigoGeneracion}
                     </div>
                   )}
-                  {completedSaleData.dteEstado !== 'PROCESADO' &&
-                    completedSaleData.dteObservaciones &&
-                    completedSaleData.dteObservaciones.length > 0 && (
-                      <div className="text-[10px] pt-1">
-                        {completedSaleData.dteObservaciones[0]}
-                      </div>
-                    )}
+                  {completedSaleData.dteEstado !== 'PROCESADO' && (
+                    <div className="pt-1.5 space-y-2 border-t border-rose-500/20 mt-1.5">
+                      {completedSaleData.dteObservaciones && completedSaleData.dteObservaciones.length > 0 && (
+                        <ul className="text-[10.5px] space-y-0.5 list-disc pl-4">
+                          {completedSaleData.dteObservaciones.map((obs, idx) => (
+                            <li key={idx}>{obs}</li>
+                          ))}
+                        </ul>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const matchedCust =
+                            selectedCustomer ||
+                            customers.find(
+                              (c: any) =>
+                                String(c.name || '').trim().toLowerCase() ===
+                                String(completedSaleData.customerName || '').trim().toLowerCase()
+                            ) ||
+                            null;
+                          if (matchedCust) setSelectedCustomer(matchedCust);
+                          setQuickCustomerMode(matchedCust?.id ? 'edit' : 'new');
+                          setCompletedSaleData(null);
+                          setIsQuickCustomerModalOpen(true);
+                        }}
+                        className="w-full h-8 rounded-xl text-[11px] font-black border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
+                      >
+                        Corregir datos del cliente en 1 clic
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

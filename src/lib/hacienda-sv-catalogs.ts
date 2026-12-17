@@ -260,6 +260,12 @@ export function findMunicipalityList(deptCode: string): HaciendaCatalogItem[] {
   return CAT_013_MUNICIPIOS[deptCode] || CAT_013_MUNICIPIOS['06'];
 }
 
+const EMAIL_REGEX_MH = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function cleanDigitsOnly(val?: string | null): string {
+  return String(val ?? '').replace(/\D/g, '');
+}
+
 export function validateContribuyenteMH(customer: {
   category?: string;
   nit?: string;
@@ -272,23 +278,139 @@ export function validateContribuyenteMH(customer: {
   department_code?: string;
   municipality?: string;
   municipality_code?: string;
-}): { isCcf: boolean; isReady: boolean; missing: string[] } {
+}): { isCcf: boolean; isReady: boolean; missing: string[]; formatErrors: string[] } {
   const isCcf = customer.category === 'Crédito Fiscal' || Boolean(customer.nrc);
-  if (!isCcf) return { isCcf: false, isReady: true, missing: [] };
+  if (!isCcf) return { isCcf: false, isReady: true, missing: [], formatErrors: [] };
 
   const missing: string[] = [];
-  if (!customer.nit?.trim()) missing.push('NIT');
-  if (!customer.nrc?.trim()) missing.push('NRC');
-  if (!customer.giro?.trim() && !customer.cod_actividad?.trim()) missing.push('Giro (CAT-019)');
-  if (!customer.department?.trim() && !customer.department_code?.trim()) missing.push('Departamento');
-  if (!customer.municipality?.trim() && !customer.municipality_code?.trim()) missing.push('Municipio');
-  if (!customer.address?.trim()) missing.push('Dirección');
-  if (!customer.email?.trim()) missing.push('Correo DTE');
+  const formatErrors: string[] = [];
+
+  const nitRaw = String(customer.nit || '').trim();
+  const nitDigits = cleanDigitsOnly(nitRaw);
+  if (!nitRaw) {
+    missing.push('NIT');
+  } else if (nitDigits.length !== 14 && nitDigits.length !== 9) {
+    formatErrors.push(`NIT inválido (${nitDigits.length} dígitos; MH exige 14 o 9 si es DUI homologado)`);
+  }
+
+  const nrcRaw = String(customer.nrc || '').trim();
+  const nrcDigits = cleanDigitsOnly(nrcRaw);
+  if (!nrcRaw) {
+    missing.push('NRC');
+  } else if (nrcDigits.length < 1 || nrcDigits.length > 8) {
+    formatErrors.push('NRC inválido (debe tener entre 1 y 8 dígitos sin letras)');
+  }
+
+  if (!customer.giro?.trim() && !customer.cod_actividad?.trim()) {
+    missing.push('Giro (CAT-019)');
+  }
+  if (!customer.department?.trim() && !customer.department_code?.trim()) {
+    missing.push('Departamento');
+  }
+  if (!customer.municipality?.trim() && !customer.municipality_code?.trim()) {
+    missing.push('Municipio');
+  }
+  if (!customer.address?.trim()) {
+    missing.push('Dirección');
+  }
+
+  const emailRaw = String(customer.email || '').trim();
+  if (!emailRaw) {
+    missing.push('Correo DTE');
+  } else if (!EMAIL_REGEX_MH.test(emailRaw)) {
+    formatErrors.push('Correo DTE con formato inválido');
+  }
 
   return {
     isCcf: true,
-    isReady: missing.length === 0,
-    missing
+    isReady: missing.length === 0 && formatErrors.length === 0,
+    missing,
+    formatErrors,
+  };
+}
+
+export interface ParsedDteCustomerData {
+  sourceBlock: 'receptor' | 'emisor';
+  name: string;
+  commercial_name: string;
+  nit: string;
+  nrc: string;
+  cod_actividad: string;
+  giro: string;
+  department_code: string;
+  department: string;
+  municipality_code: string;
+  municipality: string;
+  address: string;
+  phone: string;
+  email: string;
+  category: 'Crédito Fiscal' | 'Consumidor Final';
+}
+
+/**
+ * Extrae datos fiscales exactos de un cliente desde cualquier archivo DTE `.json` de El Salvador
+ * (toma `receptor` por defecto, o `emisor` si se solicita o si `receptor` no trae NIT/NRC).
+ */
+export function parseCustomerFromDteJson(
+  rawJson: any,
+  preferBlock: 'auto' | 'receptor' | 'emisor' = 'auto'
+): ParsedDteCustomerData | null {
+  if (!rawJson || typeof rawJson !== 'object') return null;
+
+  const receptor = rawJson.receptor && typeof rawJson.receptor === 'object' ? rawJson.receptor : null;
+  const emisor = rawJson.emisor && typeof rawJson.emisor === 'object' ? rawJson.emisor : null;
+
+  let chosen: any = null;
+  let sourceBlock: 'receptor' | 'emisor' = 'receptor';
+
+  if (preferBlock === 'emisor' && emisor) {
+    chosen = emisor;
+    sourceBlock = 'emisor';
+  } else if (preferBlock === 'receptor' && receptor) {
+    chosen = receptor;
+    sourceBlock = 'receptor';
+  } else {
+    const recHasTaxId = Boolean(receptor?.nit || receptor?.nrc || receptor?.numDocumento);
+    if (receptor && (recHasTaxId || !emisor)) {
+      chosen = receptor;
+      sourceBlock = 'receptor';
+    } else if (emisor) {
+      chosen = emisor;
+      sourceBlock = 'emisor';
+    }
+  }
+
+  if (!chosen) return null;
+
+  const rawNit = chosen.nit || (chosen.tipoDocumento === '36' || chosen.tipoDocumento === '13' ? chosen.numDocumento : '') || '';
+  const nit = cleanDigitsOnly(rawNit);
+  const nrc = cleanDigitsOnly(chosen.nrc || '');
+  const dir = chosen.direccion && typeof chosen.direccion === 'object' ? chosen.direccion : {};
+  const deptCode = String(dir.departamento || '').trim().padStart(2, '0');
+  const validDept = CAT_012_DEPARTAMENTOS.find((d) => d.codigo === deptCode) || CAT_012_DEPARTAMENTOS.find((d) => d.codigo === '06')!;
+  const munis = findMunicipalityList(validDept.codigo);
+  const rawMuniCode = String(dir.municipio || '').trim().padStart(2, '0');
+  const validMuni = munis.find((m) => m.codigo === rawMuniCode) || munis[0];
+
+  const name = String(chosen.nombre || chosen.nombreComercial || '').trim();
+  if (!name) return null;
+
+  return {
+    sourceBlock,
+    name,
+    commercial_name: String(chosen.nombreComercial || '').trim(),
+    nit,
+    nrc,
+    cod_actividad: String(chosen.codActividad || '').trim(),
+    giro: String(chosen.descActividad || '').trim(),
+    department_code: validDept.codigo,
+    department: validDept.descripcion,
+    municipality_code: validMuni?.codigo || rawMuniCode || '23',
+    municipality: validMuni?.descripcion || '',
+    address: String(dir.complemento || '').trim(),
+    phone: String(chosen.telefono || '').trim(),
+    email: String(chosen.correo || '').trim(),
+    category: nrc ? 'Crédito Fiscal' : 'Consumidor Final',
   };
 }
 

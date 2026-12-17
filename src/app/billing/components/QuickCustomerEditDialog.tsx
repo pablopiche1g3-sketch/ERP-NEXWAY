@@ -1,9 +1,12 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
+  CheckCircle2,
   CreditCard,
+  FileJson,
   Loader2,
   Mail,
   MapPin,
@@ -33,6 +36,10 @@ import {
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { SV_TERRITORIAL_V2 } from '@/lib/hacienda-tax-2026';
+import {
+  parseCustomerFromDteJson,
+  validateContribuyenteMH,
+} from '@/lib/hacienda-sv-catalogs';
 
 interface QuickCustomerEditDialogProps {
   open: boolean;
@@ -52,6 +59,7 @@ export default function QuickCustomerEditDialog({
   onSaved,
 }: QuickCustomerEditDialogProps) {
   const { toast } = useToast();
+  const dteJsonInputRef = useRef<HTMLInputElement | null>(null);
   const isNew = !customer?.id;
 
   const [saving, setSaving] = useState(false);
@@ -68,6 +76,69 @@ export default function QuickCustomerEditDialog({
   const [distrito, setDistrito] = useState('San Salvador');
   const [creditLimit, setCreditLimit] = useState('0');
   const [creditDays, setCreditDays] = useState('30');
+  const [codActividad, setCodActividad] = useState('');
+
+  const mhLiveCheck = useMemo(() => {
+    const isCcfLike =
+      tipoContribuyente.toLowerCase().includes('ccf') ||
+      tipoContribuyente.toLowerCase().includes('crédito') ||
+      Boolean(nrc.trim());
+    return validateContribuyenteMH({
+      category: isCcfLike ? 'Crédito Fiscal' : 'Consumidor Final',
+      nit,
+      nrc,
+      giro,
+      cod_actividad: codActividad,
+      email,
+      address,
+      department_code: departamento,
+      municipality_code: municipio,
+    });
+  }, [tipoContribuyente, nit, nrc, giro, codActividad, email, address, departamento, municipio]);
+
+  const handleImportDteJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const raw = JSON.parse(text);
+      const parsed = parseCustomerFromDteJson(raw, 'auto');
+      if (!parsed) {
+        toast({
+          variant: 'destructive',
+          title: 'JSON DTE no reconocido',
+          description: 'El archivo no contiene un bloque receptor/emisor válido de Hacienda.',
+        });
+        return;
+      }
+      setName(parsed.name);
+      if (parsed.nit) setNit(parsed.nit);
+      if (parsed.nrc) setNrc(parsed.nrc);
+      if (parsed.giro) setGiro(parsed.giro);
+      if (parsed.cod_actividad) setCodActividad(parsed.cod_actividad);
+      if (parsed.email) setEmail(parsed.email);
+      if (parsed.phone) setPhone(parsed.phone);
+      if (parsed.address) setAddress(parsed.address);
+      setTipoContribuyente(parsed.nrc ? 'Contribuyente CCF' : 'Consumidor Final');
+      const dept = SV_TERRITORIAL_V2.find((d) => d.code === parsed.department_code) || SV_TERRITORIAL_V2[0];
+      const muni = dept.municipalities.find((m) => m.code === parsed.municipality_code) || dept.municipalities[0];
+      setDepartamento(dept.code);
+      setMunicipio(muni.code);
+      setDistrito(muni.districts[0] || dept.name);
+
+      toast({
+        title: `Datos importados desde DTE (${parsed.sourceBlock}) ✓`,
+        description: `${parsed.name}${parsed.nit ? ` · NIT ${parsed.nit}` : ''}${parsed.nrc ? ` · NRC ${parsed.nrc}` : ''}`,
+      });
+    } catch {
+      toast({
+        variant: 'destructive',
+        title: 'Archivo JSON inválido',
+        description: 'Verifica que sea un archivo DTE .json válido de El Salvador.',
+      });
+    }
+  };
 
   const selectedDeptObj =
     SV_TERRITORIAL_V2.find((d) => d.code === departamento) || SV_TERRITORIAL_V2[0];
@@ -85,6 +156,7 @@ export default function QuickCustomerEditDialog({
       setNit(String(customer.nit || ''));
       setNrc(String(customer.nrc || ''));
       setGiro(String(customer.giro || customer.actividad_economica || customer.descActividad || ''));
+      setCodActividad(String(customer.cod_actividad || ''));
       setTipoContribuyente(
         String(
           customer.tipo_contribuyente ||
@@ -109,6 +181,7 @@ export default function QuickCustomerEditDialog({
       setNit('');
       setNrc('');
       setGiro('');
+      setCodActividad('');
       setTipoContribuyente('Consumidor Final');
       setDepartamento('06');
       setMunicipio('23');
@@ -126,6 +199,15 @@ export default function QuickCustomerEditDialog({
         variant: 'destructive',
         title: 'Nombre requerido',
         description: 'Ingresa el nombre o razón social del cliente.',
+      });
+      return;
+    }
+
+    if (mhLiveCheck.isCcf && mhLiveCheck.formatErrors.length > 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Formato fiscal MH inválido',
+        description: mhLiveCheck.formatErrors.join(' · '),
       });
       return;
     }
@@ -201,14 +283,19 @@ export default function QuickCustomerEditDialog({
       const custId = savedRow?.id || customer?.id;
       const extendedFields: Record<string, any> = {
         giro: giro.trim(),
+        cod_actividad: codActividad.trim(),
         actividad_economica: giro.trim(),
         descActividad: giro.trim(),
         tipo_contribuyente: tipoContribuyente,
-        category: tipoContribuyente,
+        category: tipoContribuyente.toLowerCase().includes('ccf') || nrc.trim() ? 'Crédito Fiscal' : 'Consumidor Final',
         phone: phone.trim(),
         address: address.trim(),
         departamento,
+        department_code: departamento,
+        department: selectedDeptObj?.name || '',
         municipio,
+        municipality_code: municipio,
+        municipality: selectedMuniObj?.name || '',
         distrito,
         ...(canEditCredit
           ? { credit_limit: parsedLimit, credit_days: parsedDays }
@@ -298,6 +385,39 @@ export default function QuickCustomerEditDialog({
         </DialogHeader>
 
         <form onSubmit={handleSave} className="space-y-4">
+          <input
+            ref={dteJsonInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={handleImportDteJson}
+          />
+
+          {/* Barra rápida: Importar desde DTE .json + Semáforo de validación MH */}
+          <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border border-border bg-muted/30">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => dteJsonInputRef.current?.click()}
+              className="h-8 rounded-xl text-[11px] font-bold gap-1.5"
+            >
+              <FileJson size={13} className="text-primary" /> Importar desde DTE .json
+            </Button>
+            {mhLiveCheck.isCcf && (
+              mhLiveCheck.isReady ? (
+                <span className="inline-flex items-center gap-1 text-[10.5px] font-black text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 size={13} /> Listo para Hacienda (CCF)
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[10.5px] font-bold text-amber-600 dark:text-amber-400">
+                  <AlertTriangle size={13} />
+                  {[...mhLiveCheck.formatErrors, ...mhLiveCheck.missing.map((m) => `Falta ${m}`)].slice(0, 2).join(' · ')}
+                </span>
+              )
+            )}
+          </div>
+
           {/* Bloque 1: Identidad y Contacto */}
           <div className="space-y-3 p-3.5 rounded-xl bg-muted/25 border border-border">
             <div className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">

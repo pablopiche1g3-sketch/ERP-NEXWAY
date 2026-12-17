@@ -65,6 +65,7 @@ import {
   CAT_012_DEPARTAMENTOS,
   findDepartmentCode,
   findMunicipalityList,
+  parseCustomerFromDteJson,
   validateContribuyenteMH
 } from '@/lib/hacienda-sv-catalogs';
 import { parseCoordsFromText } from '@/components/CrmMap';
@@ -107,6 +108,7 @@ export default function CustomersTab() {
   
   // Pestaña principal
   const [mainTab, setMainTab] = useState('cartera');
+  const dteCustomerJsonRef = useRef<HTMLInputElement | null>(null);
 
   // Búsqueda y filtros
   const [searchTerm, setSearchTerm] = useState('');
@@ -787,6 +789,53 @@ export default function CustomersTab() {
     setIsEditOpen(true);
   };
 
+  const handleImportCustomerDteJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const raw = JSON.parse(text);
+      const parsed = parseCustomerFromDteJson(raw, 'auto');
+      if (!parsed) {
+        toast({
+          variant: 'destructive',
+          title: 'JSON DTE no reconocido',
+          description: 'No se encontró un bloque receptor/emisor válido en el archivo .json.',
+        });
+        return;
+      }
+      setActiveFormTab(parsed.category === 'Crédito Fiscal' ? 'ccf' : 'cf');
+      setForm((prev) => ({
+        ...prev,
+        name: parsed.name || prev.name,
+        commercial_name: parsed.commercial_name || prev.commercial_name,
+        nit: parsed.nit || prev.nit,
+        nrc: parsed.nrc || prev.nrc,
+        giro: parsed.giro || prev.giro,
+        cod_actividad: parsed.cod_actividad || prev.cod_actividad,
+        email: parsed.email || prev.email,
+        phone: parsed.phone || prev.phone,
+        address: parsed.address || prev.address,
+        department: parsed.department || prev.department,
+        department_code: parsed.department_code || prev.department_code,
+        municipality: parsed.municipality || prev.municipality,
+        municipality_code: parsed.municipality_code || prev.municipality_code,
+        category: parsed.category,
+      }));
+      toast({
+        title: `Cliente cargado desde DTE .json (${parsed.sourceBlock}) ✓`,
+        description: `${parsed.name}${parsed.nit ? ` · NIT ${parsed.nit}` : ''}. Revisa el formulario y pulsa Guardar.`,
+      });
+    } catch {
+      toast({
+        variant: 'destructive',
+        title: 'Archivo JSON inválido',
+        description: 'Asegúrate de seleccionar un archivo DTE .json emitido en El Salvador.',
+      });
+    }
+  };
+
   return (
     <div className="min-h-screen bg-transparent p-4 md:p-6 transition-colors duration-300 relative overflow-hidden space-y-6">
       
@@ -795,15 +844,35 @@ export default function CustomersTab() {
         <p className="text-xs text-muted-foreground font-medium">
           Gestión de clientes, datos fiscales DTE, control de líneas de crédito y listas de precios.
         </p>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={handleExportToExcel}
-          className="h-8 text-xs font-semibold gap-1.5 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
-        >
-          <FileSpreadsheet size={13} />
-          Exportar Excel
-        </Button>
+        <div className="flex items-center gap-2">
+          <input
+            ref={dteCustomerJsonRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={handleImportCustomerDteJson}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => dteCustomerJsonRef.current?.click()}
+            className="h-8 text-xs font-bold gap-1.5 border-primary/40 text-primary hover:bg-primary/10"
+            title="Cargar automáticamente NIT, NRC, giro y dirección de un cliente desde un DTE .json"
+          >
+            <Upload size={13} />
+            Importar desde DTE .json
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleExportToExcel}
+            className="h-8 text-xs font-semibold gap-1.5 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+          >
+            <FileSpreadsheet size={13} />
+            Exportar Excel
+          </Button>
+        </div>
       </div>
 
       {/* TARJETAS DE KPIs EJECUTIVOS */}
