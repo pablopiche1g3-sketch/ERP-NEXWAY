@@ -58,59 +58,83 @@ export function useModuleConfig() {
   const mergedConfig = useMemo(() => {
     if (!globalConfig) return null;
     
+    const safeRole = role ? role.toLowerCase().trim() : 'pedidos';
     // Si es admin o gerencia, heredan todo el config global
-    if (isAdmin || role === 'gerencia') {
+    if (
+      isAdmin ||
+      safeRole === 'gerencia' ||
+      safeRole === 'gerente' ||
+      safeRole === 'administrador' ||
+      safeRole === 'admin'
+    ) {
       return globalConfig;
     }
 
     const merged = { ...globalConfig };
-    const safeRole = role ? role.toLowerCase().trim() : 'pedidos';
     const roleModules = ROLE_PERMISSIONS[safeRole] || ROLE_PERMISSIONS['pedidos'];
 
-    // Lista de todos los módulos del sistema
+    // Lista de todos los módulos del sistema (actuales + alias heredados)
     const allModules = [
-      'billing', 'accounting', 'orders', 'inventory', 
-      'purchases', 'suppliers', 'quedan', 'quotations', 
-      'transfers', 'customers', 'institutional'
+      'billing', 'accounting', 'orders', 'inventory',
+      'purchases', 'suppliers', 'quedan', 'quotations',
+      'transfers', 'customers', 'institutional',
+      'logistica', 'compras', 'directorio', 'finanzas', 'crm', 'management',
     ];
 
-    // Lista de todas las pestañas por módulo (para inicializar permisos)
+    const MODULE_ALIASES: Record<string, string[]> = {
+      inventory: ['inventory', 'logistica'],
+      transfers: ['transfers', 'logistica'],
+      purchases: ['purchases', 'compras'],
+      orders: ['orders', 'compras'],
+      customers: ['customers', 'directorio'],
+      suppliers: ['suppliers', 'directorio'],
+      quedan: ['quedan', 'finanzas'],
+      quotations: ['quotations', 'billing'],
+    };
+
+    const hasModuleInList = (list: string[], modId: string) => {
+      const aliases = MODULE_ALIASES[modId] || [modId];
+      return aliases.some((alias) => list.includes(alias));
+    };
+
+    // Lista de todas las pestañas por módulo (para inicializar permisos explícitos)
     const allTabs: Record<string, string[]> = {
       billing: ['facturacion', 'historial', 'nota_credito', 'nota_debito', 'arqueo', 'creditos'],
       accounting: ['diario', 'balance-comprobacion', 'rentabilidad', 'libros_iva', 'mh_forms', 'tributario', 'caja-chica', 'pnl', 'settings'],
       orders: ['interno', 'externo', 'cargar-codigos'],
-      inventory: ['existencia', 'maestro', 'kardex', 'toma-fisica', 'carga-masiva', 'entradas', 'config']
+      inventory: ['existencia', 'maestro', 'kardex', 'toma_fisica', 'carga-masiva', 'entradas', 'config']
     };
 
-    if (permissions) {
-      // 1. Validar módulos por permisos individuales
+    if (permissions && Array.isArray(permissions.modules) && permissions.modules.length > 0) {
+      // 1. Validar módulos por permisos individuales (respetando alias modernos -> heredados)
       allModules.forEach(modId => {
-        const hasAccess = Array.isArray(permissions.modules) && permissions.modules.includes(modId);
+        const hasAccess = hasModuleInList(permissions.modules!, modId);
         if (!hasAccess) {
           merged[modId] = false;
         }
       });
 
-      // 2. Validar pestañas individuales
-      Object.entries(allTabs).forEach(([modId, tabs]) => {
-        tabs.forEach(tabId => {
-          const tabKey = `${modId}_${tabId}`;
-          const hasAccess = Array.isArray(permissions.tabs) && permissions.tabs.includes(tabKey);
-          if (!hasAccess) {
-            merged[tabKey] = false;
-          }
+      // 2. Validar pestañas individuales SOLO si el usuario tiene lista explícita de tabs restringidos.
+      // Si permissions.tabs está vacío o no existe, hereda TODAS las pestañas/subpestañas habilitadas por la empresa.
+      if (Array.isArray(permissions.tabs) && permissions.tabs.length > 0) {
+        Object.entries(allTabs).forEach(([modId, tabs]) => {
+          tabs.forEach(tabId => {
+            const tabKey = `${modId}_${tabId}`;
+            const hasAccess = permissions.tabs!.includes(tabKey);
+            if (!hasAccess) {
+              merged[tabKey] = false;
+            }
+          });
         });
-      });
+      }
     } else {
       // Si no tiene permisos personalizados configurados, validar según el ROL por defecto
       allModules.forEach(modId => {
-        const hasAccess = roleModules.includes(modId);
+        const hasAccess = hasModuleInList(roleModules, modId);
         if (!hasAccess) {
           merged[modId] = false;
         }
       });
-      
-      // Si el rol por defecto tiene acceso al módulo, tiene acceso a todas sus pestañas por defecto
     }
 
     return merged;
