@@ -1221,8 +1221,9 @@ export function CatalogAndCategoriesPanel({
                               type="button"
                               size="icon"
                               variant="ghost"
-                              onClick={() => onDeleteProduct(item.id || item.sku)}
-                              className="h-7 w-7 text-muted-foreground hover:text-rose-500"
+                              onClick={() => onDeleteProduct(item.sku || item.id)}
+                              className="h-7 w-7 text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10"
+                              title="Eliminar producto"
                             >
                               <Trash2 size={12} />
                             </Button>
@@ -1377,8 +1378,8 @@ export function CatalogAndCategoriesPanel({
                                   type="button"
                                   variant="ghost"
                                   size="icon"
-                                  onClick={() => onDeleteProduct(item.id || item.sku)}
-                                  className="h-7 w-7 text-muted-foreground hover:text-rose-500"
+                                  onClick={() => onDeleteProduct(item.sku || item.id)}
+                                  className="h-7 w-7 text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10"
                                   title="Eliminar producto"
                                 >
                                   <Trash2 size={13} />

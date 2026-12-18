@@ -550,10 +550,13 @@ export default function InventoryTab({
     }
 
     try {
+      await supabase.from('inventory_stock').delete().neq('sku', '');
       const { error } = await supabase.from('inventory').delete().neq('sku', '');
       if (error) throw error;
+      try { localStorage.removeItem('nexway_inventory'); } catch {}
       toast({ title: "Catálogo Limpiado", description: `Autorizado por ${pinCheck.authorizedByName}. Se eliminaron los códigos del catálogo.` });
       await loadSupabaseData();
+      window.dispatchEvent(new Event('nexway:inventory-updated'));
     } catch (err: any) {
       console.error(err);
       toast({ variant: "destructive", title: "Error al limpiar catálogo", description: err.message || "No se pudo limpiar el catálogo." });
@@ -631,18 +634,25 @@ export default function InventoryTab({
         return allData;
       };
 
-      // 2. Obtener productos maestro
+      // 2. Obtener productos maestro desde Supabase (sin inyectar productos demo fantasma en bases nuevas)
       let invList = await fetchAllRows('inventory', 'sku');
 
-      // Si no hay acceso a la nube de pruebas o el inventario está vacío, usar datos demo locales
-      if (!invList || invList.length === 0) {
-        const localInvStr = localStorage.getItem('nexway_inventory');
-        if (localInvStr) {
-          try { invList = JSON.parse(localInvStr); } catch (e) {}
-        }
-        if (!invList || invList.length === 0) {
-          invList = DEMO_INVENTORY;
-          localStorage.setItem('nexway_inventory', JSON.stringify(DEMO_INVENTORY));
+      if ((!invList || invList.length === 0) && typeof window !== 'undefined') {
+        try {
+          const localInvStr = localStorage.getItem('nexway_inventory');
+          if (localInvStr) {
+            const parsed = JSON.parse(localInvStr);
+            const demoSkus = new Set(DEMO_INVENTORY.map((d: any) => String(d.sku || '').trim().toUpperCase()));
+            const isOnlyDemo =
+              Array.isArray(parsed) &&
+              parsed.length > 0 &&
+              parsed.every((p: any) => demoSkus.has(String(p?.sku || '').trim().toUpperCase()));
+            if (isOnlyDemo) {
+              localStorage.removeItem('nexway_inventory');
+            }
+          }
+        } catch {
+          // ignore localStorage errors
         }
       }
 
@@ -813,7 +823,6 @@ export default function InventoryTab({
 
   // Cargar datos en el montaje y refrescar si el POS sincronizó o descontó stock en modo offline
   useEffect(() => {
-    seedDemoDataIfEmpty();
     loadSupabaseData();
     const handleInventoryUpdated = () => {
       if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -1349,18 +1358,88 @@ export default function InventoryTab({
     }
   };
 
-  const handleDeleteProduct = async (id: string) => {
-    try {
-      const { error } = await supabase
-        .from('inventory')
-        .delete()
-        .eq('sku', id);
+  const handleDeleteProduct = async (skuOrId: string) => {
+    const cleanKey = String(skuOrId || '').trim();
+    if (!cleanKey) return;
 
-      if (error) throw error;
-      toast({ title: "Producto Eliminado" });
+    const target = (inventory || []).find(
+      (p: any) => String(p.sku || '') === cleanKey || String(p.id || '') === cleanKey
+    );
+    const targetSku = String(target?.sku || cleanKey).trim();
+    const targetId = target?.id ? String(target.id).trim() : null;
+    const targetName = target?.name ? `"${target.name}" (${targetSku})` : targetSku;
+
+    if (typeof window !== 'undefined' && !window.confirm(`¿Eliminar permanentemente el producto ${targetName}?`)) {
+      return;
+    }
+
+    try {
+      // 1. Limpiar existencias y mapeos asociados (no bloqueante si no existen filas)
+      if (targetSku) {
+        await supabase.from('inventory_stock').delete().eq('sku', targetSku);
+        await supabase.from('supplier_mappings').delete().eq('internal_sku', targetSku);
+        await supabase.from('company_mappings').delete().eq('master_sku', targetSku);
+      }
+
+      // 2. Eliminar de la tabla maestro `inventory` intentando por `sku` y respaldo por `id`
+      let deletedCount = 0;
+      if (targetSku) {
+        const { data: delBySku, error: errSku } = await supabase
+          .from('inventory')
+          .delete()
+          .eq('sku', targetSku)
+          .select('sku');
+        if (errSku) throw errSku;
+        deletedCount += Array.isArray(delBySku) ? delBySku.length : 0;
+      }
+
+      if (deletedCount === 0 && targetId && targetId !== targetSku) {
+        const { data: delById, error: errId } = await supabase
+          .from('inventory')
+          .delete()
+          .eq('id', targetId)
+          .select('sku');
+        if (errId) throw errId;
+        deletedCount += Array.isArray(delById) ? delById.length : 0;
+      }
+
+      // 3. Limpiar también cualquier copia en caché local si existía
+      if (typeof window !== 'undefined') {
+        try {
+          const localStr = localStorage.getItem('nexway_inventory');
+          if (localStr) {
+            const parsed = JSON.parse(localStr);
+            if (Array.isArray(parsed)) {
+              const filtered = parsed.filter(
+                (p: any) => String(p?.sku || '') !== targetSku && String(p?.id || '') !== cleanKey
+              );
+              if (filtered.length === 0) {
+                localStorage.removeItem('nexway_inventory');
+              } else {
+                localStorage.setItem('nexway_inventory', JSON.stringify(filtered));
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      setInventory((prev) =>
+        prev.filter((p: any) => String(p.sku || '') !== targetSku && String(p.id || '') !== cleanKey)
+      );
+      toast({
+        title: "Producto Eliminado",
+        description: `${targetName} fue eliminado del catálogo.`,
+      });
       await loadSupabaseData();
+      window.dispatchEvent(new Event('nexway:inventory-updated'));
     } catch (e: any) {
-      toast({ variant: "destructive", title: "Error al eliminar", description: e.message });
+      toast({
+        variant: "destructive",
+        title: "Error al eliminar",
+        description: e?.message || "No se pudo eliminar el producto.",
+      });
     }
   };
 
@@ -2492,6 +2571,18 @@ export default function InventoryTab({
                                     title="Editar precio, categoría y ficha del producto"
                                   >
                                     <Pencil size={11} /> Editar
+                                  </Button>
+                                )}
+                                {(effectiveCanApproveAdjustments || isAdmin) && (
+                                  <Button
+                                    type="button"
+                                    size="icon"
+                                    variant="ghost"
+                                    onClick={() => handleDeleteProduct(item.sku || item.id)}
+                                    className="h-7 w-7 rounded-lg text-muted-foreground hover:text-rose-600 hover:bg-rose-500/10"
+                                    title="Eliminar producto del catálogo"
+                                  >
+                                    <Trash2 size={12} />
                                   </Button>
                                 )}
                                 <EntityThreadButton
