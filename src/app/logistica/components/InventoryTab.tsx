@@ -91,6 +91,7 @@ import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useModuleConfig } from '@/supabase/use-module-config';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { loadLinkableSupplySkus, saveLinkableSupplySkus } from '@/lib/product-fraction-rules';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
@@ -126,6 +127,11 @@ export default function InventoryTab({
   const [showTomaPinDialog, setShowTomaPinDialog] = useState(false);
 
   const { config } = useModuleConfig();
+  const { isSubTabVisible } = useTenantPlan();
+  const showExistenciasSubTab = config?.['inventory_existencia'] !== false && isSubTabVisible('logistica_existencias');
+  const showCatalogoSubTab = config?.['inventory_maestro'] !== false && isSubTabVisible('logistica_catalogo');
+  const showTomaFisicaSubTab = config?.['inventory_toma_fisica'] !== false && isSubTabVisible('logistica_toma_fisica');
+  const showVinculacionSubTab = isSubTabVisible('logistica_vinculacion_codigos');
   const router = useRouter();
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
@@ -2105,17 +2111,17 @@ export default function InventoryTab({
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5">
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-card border border-border/70 shadow-sm p-1.5 rounded-2xl">
             <TabsList className="bg-transparent p-0 h-auto w-full sm:w-auto justify-start overflow-x-auto no-scrollbar gap-1">
-              {config?.['inventory_existencia'] !== false && (
+              {showExistenciasSubTab && (
                 <TabsTrigger data-tour-id="tab-existencias" value="existencias" className="rounded-xl px-4 py-2 text-xs font-bold data-[state=active]:bg-indigo-600 data-[state=active]:text-white whitespace-nowrap">
                   <Package size={14} className="mr-1.5" /> Existencias y Categorías
                 </TabsTrigger>
               )}
-              {config?.['inventory_maestro'] !== false && (
+              {showCatalogoSubTab && (
                 <TabsTrigger data-tour-id="tab-catalogo" value="catalogo" className="rounded-xl px-4 py-2 text-xs font-bold data-[state=active]:bg-indigo-600 data-[state=active]:text-white whitespace-nowrap">
                   <Tag size={14} className="mr-1.5" /> Catálogo Maestro
                 </TabsTrigger>
               )}
-              {config?.['inventory_toma_fisica'] !== false && (
+              {showTomaFisicaSubTab && (
                 <TabsTrigger data-tour-id="tab-auditoria" value="auditoria" className="rounded-xl px-4 py-2 text-xs font-bold data-[state=active]:bg-indigo-600 data-[state=active]:text-white whitespace-nowrap">
                   <ClipboardList size={14} className="mr-1.5" /> Toma Física Diaria
                 </TabsTrigger>
@@ -2537,9 +2543,11 @@ export default function InventoryTab({
                       Carga Masiva
                     </TabsTrigger>
                   )}
-                  <TabsTrigger value="vinculacion" className="rounded-lg text-xs font-bold data-[state=active]:bg-amber-600 data-[state=active]:text-white">
-                    Vinculación de Códigos ({savedMappings.length + companyMappings.length})
-                  </TabsTrigger>
+                  {showVinculacionSubTab && (
+                    <TabsTrigger value="vinculacion" className="rounded-lg text-xs font-bold data-[state=active]:bg-amber-600 data-[state=active]:text-white">
+                      Vinculación de Códigos ({savedMappings.length + companyMappings.length})
+                    </TabsTrigger>
+                  )}
                 </TabsList>
 
                 <Button

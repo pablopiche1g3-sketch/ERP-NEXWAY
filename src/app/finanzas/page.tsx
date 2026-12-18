@@ -36,10 +36,27 @@ import { loadBankAccountsForTreasury } from '@/lib/treasury-documents';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
 
 function FinanzasContent() {
-  const { payrollEnabled, isTabVisible } = useTenantPlan();
+  const { payrollEnabled, isTabVisible, isSubTabVisible } = useTenantPlan();
+  const showCxc = isTabVisible('finanzas_cxc');
+  const showCxp = isTabVisible('finanzas_cxp');
+  const showQuedan = isTabVisible('quedan');
+  const showBancos = isTabVisible('bancos');
+  const showNomina = payrollEnabled && (isTabVisible('nomina') || isTabVisible('anticipos'));
+  const showRemesas = isSubTabVisible('finanzas_remesas');
+
+  const firstAllowedTab = showCxc
+    ? 'cxc'
+    : showCxp
+    ? 'cxp'
+    : showQuedan
+    ? 'quedan'
+    : showBancos
+    ? 'banking'
+    : 'cashflow';
+
   const searchParams = useSearchParams();
   const queryTab = searchParams?.get('tab');
-  const [activeTab, setActiveTab] = useState(queryTab || 'cxc');
+  const [activeTab, setActiveTab] = useState(queryTab || firstAllowedTab);
   const [cxcSubView, setCxcSubView] = useState<'cartera' | 'scoring'>('cartera');
   const [cxpSubView, setCxpSubView] = useState<'facturas' | 'cruce'>('facturas');
   const [bankingSubView, setBankingSubView] = useState<'cuentas' | 'remesas' | 'conciliacion' | 'txt'>('cuentas');
@@ -211,19 +228,23 @@ function FinanzasContent() {
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5 w-full">
         <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-auto rounded-[22px] flex flex-wrap w-fit max-w-full justify-start gap-1">
-          <TabsTrigger
-            value="cxc"
-            className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-          >
-            <DollarSign size={14} /> 1. Cuentas por Cobrar (CXC)
-          </TabsTrigger>
-          <TabsTrigger
-            value="cxp"
-            className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-          >
-            <Receipt size={14} /> 2. Cuentas por Pagar (CXP)
-          </TabsTrigger>
-          {isTabVisible('quedan') && (
+          {showCxc && (
+            <TabsTrigger
+              value="cxc"
+              className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
+            >
+              <DollarSign size={14} /> 1. Cuentas por Cobrar (CXC)
+            </TabsTrigger>
+          )}
+          {showCxp && (
+            <TabsTrigger
+              value="cxp"
+              className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
+            >
+              <Receipt size={14} /> 2. Cuentas por Pagar (CXP)
+            </TabsTrigger>
+          )}
+          {showQuedan && (
             <TabsTrigger
               value="quedan"
               className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
@@ -231,7 +252,7 @@ function FinanzasContent() {
               <FileText size={14} /> 3. Gestión de Quedan
             </TabsTrigger>
           )}
-          {isTabVisible('bancos') && (
+          {showBancos && (
             <TabsTrigger
               value="banking"
               className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
@@ -245,7 +266,7 @@ function FinanzasContent() {
           >
             <TrendingUp size={14} /> 5. Flujo de Caja (Cash Flow)
           </TabsTrigger>
-          {payrollEnabled && isTabVisible('nomina') && (
+          {showNomina && (
             <TabsTrigger
               value="payroll"
               className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
@@ -317,14 +338,16 @@ function FinanzasContent() {
             >
               <Building2 size={14} /> Cuentas Bancarias
             </Button>
-            <Button
-              size="sm"
-              variant={bankingSubView === 'remesas' ? 'default' : 'ghost'}
-              onClick={() => setBankingSubView('remesas')}
-              className="rounded-xl text-xs h-8 font-bold gap-1.5"
-            >
-              <Landmark size={14} /> Remesas de Caja
-            </Button>
+            {showRemesas && (
+              <Button
+                size="sm"
+                variant={bankingSubView === 'remesas' ? 'default' : 'ghost'}
+                onClick={() => setBankingSubView('remesas')}
+                className="rounded-xl text-xs h-8 font-bold gap-1.5"
+              >
+                <Landmark size={14} /> Remesas de Caja
+              </Button>
+            )}
             <Button
               size="sm"
               variant={bankingSubView === 'conciliacion' ? 'default' : 'ghost'}

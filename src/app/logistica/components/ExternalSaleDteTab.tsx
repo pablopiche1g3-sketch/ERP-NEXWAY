@@ -57,6 +57,7 @@ import {
 } from '@/components/ui/table';
 import { supabase } from '@/supabase/client';
 import { useUser } from '@/supabase/use-user';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { useToast } from '@/hooks/use-toast';
 import { getAuthHeadersClient } from '@/lib/mail/client-mail';
 import { verifySecurityPin } from '@/lib/credit-authorization';
@@ -92,6 +93,9 @@ function fileToBase64(file: File): Promise<string> {
 export default function ExternalSaleDteTab() {
   const { toast } = useToast();
   const { isAdmin, role, assignedWarehouseId } = useUser();
+  const { isSubTabVisible } = useTenantPlan();
+  const showAutoEmailSubTab = isSubTabVisible('logistica_descargo_correo');
+  const showManualSubTab = isSubTabVisible('logistica_descargo_manual');
   const isSupervisor = isAdmin || role === 'gerencia' || role === 'encargado';
 
   const [loading, setLoading] = useState(true);
@@ -604,9 +608,11 @@ export default function ExternalSaleDteTab() {
                 </CardDescription>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                <Button size="sm" variant="outline" onClick={() => setIsManualOpen(true)} className="h-8 rounded-xl text-xs font-bold gap-1.5">
-                  <Plus size={13} /> Registro Manual
-                </Button>
+                {showManualSubTab && (
+                  <Button size="sm" variant="outline" onClick={() => setIsManualOpen(true)} className="h-8 rounded-xl text-xs font-bold gap-1.5">
+                    <Plus size={13} /> Registro Manual
+                  </Button>
+                )}
                 <Button size="sm" variant="outline" onClick={() => setIsConfigOpen(true)} className="h-8 rounded-xl text-xs font-bold gap-1.5">
                   <Settings size={13} /> Configurar
                 </Button>
@@ -704,7 +710,7 @@ export default function ExternalSaleDteTab() {
               )}
             </div>
 
-            {inboundAddress && (
+            {showAutoEmailSubTab && inboundAddress && (
               <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-muted/50 border border-border text-[10.5px]">
                 <span className="truncate text-muted-foreground">
                   <Mail size={11} className="inline mr-1 text-indigo-500" />

@@ -3507,9 +3507,13 @@ export default function BillingPage() {
     sessionStorage.setItem('bill_paymentMethod', paymentMethod);
   }, [paymentMethod]);
 
-  // Cargar precios especiales del cliente seleccionado
+  // Cargar precios especiales del cliente seleccionado (respetando subpestaña billing_precio_especial)
   useEffect(() => {
     const fetchClientPrices = async () => {
+      if (!isSubTabVisible('billing_precio_especial')) {
+        setClientPricesMap({});
+        return;
+      }
       if (selectedCustomer?.price_list_id) {
         try {
           const { data, error } = await supabase

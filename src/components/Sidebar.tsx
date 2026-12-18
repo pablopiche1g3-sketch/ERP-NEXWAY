@@ -17,7 +17,8 @@ import {
   Package,
   LogOut,
   Crown,
-  Inbox
+  Inbox,
+  Bug
 } from 'lucide-react';
 import { useUser, getTenantName, ROLE_PERMISSIONS, canViewAllBranches } from '@/supabase/use-user';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
@@ -290,56 +291,54 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
           </div>
         )}
         
-        {role !== 'cajero' && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Link 
-                href="/" 
-                title={isCollapsed ? "Inicio" : undefined}
-                className={`flex items-center rounded-xl text-xs font-semibold tracking-wide transition-all duration-200 group ${
-                  isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-2.5'
-                } ${
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Link 
+              href="/" 
+              title={isCollapsed ? "Inicio" : undefined}
+              className={`flex items-center rounded-xl text-xs font-semibold tracking-wide transition-all duration-200 group ${
+                isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-2.5'
+              } ${
+                pathname === '/' 
+                  ? isEnterprise
+                    ? 'bg-primary/10 border border-primary/20 text-primary dark:text-foreground font-bold shadow-none'
+                    : 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-white font-bold shadow-sm' 
+                  : 'hover:bg-accent text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <span className={`transition-all duration-200 ${
                   pathname === '/' 
                     ? isEnterprise
-                      ? 'bg-primary/10 border border-primary/20 text-primary dark:text-foreground font-bold shadow-none'
-                      : 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-white font-bold shadow-sm' 
-                    : 'hover:bg-accent text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <div className="flex items-center gap-3">
+                      ? 'text-primary'
+                      : 'text-indigo-600 dark:text-indigo-400 scale-105' 
+                    : 'text-muted-foreground group-hover:text-foreground'
+                }`}>
+                  <Building size={18} />
+                </span>
+                {!isCollapsed && (
                   <span className={`transition-all duration-200 ${
                     pathname === '/' 
                       ? isEnterprise
-                        ? 'text-primary'
-                        : 'text-indigo-600 dark:text-indigo-400 scale-105' 
+                        ? 'text-foreground font-bold'
+                        : 'text-indigo-900 dark:text-white font-black' 
                       : 'text-muted-foreground group-hover:text-foreground'
                   }`}>
-                    <Building size={18} />
+                    Inicio
                   </span>
-                  {!isCollapsed && (
-                    <span className={`transition-all duration-200 ${
-                      pathname === '/' 
-                        ? isEnterprise
-                          ? 'text-foreground font-bold'
-                          : 'text-indigo-900 dark:text-white font-black' 
-                        : 'text-muted-foreground group-hover:text-foreground'
-                    }`}>
-                      Inicio
-                    </span>
-                  )}
-                </div>
-                {!isCollapsed && pathname !== '/' && (
-                  <ChevronRight size={12} className="opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground translate-x-[-4px] group-hover:translate-x-0" />
                 )}
-              </Link>
-            </TooltipTrigger>
-            {isCollapsed && (
-              <TooltipContent side="right" className="text-xs font-bold">
-                Inicio
-              </TooltipContent>
-            )}
-          </Tooltip>
-        )}
+              </div>
+              {!isCollapsed && pathname !== '/' && (
+                <ChevronRight size={12} className="opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground translate-x-[-4px] group-hover:translate-x-0" />
+              )}
+            </Link>
+          </TooltipTrigger>
+          {isCollapsed && (
+            <TooltipContent side="right" className="text-xs font-bold">
+              Inicio
+            </TooltipContent>
+          )}
+        </Tooltip>
 
         {filteredMenuItems.map((item) => {
           const isActive = pathname === item.path || pathname.startsWith(item.path + '/');
@@ -428,6 +427,21 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
           {totalActionableCount === 0 && unreadCount > 0 && !isCollapsed && (
             <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
           )}
+        </button>
+      </div>
+
+      {/* Acceso discreto para reportar errores / soporte técnico (Ctrl + Alt + F) */}
+      <div className={isCollapsed ? 'px-2 pb-2' : 'px-3 pb-2'}>
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new Event('open-nexway-feedback'))}
+          title="Reportar error o falla técnica (Ctrl + Alt + F)"
+          className={`w-full flex items-center rounded-xl text-xs font-bold transition-all border border-rose-500/20 bg-rose-500/5 text-rose-700 dark:text-rose-300 hover:bg-rose-500/15 hover:border-rose-500/35 ${
+            isCollapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2'
+          }`}
+        >
+          <Bug size={15} className="text-rose-500 shrink-0" />
+          {!isCollapsed && <span className="truncate">Reportar Error</span>}
         </button>
       </div>
 

@@ -9,6 +9,7 @@ import type { FormalPurchaseOrder } from '@/lib/procurement-flow';
 import { Truck, Loader2 } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { ModeToggle } from '@/components/mode-toggle';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 
 const ProcurementHubTab = dynamic(() => import('./components/ProcurementHubTab'), {
   ssr: false,
@@ -48,8 +49,20 @@ const FiscalSpecialDocsTab = dynamic(() => import('./components/FiscalSpecialDoc
 
 function ComprasContent() {
   const searchParams = useSearchParams();
+  const { isTabVisible } = useTenantPlan();
+  const showOrdenes = isTabVisible('compras_ordenes');
+  const showRegistro = isTabVisible('compras_registro');
+  const showBandeja = isTabVisible('compras_bandeja_dte');
+
   const queryTab = searchParams.get('tab');
-  const [activeTab, setActiveTab] = useState(queryTab || 'circuito');
+  const firstAllowedTab = showOrdenes
+    ? 'circuito'
+    : showRegistro
+    ? 'registro'
+    : showBandeja
+    ? 'gmail'
+    : 'especiales';
+  const [activeTab, setActiveTab] = useState(queryTab || firstAllowedTab);
   const [pendingImportedDte, setPendingImportedDte] = useState<any | null>(null);
   const [pendingPurchaseOrder, setPendingPurchaseOrder] = useState<PurchaseOrderRecord | null>(null);
   const [pendingFormalPo, setPendingFormalPo] = useState<FormalPurchaseOrder | null>(null);
@@ -57,6 +70,19 @@ function ComprasContent() {
   useEffect(() => {
     if (queryTab) setActiveTab(queryTab);
   }, [queryTab]);
+
+  useEffect(() => {
+    const allowedMap: Record<string, boolean> = {
+      circuito: showOrdenes,
+      registro: showRegistro,
+      ordenes: showOrdenes,
+      gmail: showBandeja,
+      especiales: true,
+    };
+    if (!allowedMap[activeTab]) {
+      setActiveTab(firstAllowedTab);
+    }
+  }, [activeTab, showOrdenes, showRegistro, showBandeja, firstAllowedTab]);
 
   const handleImportDteFromGmail = (dte: any) => {
     setPendingImportedDte(dte);
@@ -91,30 +117,38 @@ function ComprasContent() {
 
           <div className="flex items-center gap-2">
             <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-9 rounded-xl gap-1">
-              <TabsTrigger
-                value="circuito"
-                className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-teal-600 data-[state=active]:text-white transition-all"
-              >
-                Circuito Pedidos & OC
-              </TabsTrigger>
-              <TabsTrigger
-                value="registro"
-                className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
-              >
-                Recepción / Compra
-              </TabsTrigger>
-              <TabsTrigger
-                value="ordenes"
-                className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
-              >
-                OC Rápida
-              </TabsTrigger>
-              <TabsTrigger
-                value="gmail"
-                className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
-              >
-                Bandeja DTE
-              </TabsTrigger>
+              {showOrdenes && (
+                <TabsTrigger
+                  value="circuito"
+                  className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-teal-600 data-[state=active]:text-white transition-all"
+                >
+                  Circuito Pedidos & OC
+                </TabsTrigger>
+              )}
+              {showRegistro && (
+                <TabsTrigger
+                  value="registro"
+                  className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
+                >
+                  Recepción / Compra
+                </TabsTrigger>
+              )}
+              {showOrdenes && (
+                <TabsTrigger
+                  value="ordenes"
+                  className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
+                >
+                  OC Rápida
+                </TabsTrigger>
+              )}
+              {showBandeja && (
+                <TabsTrigger
+                  value="gmail"
+                  className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
+                >
+                  Bandeja DTE
+                </TabsTrigger>
+              )}
               <TabsTrigger
                 value="especiales"
                 className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-amber-600 data-[state=active]:text-white transition-all"
@@ -126,28 +160,36 @@ function ComprasContent() {
           </div>
         </div>
 
-        <TabsContent value="circuito" className="m-0 outline-none w-full">
-          <ProcurementHubTab onReceiveFormalPo={handleReceiveFormalPoToPurchase} />
-        </TabsContent>
-        <TabsContent value="registro" className="m-0 outline-none w-full">
-          <PurchasesTab
-            initialImportedDte={pendingImportedDte}
-            onConsumeImportedDte={() => setPendingImportedDte(null)}
-            initialPurchaseOrder={pendingPurchaseOrder}
-            onConsumePurchaseOrder={() => setPendingPurchaseOrder(null)}
-            initialFormalPo={pendingFormalPo}
-            onConsumeFormalPo={() => setPendingFormalPo(null)}
-          />
-        </TabsContent>
-        <TabsContent value="ordenes" className="m-0 outline-none w-full">
-          <OrdersTab
-            onReceiveToPurchase={handleReceiveOrderToPurchase}
-            onImportDteToPurchase={handleImportDteFromGmail}
-          />
-        </TabsContent>
-        <TabsContent value="gmail" className="m-0 p-0 outline-none w-full">
-          <UnifiedMailHub context="compras" onImportDteToPurchase={handleImportDteFromGmail} />
-        </TabsContent>
+        {showOrdenes && (
+          <TabsContent value="circuito" className="m-0 outline-none w-full">
+            <ProcurementHubTab onReceiveFormalPo={handleReceiveFormalPoToPurchase} />
+          </TabsContent>
+        )}
+        {showRegistro && (
+          <TabsContent value="registro" className="m-0 outline-none w-full">
+            <PurchasesTab
+              initialImportedDte={pendingImportedDte}
+              onConsumeImportedDte={() => setPendingImportedDte(null)}
+              initialPurchaseOrder={pendingPurchaseOrder}
+              onConsumePurchaseOrder={() => setPendingPurchaseOrder(null)}
+              initialFormalPo={pendingFormalPo}
+              onConsumeFormalPo={() => setPendingFormalPo(null)}
+            />
+          </TabsContent>
+        )}
+        {showOrdenes && (
+          <TabsContent value="ordenes" className="m-0 outline-none w-full">
+            <OrdersTab
+              onReceiveToPurchase={handleReceiveOrderToPurchase}
+              onImportDteToPurchase={handleImportDteFromGmail}
+            />
+          </TabsContent>
+        )}
+        {showBandeja && (
+          <TabsContent value="gmail" className="m-0 p-0 outline-none w-full">
+            <UnifiedMailHub context="compras" onImportDteToPurchase={handleImportDteFromGmail} />
+          </TabsContent>
+        )}
         <TabsContent value="especiales" className="m-0 outline-none w-full">
           <FiscalSpecialDocsTab />
         </TabsContent>

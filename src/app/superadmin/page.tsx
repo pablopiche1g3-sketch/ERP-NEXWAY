@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bug,
   Building2,
   CheckCircle2,
   Cloud,
@@ -67,6 +68,7 @@ import {
 } from '@/lib/tenant-plans';
 import ModuleVisibilitySettingsCard from '@/app/management/components/ModuleVisibilitySettingsCard';
 import SuperAdminUsersPermissionsPanel from './components/SuperAdminUsersPermissionsPanel';
+import SuperAdminErrorReportsPanel from './components/SuperAdminErrorReportsPanel';
 
 interface EditFormState {
   id?: string;
@@ -143,7 +145,7 @@ export default function SuperAdminPage() {
   // Modal crear/editar y pestaña activa de Consola Super Admin
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<EditFormState>(buildNewTenantForm('COMERCIAL'));
-  const [activeSection, setActiveSection] = useState<'tenants' | 'visibility' | 'users'>('tenants');
+  const [activeSection, setActiveSection] = useState<'tenants' | 'visibility' | 'users' | 'reports'>('tenants');
 
   const getAccessToken = async () => {
     const { data } = await supabase.auth.getSession();
@@ -602,11 +604,23 @@ export default function SuperAdminPage() {
           <Users className="h-3.5 w-3.5" />
           3. Usuarios Limitados y Permisos
         </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={activeSection === 'reports' ? 'default' : 'ghost'}
+          onClick={() => setActiveSection('reports')}
+          className="rounded-xl h-9 text-xs font-bold gap-1.5"
+        >
+          <Bug className="h-3.5 w-3.5" />
+          4. Reportes de Errores
+        </Button>
       </div>
 
       {activeSection === 'visibility' && <ModuleVisibilitySettingsCard />}
 
       {activeSection === 'users' && <SuperAdminUsersPermissionsPanel />}
+
+      {activeSection === 'reports' && <SuperAdminErrorReportsPanel />}
 
       {/* Tabla de Empresas */}
       {activeSection === 'tenants' && (

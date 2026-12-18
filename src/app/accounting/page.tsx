@@ -1946,7 +1946,7 @@ export default function AccountingPage() {
         {/* MÓDULO PRINCIPAL CON PESTAÑAS (ORDEN CRONOLÓGICO DE 6 PASOS PARA AUXILIAR CONTABLE) */}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
           <TabsList className="bg-card border-border shadow-sm p-1.5 rounded-2xl flex-wrap h-auto w-full justify-start gap-1 overflow-x-auto no-scrollbar">
-            {config?.['accounting_diario'] !== false && (
+            {config?.['accounting_diario'] !== false && isTabVisible('contab_diario') && (
               <TabsTrigger value="diario" className="rounded-xl px-4 py-2 font-bold data-[state=active]:bg-blue-600 data-[state=active]:text-white dark:data-[state=active]:text-white text-xs md:text-sm text-slate-600 dark:text-slate-400">
                 <FileText size={14} className="mr-1.5"/> 1. Libro Diario
               </TabsTrigger>
@@ -1961,14 +1961,15 @@ export default function AccountingPage() {
                 <FileSearch size={14} className="mr-1.5"/> 3. Auditoría
               </TabsTrigger>
             )}
-            {(config?.['accounting_libros_iva'] !== false ||
-              config?.['accounting_mh_forms'] !== false ||
-              config?.['accounting_tributario'] !== false) && (
+            {(isTabVisible('contab_libros_iva') || isTabVisible('contab_centro_mh')) &&
+              (config?.['accounting_libros_iva'] !== false ||
+                config?.['accounting_mh_forms'] !== false ||
+                config?.['accounting_tributario'] !== false) && (
               <button
                 type="button"
                 onClick={() => {
                   if (!['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh'].includes(activeTab)) {
-                    setActiveTab('libros_iva');
+                    setActiveTab(isTabVisible('contab_libros_iva') ? 'libros_iva' : 'sandbox_mh');
                   }
                 }}
                 className={`inline-flex items-center justify-center whitespace-nowrap rounded-xl px-4 py-2 font-bold text-xs md:text-sm transition-all ${
@@ -2061,33 +2062,37 @@ export default function AccountingPage() {
           {/* Sub-barra unificada para Hacienda e IVA (MH) */}
           {['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh'].includes(activeTab) && (
             <div className="flex flex-wrap items-center gap-2 bg-card border border-border p-1.5 rounded-2xl w-fit shadow-sm">
-              <Button
-                type="button"
-                size="sm"
-                variant={activeTab === 'libros_iva' ? 'default' : 'ghost'}
-                onClick={() => setActiveTab('libros_iva')}
-                className="rounded-xl h-8 text-xs font-bold gap-1.5"
-              >
-                <BookOpen size={13} /> 1. Libros de IVA
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={activeTab === 'mh_forms' ? 'default' : 'ghost'}
-                onClick={() => setActiveTab('mh_forms')}
-                className="rounded-xl h-8 text-xs font-bold gap-1.5"
-              >
-                <Calculator size={13} /> 2. Declaración MH (F-07 / F-14)
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={activeTab === 'tributario' ? 'default' : 'ghost'}
-                onClick={() => setActiveTab('tributario')}
-                className="rounded-xl h-8 text-xs font-bold gap-1.5"
-              >
-                <Percent size={13} /> 3. Resumen Tributario
-              </Button>
+              {isTabVisible('contab_libros_iva') && (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={activeTab === 'libros_iva' ? 'default' : 'ghost'}
+                    onClick={() => setActiveTab('libros_iva')}
+                    className="rounded-xl h-8 text-xs font-bold gap-1.5"
+                  >
+                    <BookOpen size={13} /> 1. Libros de IVA
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={activeTab === 'mh_forms' ? 'default' : 'ghost'}
+                    onClick={() => setActiveTab('mh_forms')}
+                    className="rounded-xl h-8 text-xs font-bold gap-1.5"
+                  >
+                    <Calculator size={13} /> 2. Declaración MH (F-07 / F-14)
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={activeTab === 'tributario' ? 'default' : 'ghost'}
+                    onClick={() => setActiveTab('tributario')}
+                    className="rounded-xl h-8 text-xs font-bold gap-1.5"
+                  >
+                    <Percent size={13} /> 3. Resumen Tributario
+                  </Button>
+                </>
+              )}
               {isTabVisible('contab_centro_mh') && (
                 <Button
                   type="button"
