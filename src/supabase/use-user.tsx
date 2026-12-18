@@ -142,10 +142,15 @@ export function hasTabPermission(
   const rawTab = (tabId || '').toLowerCase().trim();
   const compositeKey = `${canonicalMod}_${rawTab}`;
 
-  // Si el usuario tiene permisos personalizados de pestañas definidos en Control de Usuarios, respetar exactamente sus casillas
+  // Si el usuario tiene permisos personalizados de pestañas definidos para ESTE módulo, respetar sus casillas
   if (customPermissions && Array.isArray(customPermissions.tabs) && customPermissions.tabs.length > 0) {
     const normalizedTabs = customPermissions.tabs.map((t) => String(t || '').toLowerCase().trim());
-    return normalizedTabs.includes(compositeKey) || normalizedTabs.includes(`${rawMod}_${rawTab}`);
+    const moduleSpecificTabs = normalizedTabs.filter(
+      (t) => t.startsWith(`${canonicalMod}_`) || t.startsWith(`${rawMod}_`)
+    );
+    if (moduleSpecificTabs.length > 0) {
+      return moduleSpecificTabs.includes(compositeKey) || moduleSpecificTabs.includes(`${rawMod}_${rawTab}`);
+    }
   }
 
   // Fallback seguro por rol cuando no hay casillas personalizadas

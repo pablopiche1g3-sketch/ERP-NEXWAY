@@ -97,12 +97,13 @@ export function useModuleConfig() {
       return aliases.some((alias) => list.includes(alias));
     };
 
-    // Lista de todas las pestañas por módulo (para inicializar permisos explícitos)
+    // Pestañas que realmente tienen casillas individuales en MODULE_CATALOG (Control de Usuarios).
+    // Nota: inventory_* (existencia, maestro, toma_fisica) son subpestañas de logistica_inventario
+    // y se controlan desde Super Admin -> Visibilidad (isSubTabVisible), nunca se apagan por permissions.tabs.
     const allTabs: Record<string, string[]> = {
-      billing: ['facturacion', 'historial', 'nota_credito', 'nota_debito', 'arqueo', 'creditos'],
-      accounting: ['diario', 'balance-comprobacion', 'rentabilidad', 'libros_iva', 'mh_forms', 'tributario', 'caja-chica', 'pnl', 'settings'],
+      billing: ['facturacion', 'historial', 'nota_credito', 'arqueo', 'creditos'],
+      accounting: ['diario', 'balance-comprobacion', 'libros_iva', 'mh_forms', 'tributario', 'caja-chica', 'pnl'],
       orders: ['interno', 'externo', 'cargar-codigos'],
-      inventory: ['existencia', 'maestro', 'kardex', 'toma_fisica', 'carga-masiva', 'entradas', 'config']
     };
 
     if (permissions && Array.isArray(permissions.modules) && permissions.modules.length > 0) {
@@ -114,13 +115,16 @@ export function useModuleConfig() {
         }
       });
 
-      // 2. Validar pestañas individuales SOLO si el usuario tiene lista explícita de tabs restringidos.
-      // Si permissions.tabs está vacío o no existe, hereda TODAS las pestañas/subpestañas habilitadas por la empresa.
+      // 2. Validar pestañas individuales SOLO para el módulo que tenga casillas explícitas en permissions.tabs.
+      // Si permissions.tabs no tiene ninguna entrada de ese módulo, hereda TODAS sus pestañas y subpestañas activas.
       if (Array.isArray(permissions.tabs) && permissions.tabs.length > 0) {
+        const normalizedTabs = permissions.tabs.map((t) => String(t || '').toLowerCase().trim());
         Object.entries(allTabs).forEach(([modId, tabs]) => {
+          const hasExplicitForModule = normalizedTabs.some((t) => t.startsWith(`${modId}_`));
+          if (!hasExplicitForModule) return;
           tabs.forEach(tabId => {
             const tabKey = `${modId}_${tabId}`;
-            const hasAccess = permissions.tabs!.includes(tabKey);
+            const hasAccess = normalizedTabs.includes(tabKey);
             if (!hasAccess) {
               merged[tabKey] = false;
             }
