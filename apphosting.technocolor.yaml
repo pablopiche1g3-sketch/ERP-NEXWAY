@@ -1,0 +1,13 @@
+# Firebase App Hosting environment override for backend: technocolor
+# https://firebase.google.com/docs/app-hosting/configure
+
+runConfig:
+  maxInstances: 1
+
+env:
+  - variable: NEXT_PUBLIC_SUPABASE_URL
+    value: https://ofhutjwcaivpzkdirxkn.supabase.co
+  - variable: NEXT_PUBLIC_SUPABASE_ANON_KEY
+    value: sb_publishable_y3_7GNS5PBpuCcj94Ce5Yw_6ZxRoqSb
+  - variable: SUPABASE_SERVICE_ROLE_KEY
+    secret: SUPABASE_SERVICE_ROLE_KEY_TECHNOCOLOR
