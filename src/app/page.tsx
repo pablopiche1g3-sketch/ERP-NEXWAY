@@ -7,6 +7,7 @@ import {
   BarChart3, 
   Building2, 
   CalendarClock, 
+  Clock,
   FileText, 
   ArrowLeftRight, 
   ClipboardList, 
@@ -64,6 +65,7 @@ import { WarehouseRestockModal } from '@/components/WarehouseRestockModal';
 import { PwaInstallButton } from '@/components/PwaInstallButton';
 import { useBms, isBmsTaskVisibleForRole } from '@/contexts/BmsContext';
 import { loadProductFractionRules, type ProductFractionRule } from '@/lib/product-fraction-rules';
+import { checkDteInvalidationDeadline } from '@/lib/hacienda-tax-2026';
 import { useInbox } from '@/contexts/InboxContext';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import {
@@ -86,6 +88,7 @@ export default function Home() {
   const router = useRouter();
   const { toast } = useToast();
   const { user, role, isAdmin, permissions, assignedWarehouseId } = useUser();
+  const restrictedWarehouseId = !isAdmin && assignedWarehouseId ? assignedWarehouseId : null;
   const { isModuleAllowed } = useTenantPlan();
   const { uiStyle } = useUiStyle();
   const isEnterprise = uiStyle === 'empresarial' || uiStyle === 'coral';
@@ -120,6 +123,15 @@ export default function Home() {
   const [selectedProductStock, setSelectedProductStock] = useState<any | null>(null);
   const [priceListsMap, setPriceListsMap] = useState<Record<string, Array<{ listName: string; price: number }>>>({});
   const [fractionRulesMap, setFractionRulesMap] = useState<Record<string, ProductFractionRule>>({});
+  const [expiringDteCount, setExpiringDteCount] = useState<number>(0);
+
+  const visibleWarehouses = useMemo(
+    () =>
+      restrictedWarehouseId
+        ? warehouses.filter((w) => w.id === restrictedWarehouseId)
+        : warehouses,
+    [warehouses, restrictedWarehouseId]
+  );
 
   useEffect(() => {
     const fetchStockData = async () => {
@@ -158,6 +170,25 @@ export default function Home() {
           map[row.sku][row.warehouse_id] = parseFloat(row.quantity) || 0;
         });
         setStockMap(map);
+
+        // Consulta ligera para marcador de facturas próximas a vencer plazo de anulación MH (<= 3 días)
+        try {
+          const sinceIso = new Date(Date.now() - 45 * 86400000).toISOString();
+          const { data: recentSales } = await supabase
+            .from('sales')
+            .select('id, doc_type, status, created_at')
+            .gte('created_at', sinceIso)
+            .neq('status', 'CANCELADA')
+            .limit(120);
+          const countExpiring = (recentSales || []).filter((s: any) => {
+            const tipoDte = String(s.doc_type || '').toUpperCase().includes('CCF') ? '03' : '01';
+            const chk = checkDteInvalidationDeadline(tipoDte, s.created_at || new Date().toISOString());
+            return chk.allowed && chk.remainingDays <= 3;
+          }).length;
+          setExpiringDteCount(countExpiring);
+        } catch {
+          setExpiringDteCount(0);
+        }
       } catch (err) {
         console.error('Error cargando existencias para búsqueda rápida:', err);
       } finally {
@@ -180,9 +211,12 @@ export default function Home() {
     ).slice(0, 8); // Top 8 resultados rápidos
   }, [stockQuery, inventoryList]);
 
-  // Total de stock para un producto
+  // Total de stock para un producto (restringido a la bodega asignada si aplica)
   const getProductTotalStock = (sku: string) => {
     const whStocks = stockMap[sku] || {};
+    if (restrictedWarehouseId) {
+      return Number(whStocks[restrictedWarehouseId] || 0);
+    }
     return Object.values(whStocks).reduce((a, b) => a + b, 0);
   };
 
@@ -191,21 +225,24 @@ export default function Home() {
   const [homeStockStatusFilter, setHomeStockStatusFilter] = useState<'ALL' | 'LOW' | 'OK'>('ALL');
 
   useEffect(() => {
-    if (assignedWarehouseId) {
+    if (restrictedWarehouseId) {
+      setHomeStockWhFilter(restrictedWarehouseId);
+    } else if (assignedWarehouseId) {
       setHomeStockWhFilter(assignedWarehouseId);
     }
-  }, [assignedWarehouseId]);
+  }, [restrictedWarehouseId, assignedWarehouseId]);
 
   // Listado filtrado para el Monitor de Existencias por Bodega en Pantalla Principal (Bodeguero / Logística)
   const warehouseHomeStockRows = useMemo(() => {
     const q = homeStockSearch.trim().toLowerCase();
+    const effectiveWhFilter = restrictedWarehouseId || homeStockWhFilter;
     return inventoryList
       .map((p) => {
         const byWh = stockMap[p.sku] || {};
         const selectedQty =
-          homeStockWhFilter === 'ALL'
+          effectiveWhFilter === 'ALL'
             ? Object.values(byWh).reduce((a, b) => a + b, 0)
-            : Number(byWh[homeStockWhFilter] || 0);
+            : Number(byWh[effectiveWhFilter] || 0);
         const minStock = Number(p.min_stock || 5);
         return {
           ...p,
@@ -226,7 +263,7 @@ export default function Home() {
         return true;
       })
       .sort((a, b) => a.selectedQty - b.selectedQty);
-  }, [inventoryList, stockMap, homeStockSearch, homeStockWhFilter, homeStockStatusFilter]);
+  }, [inventoryList, stockMap, homeStockSearch, homeStockWhFilter, homeStockStatusFilter, restrictedWarehouseId]);
 
   const modulesList: ModuleConfig[] = [
     { 
@@ -777,6 +814,24 @@ export default function Home() {
         </div>
       </header>
 
+      {expiringDteCount > 0 && (
+        <button
+          type="button"
+          onClick={() => router.push('/billing?tab=historial')}
+          className="w-full mb-4 px-4 py-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/15 transition-colors flex items-center justify-between gap-3 text-left"
+        >
+          <span className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
+            <Clock size={14} className="shrink-0" />
+            <span>
+              <strong>{expiringDteCount}</strong> documento(s) DTE próximos a vencer su plazo legal de anulación MH (≤ 3 días).
+            </span>
+          </span>
+          <span className="text-[11px] font-black text-amber-700 dark:text-amber-200 whitespace-nowrap flex items-center gap-1">
+            Revisar Historial <ChevronRight size={13} />
+          </span>
+        </button>
+      )}
+
       {workspace.mode === 'executive' ? (
         <>
           {/* Asistente de Puesta en Marcha y Control (Vista Ejecutiva Admin / Gerencia) */}
@@ -1003,18 +1058,25 @@ export default function Home() {
                     />
                   </div>
 
-                  <select
-                    value={homeStockWhFilter}
-                    onChange={(e) => setHomeStockWhFilter(e.target.value)}
-                    className="h-9 px-3 rounded-xl border border-border bg-background text-xs font-bold text-foreground"
-                  >
-                    <option value="ALL">Todas las bodegas ({warehouses.length})</option>
-                    {warehouses.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name}
-                      </option>
-                    ))}
-                  </select>
+                  {restrictedWarehouseId ? (
+                    <span className="h-9 px-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-bold inline-flex items-center gap-1.5">
+                      <WarehouseIcon size={13} />
+                      {visibleWarehouses[0]?.name || 'Mi Bodega Asignada'}
+                    </span>
+                  ) : (
+                    <select
+                      value={homeStockWhFilter}
+                      onChange={(e) => setHomeStockWhFilter(e.target.value)}
+                      className="h-9 px-3 rounded-xl border border-border bg-background text-xs font-bold text-foreground"
+                    >
+                      <option value="ALL">Todas las bodegas ({warehouses.length})</option>
+                      {warehouses.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
 
                   <div className="flex items-center bg-muted/50 p-1 rounded-xl border border-border">
                     <button
@@ -1100,7 +1162,7 @@ export default function Home() {
                           </td>
                           <td className="px-4 py-3 align-top">
                             <div className="flex flex-wrap gap-1">
-                              {warehouses.map((w) => {
+                              {visibleWarehouses.map((w) => {
                                 const qWh = Number(row.byWh[w.id] || 0);
                                 const isMyWh = assignedWarehouseId && w.id === assignedWarehouseId;
                                 return (
@@ -1316,15 +1378,17 @@ export default function Home() {
                   ) : (
                     <span>Ubicación física: <strong className="text-indigo-500 font-bold">{selectedProductStock.location || 'Sin pasillo'}</strong></span>
                   )}
-                  <span>Stock Global: <strong className="font-mono text-indigo-600 dark:text-indigo-400 font-black text-sm">{getProductTotalStock(selectedProductStock.sku)} unds</strong></span>
+                  <span>{restrictedWarehouseId ? 'Mi Bodega:' : 'Stock Global:'} <strong className="font-mono text-indigo-600 dark:text-indigo-400 font-black text-sm">{getProductTotalStock(selectedProductStock.sku)} unds</strong></span>
                 </div>
               </div>
 
               {/* Lista de Bodegas */}
               <div className="space-y-2">
-                <Label className="text-[10px] font-black uppercase text-muted-foreground">Existencias por Bodega / Sucursal</Label>
+                <Label className="text-[10px] font-black uppercase text-muted-foreground">
+                  {restrictedWarehouseId ? 'Existencia en tu Bodega Asignada' : 'Existencias por Bodega / Sucursal'}
+                </Label>
                 <div className="space-y-1.5 max-h-52 overflow-y-auto">
-                  {warehouses.map((wh) => {
+                  {visibleWarehouses.map((wh) => {
                     const qty = (stockMap[selectedProductStock.sku] || {})[wh.id] || 0;
                     return (
                       <div key={wh.id} className="flex justify-between items-center p-2.5 bg-card border rounded-xl text-xs">

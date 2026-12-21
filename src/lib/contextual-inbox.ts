@@ -314,6 +314,40 @@ export async function markThreadAsRead(threadId: string, userEmail: string): Pro
   );
 }
 
+const ALLOWED_INBOX_ENTITY_TYPES = new Set<InboxEntityType>([
+  'TRASLADO',
+  'PEDIDO_STOCK',
+  'PRODUCTO_SKU',
+  'COMPRA_DTE',
+  'AJUSTE_INVENTARIO',
+  'CXP_PAGO',
+  'QUEDAN',
+  'CREDITO_CLIENTE',
+  'NOTA_CREDITO_DTE',
+  'ORDEN_COMPRA',
+  'FACTURA_VENTA',
+  'COTIZACION',
+  'NOMINA',
+  'BANCOS',
+  'OPORTUNIDAD_CRM',
+  'ASIENTO_CONTABLE',
+  'MODULO_INICIO',
+  'MODULO_POS',
+  'MODULO_LOGISTICA',
+  'MODULO_COMPRAS',
+  'MODULO_FINANZAS',
+  'MODULO_CONTABILIDAD',
+  'MODULO_CRM',
+  'MODULO_DIRECTORIO',
+  'MODULO_GERENCIA',
+  'MODULO_INSTITUCIONAL',
+]);
+
+function normalizeInboxEntityType(raw?: string | null): InboxEntityType {
+  const clean = String(raw || '').trim().toUpperCase() as InboxEntityType;
+  return ALLOWED_INBOX_ENTITY_TYPES.has(clean) ? clean : 'MODULO_INICIO';
+}
+
 export async function createInboxThread(params: {
   tenantId: string;
   userId?: string | null;
@@ -329,6 +363,7 @@ export async function createInboxThread(params: {
     category === 'APROBACION' ? 'PENDIENTE_APROBACION' : 'ABIERTO';
   const subject = input.subject?.trim() || `${input.entityLabel}`;
   const firstBody = input.initialMessage?.trim() || subject;
+  const safeEntityType = normalizeInboxEntityType(input.entityType);
 
   const { data: thread, error } = await supabase
     .from('erp_inbox_threads')
@@ -336,7 +371,7 @@ export async function createInboxThread(params: {
       tenant_id: tenantId || 'tenant-principal',
       branch_id: input.branchId || null,
       warehouse_id: input.warehouseId || null,
-      entity_type: input.entityType,
+      entity_type: safeEntityType,
       entity_id: String(input.entityId),
       entity_label: input.entityLabel,
       entity_route: input.entityRoute,

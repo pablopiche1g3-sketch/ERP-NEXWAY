@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
     const docCategory: MailDocCategory = body?.docCategory || 'DTE_VENTA';
     const docType = String(body?.docType || 'CF').trim();
     const docTypeCode =
-      docType === 'CCF' ? '03' : docType === 'NC' ? '05' : docType === 'FSE' ? '14' : docType === 'FEX' ? '11' : '01';
+      docType === 'CCF' ? '03' : docType === 'NC' ? '05' : docType === 'ND' ? '06' : docType === 'FSE' ? '14' : docType === 'FEX' ? '11' : '01';
     const docTypeLabel =
       String(body?.docTypeLabel || '').trim() ||
       (docCategory === 'COTIZACION'

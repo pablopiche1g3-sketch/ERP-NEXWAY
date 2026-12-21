@@ -901,10 +901,15 @@ export default function InventoryTab({
   // FUNCIONES: TOMA FÍSICA
   // ================================================================
 
-  // Sincronizar bodega por defecto en Toma Física según usuario asignado o bodegas disponibles
+  // Sincronizar bodega por defecto en Toma Física y Existencias según usuario asignado o bodegas disponibles
   useEffect(() => {
     if (restrictedWarehouseId) {
       setTomaFisicaWarehouseId(restrictedWarehouseId);
+      const assignedObj = (warehouses || []).find((w: any) => w.id === restrictedWarehouseId);
+      if (assignedObj?.name) {
+        setSelectedWarehouse(assignedObj.name);
+        setSelectedWhView(assignedObj.name);
+      }
     } else if (tomaFisicaWarehouseId === 'ALL' && warehouses && warehouses.length > 0 && selectedWarehouse !== 'Todas') {
       const match = warehouses.find((w: any) => w.name === selectedWarehouse);
       if (match?.id) setTomaFisicaWarehouseId(match.id);
@@ -2235,7 +2240,14 @@ export default function InventoryTab({
 
                   {/* Selector de Bodega visible */}
                   <div className="md:col-span-3">
-                    <Select value={selectedWarehouse} onValueChange={setSelectedWarehouse}>
+                    <Select
+                      value={selectedWarehouse}
+                      onValueChange={(val) => {
+                        if (restrictedWarehouseId) return;
+                        setSelectedWarehouse(val);
+                      }}
+                      disabled={Boolean(restrictedWarehouseId)}
+                    >
                       <SelectTrigger className="h-10 rounded-xl bg-background border-border text-xs font-bold">
                         <div className="flex items-center gap-1.5 truncate">
                           <Warehouse size={14} className="text-primary shrink-0" />
@@ -2243,10 +2255,15 @@ export default function InventoryTab({
                         </div>
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="Todas" className="text-xs font-semibold">
-                          Todas las Bodegas (Consolidado)
-                        </SelectItem>
-                        {warehouses?.map((wh: any) => {
+                        {!restrictedWarehouseId && (
+                          <SelectItem value="Todas" className="text-xs font-semibold">
+                            Todas las Bodegas (Consolidado)
+                          </SelectItem>
+                        )}
+                        {(restrictedWarehouseId
+                          ? (warehouses || []).filter((w: any) => w.id === restrictedWarehouseId)
+                          : warehouses || []
+                        ).map((wh: any) => {
                           const isAssigned = restrictedWarehouseId && wh.id === restrictedWarehouseId;
                           return (
                             <SelectItem key={wh.id} value={wh.name} className="text-xs">
@@ -3300,13 +3317,25 @@ export default function InventoryTab({
                  <Card className="p-4 bg-card border-border shadow-sm border shadow-sm rounded-2xl flex justify-between items-center">
                    <div className="space-y-1">
                      <Label className="text-[9px] font-black uppercase text-slate-400">Ver Productos en Bodega</Label>
-                     <Select value={selectedWhView} onValueChange={setSelectedWhView}>
+                     <Select
+                       value={selectedWhView}
+                       onValueChange={(val) => {
+                         if (restrictedWarehouseId) return;
+                         setSelectedWhView(val);
+                       }}
+                       disabled={Boolean(restrictedWarehouseId)}
+                     >
                        <SelectTrigger className="w-52 h-9 text-xs rounded-xl bg-background border-input font-bold">
                          <SelectValue />
                        </SelectTrigger>
                        <SelectContent>
-                         <SelectItem value="Todas" className="text-xs">Consolidado (Todas)</SelectItem>
-                         {warehouses?.map(w => (
+                         {!restrictedWarehouseId && (
+                           <SelectItem value="Todas" className="text-xs">Consolidado (Todas)</SelectItem>
+                         )}
+                         {(restrictedWarehouseId
+                           ? (warehouses || []).filter((w: any) => w.id === restrictedWarehouseId)
+                           : warehouses || []
+                         ).map(w => (
                            <SelectItem key={w.id} value={w.name} className="text-xs">{w.name}</SelectItem>
                          ))}
                        </SelectContent>

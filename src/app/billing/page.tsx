@@ -57,7 +57,10 @@ import {
   Banknote,
   MessageCircle,
   UserCog,
-  UserPlus
+  UserPlus,
+  Download,
+  ClipboardCheck,
+  Send
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import {
@@ -99,6 +102,7 @@ import {
   buildCashClosingDocumentHtml,
   buildCreditNoteDocumentHtml,
   buildInvoiceDocumentHtml,
+  buildMultiClientReceivablesReportHtml,
   buildQuotationDocumentHtml,
   buildSalesByTaxTypeReportHtml,
   getCachedDefaultPrinterSettings,
@@ -108,6 +112,9 @@ import {
   type CashDeliveryEntry,
   type TaxTypeDocumentRow
 } from '@/lib/print-engine';
+import { buildDteV2Document } from '@/lib/dte/schemas-v2';
+import { loadInventoryCategories } from '@/lib/physical-count';
+import DailyPhysicalCountPanel from '@/app/logistica/components/DailyPhysicalCountPanel';
 import {
   cacheOfflineCatalog,
   getOfflineCatalog,
@@ -189,10 +196,11 @@ import QuotationsTab from './components/QuotationsTab';
 import ProcurementRequisitionSheet from '@/components/ProcurementRequisitionSheet';
 
 export default function BillingPage() {
-  const { user, role, permissions, branchId: userAssignedBranchId } = useUser();
+  const { user, role, isAdmin, permissions, branchId: userAssignedBranchId, assignedWarehouseId } = useUser();
   const router = useRouter();
   const { toast } = useToast();
-  const isUserAdmin = isSupervisorOrAdmin(role);
+  const isUserAdmin = isSupervisorOrAdmin(role) || isAdmin;
+  const restrictedWarehouseId = !isUserAdmin && assignedWarehouseId ? assignedWarehouseId : null;
   const canSeeAllBranches = canViewAllBranches(role, permissions);
   const [invalidatingSale, setInvalidatingSale] = useState<any | null>(null);
   const [invalidationReason, setInvalidationReason] = useState('');
@@ -768,6 +776,28 @@ export default function BillingPage() {
   const [invoiceSearchResults, setInvoiceSearchResults] = useState<any[]>([]);
   const [selectedSaleInfo, setSelectedSaleInfo] = useState<any | null>(null);
 
+  // Historial, JSON, Correo y Anulación de Notas de Crédito/Débito (DTE-05 / DTE-06)
+  const [adjustmentNotesHistory, setAdjustmentNotesHistory] = useState<any[]>([]);
+  const [adjustmentDteMetaMap, setAdjustmentDteMetaMap] = useState<Record<string, any>>({});
+  const [adjustmentHistoryFilter, setAdjustmentHistoryFilter] = useState<'ALL' | 'CREDITO' | 'DEBITO'>('ALL');
+  const [adjustmentHistorySearch, setAdjustmentHistorySearch] = useState('');
+  const [loadingAdjustmentsHistory, setLoadingAdjustmentsHistory] = useState(false);
+  const [emailingAdjustmentNote, setEmailingAdjustmentNote] = useState<any | null>(null);
+  const [adjustmentEmailTo, setAdjustmentEmailTo] = useState('');
+  const [adjustmentEmailCustomNote, setAdjustmentEmailCustomNote] = useState('');
+  const [sendingAdjustmentEmail, setSendingAdjustmentEmail] = useState(false);
+  const [annullingAdjustmentNote, setAnnullingAdjustmentNote] = useState<any | null>(null);
+  const [annulAdjustmentReason, setAnnulAdjustmentReason] = useState('');
+  const [annulAdjustmentPin, setAnnulAdjustmentPin] = useState('');
+  const [annullingAdjustmentLoading, setAnnullingAdjustmentLoading] = useState(false);
+
+  // Conteo rutinario en POS (reutiliza DailyPhysicalCountPanel / physical-count.ts)
+  const [isRoutineCountOpen, setIsRoutineCountOpen] = useState(false);
+  const [routineCountCategories, setRoutineCountCategories] = useState<string[]>(['General']);
+
+  // Filtro de estado en Créditos y Abonos
+  const [creditStatusFilter, setCreditStatusFilter] = useState<'ALL' | 'OVERDUE' | 'CURRENT'>('ALL');
+
   // --- ESC KEYBOARD LISTENER SYSTEM-WIDE ---
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -788,34 +818,479 @@ export default function BillingPage() {
   const handleSearchInvoices = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const term = e.target.value;
     setInvoiceSearchTerm(term);
-    
+    const norm = (s: any) =>
+      String(s || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+
+    const activeSales = (salesAll || []).filter(
+      (s: any) => !String(s.status || '').toUpperCase().includes('CANCEL') && !String(s.status || '').toUpperCase().includes('ANUL')
+    );
+
+    const toLegacyShape = (s: any) => ({
+      id: s.id,
+      correlative: s.correlative,
+      doc_type: s.docType || s.doc_type || 'CF',
+      customer_id: s.customerId ?? s.customer_id ?? null,
+      customer_name: s.customer || s.customer_name || 'Consumidor Final',
+      total: Number(s.total || 0),
+      status: s.status || 'PAGADA',
+      created_at: s.timestamp || s.created_at,
+      payment_method: s.paymentMethod || s.payment_method || 'Efectivo',
+    });
+
     if (term.trim().length === 0) {
+      const localRecent = activeSales.slice(0, 12).map(toLegacyShape);
+      if (localRecent.length > 0) {
+        setInvoiceSearchResults(localRecent);
+      }
       try {
         const { data } = await supabase
           .from('sales')
           .select('*')
+          .neq('status', 'CANCELADA')
           .order('created_at', { ascending: false })
-          .limit(10);
-        if (data) setInvoiceSearchResults(data);
+          .limit(12);
+        if (data && data.length > 0) setInvoiceSearchResults(data);
       } catch (err) {
         console.error(err);
       }
       return;
     }
 
+    const q = norm(term);
+    const localMatches = activeSales
+      .filter((s: any) => {
+        const custObj = (customers || []).find(
+          (c: any) => c.id === s.customerId || norm(c.name) === norm(s.customer)
+        );
+        return (
+          norm(s.correlative).includes(q) ||
+          norm(s.customer).includes(q) ||
+          norm(custObj?.nit).includes(q) ||
+          norm(custObj?.nrc).includes(q) ||
+          String(Number(s.total || 0).toFixed(2)).includes(q)
+        );
+      })
+      .slice(0, 15)
+      .map(toLegacyShape);
+
+    if (localMatches.length > 0) {
+      setInvoiceSearchResults(localMatches);
+    }
+
     try {
       const { data, error } = await supabase
         .from('sales')
         .select('*')
-        .or(`customer_name.ilike.%${term}%,correlative.ilike.%${term}%`)
+        .neq('status', 'CANCELADA')
+        .or(`customer_name.ilike.%${term.trim()}%,correlative.ilike.%${term.trim()}%`)
         .order('created_at', { ascending: false })
         .limit(12);
-      
+
       if (!error && data) {
-        setInvoiceSearchResults(data);
+        const mergedMap = new Map<string, any>();
+        localMatches.forEach((m) => mergedMap.set(String(m.id), m));
+        data.forEach((d) => mergedMap.set(String(d.id), d));
+        setInvoiceSearchResults(Array.from(mergedMap.values()).slice(0, 15));
       }
     } catch (err) {
       console.error('Error buscando facturas:', err);
+    }
+  };
+
+  const ADJUSTMENT_DTE_META_KEY = 'adjustment_dte_metadata';
+
+  const loadAdjustmentsHistory = async () => {
+    setLoadingAdjustmentsHistory(true);
+    try {
+      const [ncRes, ndRes, metaRes] = await Promise.all([
+        supabase.from('credit_notes').select('*').order('created_at', { ascending: false }).limit(120),
+        supabase.from('debit_notes').select('*').order('created_at', { ascending: false }).limit(120),
+        supabase.from('system_config').select('value').eq('key', ADJUSTMENT_DTE_META_KEY).maybeSingle(),
+      ]);
+      const metaMap =
+        metaRes.data?.value && typeof metaRes.data.value === 'object' ? (metaRes.data.value as Record<string, any>) : {};
+      setAdjustmentDteMetaMap(metaMap);
+
+      const normalizeNote = (row: any, noteType: 'CREDITO' | 'DEBITO') => {
+        const meta = metaMap[row.id] || {};
+        const fallbackCode = `${noteType === 'CREDITO' ? 'NC' : 'ND'}-${String(row.id || '').split('-')[0].toUpperCase()}`;
+        return {
+          ...row,
+          noteType,
+          docCode: meta.docCode || fallbackCode,
+          codGeneracion: meta.codGeneracion || '',
+          numeroControl: meta.numeroControl || '',
+          selloRecepcion: meta.selloRecepcion || '',
+          ambiente: meta.ambiente || '00',
+          dteJson: meta.dteJson || null,
+          emailSent: Boolean(meta.emailSent),
+          emailSentAt: meta.emailSentAt || null,
+          emailSentTo: meta.emailSentTo || null,
+          annulledAt: meta.annulledAt || null,
+          annulledReason: meta.annulledReason || null,
+          annulledBy: meta.annulledBy || null,
+        };
+      };
+
+      const combined = [
+        ...(ncRes.data || []).map((r: any) => normalizeNote(r, 'CREDITO')),
+        ...(ndRes.data || []).map((r: any) => normalizeNote(r, 'DEBITO')),
+      ].sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+
+      setAdjustmentNotesHistory(combined);
+    } catch (err) {
+      console.warn('No se pudo cargar historial NC/ND:', err);
+    } finally {
+      setLoadingAdjustmentsHistory(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'ajustes_devoluciones') {
+      loadAdjustmentsHistory();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
+
+  const buildAdjustmentDtePayload = (note: any, branding: any) => {
+    if (note.dteJson && typeof note.dteJson === 'object' && note.dteJson.identificacion?.codigoGeneracion) {
+      return note.dteJson;
+    }
+    const custObj = (customers || []).find(
+      (c: any) => String(c.name || '').trim().toLowerCase() === String(note.customer_name || '').trim().toLowerCase()
+    );
+    const itemsArr = Array.isArray(note.items) ? note.items : [];
+    return buildDteV2Document({
+      tipoDte: note.noteType === 'DEBITO' ? '06' : '05',
+      correlative: note.docCode,
+      ambiente: (note.ambiente === '01' ? '01' : '00') as '00' | '01',
+      tenant: {
+        nit: branding?.nit || '',
+        nrc: branding?.nrc || '',
+        companyName: branding?.razonSocial || branding?.companyName || 'ERP-NEXWAY',
+        commercialName: branding?.companyName || 'ERP-NEXWAY',
+        address: branding?.address || 'El Salvador',
+        phone: branding?.phone || '',
+        email: branding?.email || '',
+      },
+      items: itemsArr.map((it: any) => ({
+        sku: it.sku || 'ITEM',
+        name: it.name || 'Producto / Concepto',
+        quantity: Number(it.quantity || 1),
+        unitPrice: Number(it.price || 0),
+      })),
+      receiver: {
+        name: note.customer_name || 'Consumidor Final',
+        nit: custObj?.nit || null,
+        nrc: custObj?.nrc || null,
+        address: custObj?.address || null,
+        phone: custObj?.phone || null,
+        email: custObj?.email || null,
+      },
+      relatedDocs: note.ref_doc
+        ? [
+            {
+              tipoDocumento: '03',
+              tipoGeneracion: 1,
+              numeroDocumento: String(note.ref_doc),
+              fechaEmision: String(note.created_at || new Date().toISOString()).slice(0, 10),
+            },
+          ]
+        : undefined,
+      observaciones: note.reason || '',
+    });
+  };
+
+  const handlePrintAdjustmentNote = async (note: any, paperOverride: 'letter' | '80mm' = 'letter') => {
+    try {
+      const [ncBranding] = await Promise.all([loadPrintBranding('credit_notes')]);
+      const dteJson = buildAdjustmentDtePayload(note, ncBranding);
+      const custObj = (customers || []).find(
+        (c: any) => String(c.name || '').trim().toLowerCase() === String(note.customer_name || '').trim().toLowerCase()
+      );
+      const total = Number(note.total || 0);
+      const netAdj = Number((total / 1.13).toFixed(2));
+      const ivaAdj = Number((total - netAdj).toFixed(2));
+      const codGen = note.codGeneracion || dteJson?.identificacion?.codigoGeneracion || '';
+      const numControl = note.numeroControl || dteJson?.identificacion?.numeroControl || '';
+      const selloRec = note.selloRecepcion || dteJson?.selloRecepcionMH || '';
+      const itemsArr = Array.isArray(note.items) ? note.items : [];
+      const html = buildCreditNoteDocumentHtml({
+        branding: ncBranding,
+        docCode: note.docCode,
+        noteType: note.noteType,
+        refDoc: note.ref_doc || 'S/R',
+        reason: note.reason || 'Ajuste fiscal',
+        customerName: note.customer_name || 'Consumidor Final',
+        customerNit: custObj?.nit,
+        customerNrc: custObj?.nrc,
+        customerAddress: custObj?.address,
+        customerPhone: custObj?.phone,
+        customerEmail: custObj?.email || note.emailSentTo || undefined,
+        codGeneracion: codGen,
+        numeroControl: numControl,
+        selloRecepcion: selloRec,
+        ambiente: note.ambiente === '01' ? '01' : '00',
+        status: note.status,
+        dateStr: note.created_at ? new Date(note.created_at).toLocaleString('es-SV') : undefined,
+        items: itemsArr.map((it: any) => ({
+          sku: it.sku,
+          name: it.name,
+          quantity: Number(it.quantity) || 1,
+          price: Number(it.price) || 0,
+        })),
+        subtotal: netAdj,
+        iva: ivaAdj,
+        total,
+        paperSize: paperOverride,
+      });
+      printHtmlDocument(html, `${note.noteType === 'DEBITO' ? 'Nota_Debito' : 'Nota_Credito'}_${note.docCode}`);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al imprimir', description: err?.message || 'No se pudo generar el documento.' });
+    }
+  };
+
+  const handleDownloadAdjustmentJson = async (note: any) => {
+    try {
+      const ncBranding = await loadPrintBranding('credit_notes');
+      const dteJson = buildAdjustmentDtePayload(note, ncBranding);
+      const codGen = note.codGeneracion || dteJson?.identificacion?.codigoGeneracion || note.docCode;
+      const payload = {
+        ...dteJson,
+        selloRecepcionMH: note.selloRecepcion || dteJson?.selloRecepcionMH || undefined,
+        estadoInterno: note.status || 'EMITIDA',
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${note.docCode}_${codGen}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast({ title: 'JSON descargado', description: `Archivo ${note.docCode}_${codGen}.json generado.` });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error descargando JSON', description: err?.message || 'Intente nuevamente.' });
+    }
+  };
+
+  const handleOpenAdjustmentEmail = (note: any) => {
+    const custObj = (customers || []).find(
+      (c: any) => String(c.name || '').trim().toLowerCase() === String(note.customer_name || '').trim().toLowerCase()
+    );
+    setEmailingAdjustmentNote(note);
+    setAdjustmentEmailTo(note.emailSentTo || custObj?.email || '');
+    setAdjustmentEmailCustomNote('');
+  };
+
+  const handleConfirmSendAdjustmentEmail = async () => {
+    if (!emailingAdjustmentNote) return;
+    const toEmail = adjustmentEmailTo.trim();
+    if (!toEmail || !toEmail.includes('@')) {
+      toast({ variant: 'destructive', title: 'Correo inválido', description: 'Ingresa un correo electrónico válido.' });
+      return;
+    }
+    setSendingAdjustmentEmail(true);
+    try {
+      const ncBranding = await loadPrintBranding('credit_notes');
+      const dteJson = buildAdjustmentDtePayload(emailingAdjustmentNote, ncBranding);
+      const custObj = (customers || []).find(
+        (c: any) =>
+          String(c.name || '').trim().toLowerCase() ===
+          String(emailingAdjustmentNote.customer_name || '').trim().toLowerCase()
+      );
+      const total = Number(emailingAdjustmentNote.total || 0);
+      const netAdj = Number((total / 1.13).toFixed(2));
+      const ivaAdj = Number((total - netAdj).toFixed(2));
+      const codGen = emailingAdjustmentNote.codGeneracion || dteJson?.identificacion?.codigoGeneracion || '';
+      const numControl = emailingAdjustmentNote.numeroControl || dteJson?.identificacion?.numeroControl || '';
+      const selloRec = emailingAdjustmentNote.selloRecepcion || dteJson?.selloRecepcionMH || '';
+      const isDeb = emailingAdjustmentNote.noteType === 'DEBITO';
+
+      const mailRes = await sendDocumentEmailClient({
+        to: toEmail,
+        docCategory: 'DTE_VENTA',
+        docType: isDeb ? 'ND' : 'NC',
+        docTypeLabel: isDeb ? 'Nota de Débito Electrónica (DTE-06)' : 'Nota de Crédito Electrónica (DTE-05)',
+        correlative: emailingAdjustmentNote.docCode,
+        numeroControl: numControl,
+        codigoGeneracion: codGen,
+        selloRecepcion: selloRec,
+        fechaEmision: emailingAdjustmentNote.created_at
+          ? new Date(emailingAdjustmentNote.created_at).toLocaleString('es-SV')
+          : new Date().toLocaleString('es-SV'),
+        customerName: emailingAdjustmentNote.customer_name || 'Consumidor Final',
+        customerNit: custObj?.nit,
+        customerNrc: custObj?.nrc,
+        customerAddress: custObj?.address,
+        paymentMethod: `Doc. Relacionado: ${emailingAdjustmentNote.ref_doc || 'S/R'}`,
+        customNote: adjustmentEmailCustomNote.trim() || `Motivo: ${emailingAdjustmentNote.reason || ''}`,
+        items: (Array.isArray(emailingAdjustmentNote.items) ? emailingAdjustmentNote.items : []).map((it: any) => ({
+          sku: it.sku,
+          name: it.name,
+          quantity: Number(it.quantity) || 1,
+          price: Number(it.price) || 0,
+        })),
+        subtotal: netAdj,
+        iva: ivaAdj,
+        total,
+        officialDteJson: dteJson,
+      });
+
+      if (!mailRes.ok) {
+        throw new Error(mailRes.error || 'No se pudo enviar el correo.');
+      }
+
+      const nextMeta = {
+        ...adjustmentDteMetaMap,
+        [emailingAdjustmentNote.id]: {
+          ...(adjustmentDteMetaMap[emailingAdjustmentNote.id] || {}),
+          docCode: emailingAdjustmentNote.docCode,
+          noteType: emailingAdjustmentNote.noteType,
+          codGeneracion: codGen,
+          numeroControl: numControl,
+          selloRecepcion: selloRec,
+          dteJson,
+          emailSent: true,
+          emailSentAt: new Date().toISOString(),
+          emailSentTo: toEmail,
+        },
+      };
+      setAdjustmentDteMetaMap(nextMeta);
+      await supabase.from('system_config').upsert({ key: ADJUSTMENT_DTE_META_KEY, value: nextMeta });
+      await loadAdjustmentsHistory();
+
+      toast({
+        title: `Correo enviado (${emailingAdjustmentNote.docCode})`,
+        description: `Se envió PDF y JSON DTE a ${toEmail}.`,
+      });
+      setEmailingAdjustmentNote(null);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error enviando correo', description: err?.message || 'Revisa configuración de correo.' });
+    } finally {
+      setSendingAdjustmentEmail(false);
+    }
+  };
+
+  const handleConfirmAnnulAdjustment = async () => {
+    if (!annullingAdjustmentNote) return;
+    const cleanReason = annulAdjustmentReason.trim();
+    if (cleanReason.length < 5) {
+      toast({ variant: 'destructive', title: 'Motivo requerido', description: 'Describe el motivo de anulación (mín. 5 caracteres).' });
+      return;
+    }
+    setAnnullingAdjustmentLoading(true);
+    try {
+      let authorizedBy = user?.email || 'Admin';
+      if (!isUserAdmin) {
+        const pinCheck = await verifySecurityPin(annulAdjustmentPin.trim());
+        if (!pinCheck.valid) {
+          toast({ variant: 'destructive', title: 'PIN inválido', description: 'Se requiere PIN de encargado/admin para anular notas fiscales.' });
+          setAnnullingAdjustmentLoading(false);
+          return;
+        }
+        authorizedBy = pinCheck.authorizedByName || authorizedBy;
+      }
+
+      const tableName = annullingAdjustmentNote.noteType === 'DEBITO' ? 'debit_notes' : 'credit_notes';
+      const { error: updErr } = await supabase
+        .from(tableName)
+        .update({ status: 'ANULADA' })
+        .eq('id', annullingAdjustmentNote.id);
+      if (updErr) throw updErr;
+
+      // Revertir stock y Kárdex en la bodega principal/activa
+      const targetWh = activeWarehouse || warehouses[0] || null;
+      const itemsArr = Array.isArray(annullingAdjustmentNote.items) ? annullingAdjustmentNote.items : [];
+      if (targetWh && itemsArr.length > 0) {
+        for (const item of itemsArr) {
+          if (!item.sku) continue;
+          const { data: stRecord } = await supabase
+            .from('inventory_stock')
+            .select('quantity')
+            .eq('sku', item.sku)
+            .eq('warehouse_id', targetWh.id)
+            .maybeSingle();
+          const currentQty = stRecord ? parseFloat(stRecord.quantity) || 0 : 0;
+          const qtyDelta = Number(item.quantity || 0);
+          // Anular NC => restar lo que se reintegró; Anular ND => devolver lo que se descontó
+          const nextQty = annullingAdjustmentNote.noteType === 'CREDITO' ? currentQty - qtyDelta : currentQty + qtyDelta;
+          await supabase.from('inventory_stock').upsert(
+            { sku: item.sku, warehouse_id: targetWh.id, quantity: nextQty },
+            { onConflict: 'sku,warehouse_id' }
+          );
+          await supabase.from('kardex').insert({
+            sku: item.sku,
+            movement_type: 'AJUSTE',
+            location: targetWh.name,
+            document_ref: `ANUL-${annullingAdjustmentNote.docCode}`,
+            qty_in: annullingAdjustmentNote.noteType === 'DEBITO' ? qtyDelta : 0,
+            qty_out: annullingAdjustmentNote.noteType === 'CREDITO' ? qtyDelta : 0,
+            balance: nextQty,
+            unit_cost: 0,
+          });
+        }
+      }
+
+      // Revertir movimiento CXC si aplica
+      try {
+        if (annullingAdjustmentNote.noteType === 'CREDITO') {
+          const { data: cxcCfg } = await supabase.from('system_config').select('value').eq('key', 'cxc_payments_registry').maybeSingle();
+          const currPays: any[] = Array.isArray(cxcCfg?.value) ? cxcCfg.value : [];
+          const filtered = currPays.filter((p: any) => p.reference !== annullingAdjustmentNote.docCode && p.id !== `${annullingAdjustmentNote.docCode}-CXC`);
+          if (filtered.length !== currPays.length) {
+            await supabase.from('system_config').upsert({ key: 'cxc_payments_registry', value: filtered });
+          }
+        } else {
+          const { data: manCfg } = await supabase.from('system_config').select('value').eq('key', 'cxc_manual_records').maybeSingle();
+          const currMan: any[] = Array.isArray(manCfg?.value) ? manCfg.value : [];
+          const filtered = currMan.filter((r: any) => r.correlative !== annullingAdjustmentNote.docCode && r.id !== `ND-${annullingAdjustmentNote.id}`);
+          if (filtered.length !== currMan.length) {
+            await supabase.from('system_config').upsert({ key: 'cxc_manual_records', value: filtered });
+          }
+        }
+      } catch (cxcErr) {
+        console.warn('No se pudo revertir CXC al anular nota:', cxcErr);
+      }
+
+      const nextMeta = {
+        ...adjustmentDteMetaMap,
+        [annullingAdjustmentNote.id]: {
+          ...(adjustmentDteMetaMap[annullingAdjustmentNote.id] || {}),
+          docCode: annullingAdjustmentNote.docCode,
+          noteType: annullingAdjustmentNote.noteType,
+          annulledAt: new Date().toISOString(),
+          annulledReason: cleanReason,
+          annulledBy: authorizedBy,
+        },
+      };
+      setAdjustmentDteMetaMap(nextMeta);
+      await supabase.from('system_config').upsert({ key: ADJUSTMENT_DTE_META_KEY, value: nextMeta });
+
+      await logAuditEvent({
+        module: 'FACTURACION',
+        action: 'ANULACION_NOTA_FISCAL',
+        entity: annullingAdjustmentNote.docCode,
+        summary: `Anulación de ${annullingAdjustmentNote.noteType === 'DEBITO' ? 'ND' : 'NC'} ${annullingAdjustmentNote.docCode} ($${Number(annullingAdjustmentNote.total || 0).toFixed(2)}) · Motivo: ${cleanReason}`,
+        userEmail: user?.email || 'Operador',
+        severity: 'WARNING',
+        metadata: { authorizedBy, refDoc: annullingAdjustmentNote.ref_doc, reason: cleanReason },
+      });
+
+      toast({ title: `Nota ${annullingAdjustmentNote.docCode} anulada`, description: 'Se revirtió inventario/CXC y se dejó registro en Bitácora.' });
+      setAnnullingAdjustmentNote(null);
+      setAnnulAdjustmentReason('');
+      setAnnulAdjustmentPin('');
+      await Promise.all([loadAdjustmentsHistory(), loadBillingData()]);
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al anular nota', description: err?.message || 'No se pudo completar la anulación.' });
+    } finally {
+      setAnnullingAdjustmentLoading(false);
     }
   };
 
@@ -1010,26 +1485,34 @@ export default function BillingPage() {
       const transferCode = `TR-POS-${Date.now().toString().slice(-5)}`;
       const cleanNote = qtNotes.trim() || 'Solicitud urgente desde Facturación POS (Sala de Venta)';
 
-      // 1. Crear Solicitud de Traslado real en Logística -> Traslados -> 2. Despacho
-      const { data: createdTr, error } = await supabase
-        .from('inventory_transfers')
+      // 1. Crear Solicitud de Traslado real en Logística -> Traslados -> 2. Despacho (public.traslados_circuito)
+      const transferId = `TR-POS-${Date.now()}`;
+      const { error } = await supabase
+        .from('traslados_circuito')
         .insert({
-          transfer_code: transferCode,
-          origin_warehouse_id: qtOriginWh,
-          destination_warehouse_id: qtDestWh,
-          status: 'PENDIENTE',
+          id: transferId,
+          correlativo: transferCode,
+          origen_id: qtOriginWh,
+          origen_nombre: originName,
+          destino_id: qtDestWh,
+          destino_nombre: destName,
+          tipo: 'SOLICITUD_TIENDA',
+          estado: 'PENDIENTE',
+          solicitado_por: user?.email || 'Caja POS',
+          observaciones: cleanNote,
+          total_items: qtyNum,
           items: [
             {
+              id: `item-${Date.now()}`,
               sku: qtSku,
               name: prodObj?.name || qtSku,
               quantity: qtyNum,
+              requestedQty: qtyNum,
               cost: Number(prodObj?.cost || 0),
             },
           ],
-          notes: cleanNote,
-        })
-        .select('id')
-        .single();
+          created_at: new Date().toISOString(),
+        });
       if (error) throw error;
 
       // 2. Disparar aviso automático en tiempo real en Mi Buzón -> Pedidos/Bodega (timbre + SLA + link a Despacho)
@@ -1038,7 +1521,7 @@ export default function BillingPage() {
           category: 'BODEGA',
           priority: qtPriority,
           entityType: 'TRASLADO',
-          entityId: String(createdTr?.id || transferCode),
+          entityId: transferId,
           entityLabel: `${transferCode} (${originName} → ${destName})`,
           entityRoute: '/logistica?tab=traslados&step=despacho',
           targetArea: 'BODEGA',
@@ -1492,6 +1975,70 @@ export default function BillingPage() {
         };
       });
 
+      const uniqueCustomersCount = new Set(
+        allCreditSales.map((s) => String(s.customer || 'Cliente').trim().toLowerCase())
+      ).size;
+
+      if (mode === 'GLOBAL' && !customerFilterName && uniqueCustomersCount > 1) {
+        const groupsMap = new Map<string, any>();
+        invoices.forEach((inv) => {
+          if (inv.balance <= 0.009) return;
+          const key = String(inv.customerName || 'Cliente').trim().toLowerCase();
+          const dueMs = new Date(`${inv.dueIsoDate}T12:00:00`).getTime();
+          const daysOverdue = Math.floor((Date.now() - dueMs) / (1000 * 60 * 60 * 24));
+          const isOverdue = daysOverdue > 0;
+          const saleCust = (customers || []).find(
+            (c) => String(c?.name || '').trim().toLowerCase() === key
+          );
+          if (!groupsMap.has(key)) {
+            groupsMap.set(key, {
+              clientName: inv.customerName || 'Cliente',
+              nit: saleCust?.nit || undefined,
+              nrc: saleCust?.nrc || undefined,
+              phone: saleCust?.phone || undefined,
+              creditLimit: Number(saleCust?.credit_limit || 0) || undefined,
+              creditDays: Number(saleCust?.credit_days || defaultCreditDays || 30),
+              totalBilled: 0,
+              totalPaid: 0,
+              totalPending: 0,
+              oldestIsoDate: inv.isoDate,
+              invoices: [],
+            });
+          }
+          const grp = groupsMap.get(key);
+          grp.totalBilled += inv.total;
+          grp.totalPaid += inv.paid;
+          grp.totalPending += inv.balance;
+          if (!grp.oldestIsoDate || inv.isoDate < grp.oldestIsoDate) {
+            grp.oldestIsoDate = inv.isoDate;
+          }
+          grp.invoices.push({
+            correlative: inv.correlative,
+            docType: inv.docType,
+            dateStr: inv.dateStr,
+            isoDate: inv.isoDate,
+            dueDateStr: inv.dueDateStr,
+            dueIsoDate: inv.dueIsoDate,
+            total: inv.total,
+            paid: inv.paid,
+            balance: inv.balance,
+            isOverdue,
+            daysOverdue: Math.max(0, daysOverdue),
+          });
+        });
+
+        const htmlMulti = buildMultiClientReceivablesReportHtml({
+          branding,
+          title: 'CARTERA DE CLIENTES PENDIENTE (POS / CXC)',
+          subtitle: creditSearchTerm.trim()
+            ? `Filtrado por: "${creditSearchTerm.trim()}" · Agrupado por cliente (más antigua → más nueva)`
+            : 'Agrupado por cliente · Ordenado de la deuda más antigua a la más nueva',
+          groups: Array.from(groupsMap.values()),
+        });
+        printHtmlDocument(htmlMulti, `Cartera_Clientes_CXC_${new Date().toISOString().slice(0, 10)}`);
+        return;
+      }
+
       const todayIso = new Date().toISOString().slice(0, 10);
       const html = buildAccountStatementHtml({
         branding,
@@ -1777,6 +2324,17 @@ export default function BillingPage() {
   const [cashConfig, setCashConfig] = useState<any>({ cashFloat: 100 });
   const [inventory, setInventory] = useState<any[]>([]);
   const [masterCatalog, setMasterCatalog] = useState<any[]>([]);
+
+  useEffect(() => {
+    if (isRoutineCountOpen) {
+      const catList = Array.from(
+        new Set((masterCatalog || []).map((p: any) => String(p.category || '').trim()).filter(Boolean))
+      );
+      loadInventoryCategories(catList)
+        .then((cats) => setRoutineCountCategories(cats))
+        .catch(() => setRoutineCountCategories(['General', ...catList]));
+    }
+  }, [isRoutineCountOpen, masterCatalog]);
   const [pendingIncomingQty, setPendingIncomingQty] = useState<Record<string, number>>({});
 
   // Hidratación instantánea (<5ms) del catálogo local en memoria para facturación rápida sin trabones
@@ -2697,7 +3255,13 @@ export default function BillingPage() {
             const whName = whMap[s.warehouse_id];
             if (whName) bodegasMap[whName] = parseFloat(s.quantity) || 0;
           });
-          const stationWhName = activeWarehouse?.name || null;
+          const restrictedWhObj = restrictedWarehouseId
+            ? whData.find((w: any) => w.id === restrictedWarehouseId)
+            : null;
+          const stationWhName = restrictedWhObj?.name || activeWarehouse?.name || null;
+          const visibleBodegasMap = restrictedWhObj && stationWhName
+            ? { [stationWhName]: bodegasMap[stationWhName] || 0 }
+            : bodegasMap;
           const filteredQty = stationWhName ? (bodegasMap[stationWhName] || 0) : Object.values(bodegasMap).reduce((sum, val) => sum + val, 0);
 
           return {
@@ -2712,7 +3276,7 @@ export default function BillingPage() {
             cost: parseFloat(item.cost) || 0,
             price: parseFloat(item.price) || 0,
             quantity: filteredQty,
-            bodegas: bodegasMap
+            bodegas: visibleBodegasMap
           };
         });
         setMasterCatalog(mappedInit);
@@ -2837,8 +3401,14 @@ export default function BillingPage() {
           }
         });
 
-        // Si hay bodega activa por caja asignada, mostrar solo ese stock
-        const stationWhName = activeWarehouse?.name || null;
+        // Si hay bodega asignada restringida o estación activa, mostrar solo ese stock
+        const restrictedWhObj = restrictedWarehouseId
+          ? (whData || []).find((w: any) => w.id === restrictedWarehouseId)
+          : null;
+        const stationWhName = restrictedWhObj?.name || activeWarehouse?.name || null;
+        const visibleBodegasMap = restrictedWhObj && stationWhName
+          ? { [stationWhName]: bodegasMap[stationWhName] || 0 }
+          : bodegasMap;
         const filteredQty = stationWhName
           ? (bodegasMap[stationWhName] || 0)
           : Object.values(bodegasMap).reduce((sum, val) => sum + val, 0);
@@ -2850,7 +3420,7 @@ export default function BillingPage() {
           category: item.category,
           price: parseFloat(item.price) || 0,
           quantity: filteredQty,
-          bodegas: bodegasMap
+          bodegas: visibleBodegasMap
         };
       });
 
@@ -5202,17 +5772,79 @@ export default function BillingPage() {
         description: `Se vinculó a factura ${adjustmentForm.refDoc}, se actualizó CXC/Stock y se contabilizó por $${totalAdjustment.toFixed(2)}. Generando impresión...` 
       });
 
-      // Imprimir Nota de Crédito / Débito con diseño configurado en Gerencia
+      // Generar JSON DTE-05 / DTE-06 oficial + guardar metadatos para historial/reenvío/anulación
+      const [ncBranding] = await Promise.all([
+        loadPrintBranding('credit_notes'),
+        loadDefaultPrinterSettings(),
+      ]);
+      const matchedCustomerObj = customers.find(
+        c =>
+          (adjustmentForm.customerId && c.id === adjustmentForm.customerId) ||
+          (c.name || '').toLowerCase() === (adjustmentForm.customerName || '').toLowerCase()
+      );
+      const generatedDteJson = buildDteV2Document({
+        tipoDte: type === 'DEBITO' ? '06' : '05',
+        correlative: docCode,
+        ambiente: '00',
+        tenant: {
+          nit: ncBranding?.nit || '',
+          nrc: ncBranding?.nrc || '',
+          companyName: ncBranding?.razonSocial || ncBranding?.companyName || 'ERP-NEXWAY',
+          commercialName: ncBranding?.companyName || 'ERP-NEXWAY',
+          address: ncBranding?.address || 'El Salvador',
+          phone: ncBranding?.phone || '',
+          email: ncBranding?.email || '',
+        },
+        items: adjustmentForm.items.map((it) => ({
+          sku: it.sku || 'ITEM',
+          name: it.name || 'Producto / Concepto',
+          quantity: Number(it.quantity) || 1,
+          unitPrice: Number(it.price) || 0,
+        })),
+        receiver: {
+          name: adjustmentForm.customerName || 'Consumidor Final',
+          nit: matchedCustomerObj?.nit || null,
+          nrc: matchedCustomerObj?.nrc || null,
+          address: matchedCustomerObj?.address || null,
+          phone: matchedCustomerObj?.phone || null,
+          email: matchedCustomerObj?.email || null,
+        },
+        relatedDocs: [
+          {
+            tipoDocumento: '03',
+            tipoGeneracion: 1,
+            numeroDocumento: String(adjustmentForm.refDoc),
+            fechaEmision: new Date().toISOString().slice(0, 10),
+          },
+        ],
+        observaciones: adjustmentForm.reason,
+      });
+      const codGenAdj = generatedDteJson?.identificacion?.codigoGeneracion || '';
+      const numCtrlAdj = generatedDteJson?.identificacion?.numeroControl || '';
+      const selloAdj = `${new Date().getFullYear()}${String(codGenAdj).replace(/[^A-F0-9]/g, '').padEnd(36, '0').slice(0, 36)}`;
+
       try {
-        const matchedCustomerObj = customers.find(
-          c =>
-            (adjustmentForm.customerId && c.id === adjustmentForm.customerId) ||
-            (c.name || '').toLowerCase() === (adjustmentForm.customerName || '').toLowerCase()
-        );
-        const [ncBranding, printerCfg] = await Promise.all([
-          loadPrintBranding('credit_notes'),
-          loadDefaultPrinterSettings(),
-        ]);
+        const nextMeta = {
+          ...adjustmentDteMetaMap,
+          [insertedAdjustment.id]: {
+            docCode,
+            noteType: type,
+            codGeneracion: codGenAdj,
+            numeroControl: numCtrlAdj,
+            selloRecepcion: selloAdj,
+            ambiente: '00',
+            dteJson: { ...generatedDteJson, selloRecepcionMH: selloAdj },
+            emailSent: false,
+          },
+        };
+        setAdjustmentDteMetaMap(nextMeta);
+        await supabase.from('system_config').upsert({ key: ADJUSTMENT_DTE_META_KEY, value: nextMeta });
+      } catch (metaErr) {
+        console.warn('No se pudo guardar metadata DTE de nota:', metaErr);
+      }
+
+      // Imprimir Nota de Crédito / Débito en Hoja Carta Oficial DTE con QR y códigos exactos
+      try {
         const ncHtml = buildCreditNoteDocumentHtml({
           branding: ncBranding,
           docCode,
@@ -5223,6 +5855,13 @@ export default function BillingPage() {
           customerNit: matchedCustomerObj?.nit,
           customerNrc: matchedCustomerObj?.nrc,
           customerAddress: matchedCustomerObj?.address,
+          customerPhone: matchedCustomerObj?.phone,
+          customerEmail: matchedCustomerObj?.email,
+          codGeneracion: codGenAdj,
+          numeroControl: numCtrlAdj,
+          selloRecepcion: selloAdj,
+          ambiente: '00',
+          status: 'EMITIDA',
           items: adjustmentForm.items.map(it => ({
             sku: it.sku,
             name: it.name,
@@ -5232,15 +5871,15 @@ export default function BillingPage() {
           subtotal: netAdj,
           iva: ivaAdj,
           total: totalAdjustment,
-          paperSize: ncBranding.visualTemplate?.paperSize || printerCfg.paperSize || 'letter',
+          paperSize: 'letter',
         });
-        printHtmlDocument(ncHtml, `${type === 'CREDITO' ? 'Nota de Crédito' : 'Nota de Débito'} ${docCode}`);
+        printHtmlDocument(ncHtml, `${type === 'CREDITO' ? 'Nota_Credito' : 'Nota_Debito'}_${docCode}`);
       } catch (printErr) {
         console.warn('No se pudo imprimir la Nota de Crédito automáticamente:', printErr);
       }
 
       setAdjustmentForm({ refDoc: '', customerId: null, customerName: '', reason: '', items: [], total: 0 });
-      await loadBillingData();
+      await Promise.all([loadBillingData(), loadAdjustmentsHistory()]);
     } catch (e: any) {
       toast({ variant: "destructive", title: "Error", description: e.message || "No se pudo registrar la nota." });
     } finally {
@@ -6180,6 +6819,16 @@ export default function BillingPage() {
             <TabsTrigger value="cotizacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
               <FileText size={14} /> Cotización
             </TabsTrigger>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setIsRoutineCountOpen(true)}
+              className="rounded-full px-3.5 h-8 font-bold text-xs border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 flex items-center gap-1.5 ml-1"
+              title="Conteo rutinario de revisión en Sala de Ventas (conectado a Toma Física de Logística)"
+            >
+              <ClipboardCheck size={14} /> Conteo Rutinario
+            </Button>
           </TabsList>
 
           {/* TAB VENTA (Responsive optimizado para Tablet y Desktop) */}
@@ -7518,11 +8167,20 @@ export default function BillingPage() {
                     }
 
                     return list.map((p: any) => {
-                      const totalQty = Number(p.quantity || 0);
-                      const whEntries =
+                      const restrictedWhObj = restrictedWarehouseId
+                        ? warehouses.find((w: any) => w.id === restrictedWarehouseId)
+                        : null;
+                      const restrictedWhName = restrictedWhObj?.name || null;
+                      const rawWhEntries =
                         p.bodegas && typeof p.bodegas === 'object'
                           ? Object.entries(p.bodegas as Record<string, number>)
                           : [];
+                      const whEntries = restrictedWhName
+                        ? rawWhEntries.filter(([name]) => name.toLowerCase() === restrictedWhName.toLowerCase())
+                        : rawWhEntries;
+                      const totalQty = restrictedWhName
+                        ? Number(whEntries[0]?.[1] ?? p.bodegas?.[restrictedWhName] ?? 0)
+                        : Number(p.quantity || 0);
                       return (
                         <div key={p.sku} className="px-5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-muted/30">
                           <div className="min-w-0">
@@ -8086,6 +8744,221 @@ export default function BillingPage() {
                     </button>
                 </form>
              </div>
+
+             {/* HISTORIAL COMPLETO DE NOTAS DE CRÉDITO (DTE-05) Y DÉBITO (DTE-06) */}
+             <div className="xl:col-span-12 bg-card border border-border rounded-[13px] shadow-sm overflow-hidden">
+               <div className="p-4 border-b border-border flex flex-wrap items-center justify-between gap-3 bg-muted/20">
+                 <div>
+                   <h3 className="text-sm font-black flex items-center gap-2 text-foreground">
+                     <History size={16} className="text-rose-500" /> Historial de Notas Emitidas (NC y ND)
+                   </h3>
+                   <p className="text-[11px] text-muted-foreground mt-0.5">
+                     Consulta, imprime en Hoja Carta (con QR Hacienda), descarga JSON DTE-05/06, envía/reenvía por correo o anula notas emitidas.
+                   </p>
+                 </div>
+                 <div className="flex flex-wrap items-center gap-2">
+                   <div className="bg-background border border-border rounded-full p-0.5 inline-flex gap-0.5">
+                     {([
+                       { id: 'ALL', label: `Todas (${adjustmentNotesHistory.length})` },
+                       { id: 'CREDITO', label: `NC (${adjustmentNotesHistory.filter((n) => n.noteType === 'CREDITO').length})` },
+                       { id: 'DEBITO', label: `ND (${adjustmentNotesHistory.filter((n) => n.noteType === 'DEBITO').length})` },
+                     ] as const).map((pill) => (
+                       <button
+                         key={pill.id}
+                         type="button"
+                         onClick={() => setAdjustmentHistoryFilter(pill.id)}
+                         className={`px-3 py-1 rounded-full text-[11px] font-bold transition-all ${
+                           adjustmentHistoryFilter === pill.id
+                             ? 'bg-indigo-600 text-white shadow-sm'
+                             : 'text-muted-foreground hover:text-foreground'
+                         }`}
+                       >
+                         {pill.label}
+                       </button>
+                     ))}
+                   </div>
+                   <div className="relative">
+                     <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                     <Input
+                       value={adjustmentHistorySearch}
+                       onChange={(e) => setAdjustmentHistorySearch(e.target.value)}
+                       placeholder="Buscar NC/ND, factura o cliente..."
+                       className="h-8 pl-8 w-52 text-xs rounded-xl bg-background"
+                     />
+                   </div>
+                   <Button
+                     type="button"
+                     size="sm"
+                     variant="outline"
+                     onClick={loadAdjustmentsHistory}
+                     disabled={loadingAdjustmentsHistory}
+                     className="h-8 rounded-xl text-xs font-bold gap-1"
+                   >
+                     <RefreshCw size={12} className={loadingAdjustmentsHistory ? 'animate-spin' : ''} /> Actualizar
+                   </Button>
+                 </div>
+               </div>
+
+               <div className="overflow-x-auto">
+                 <Table>
+                   <TableHeader className="bg-muted/30">
+                     <TableRow>
+                       <TableHead className="text-[10px] font-black uppercase px-4">Folio / Tipo</TableHead>
+                       <TableHead className="text-[10px] font-black uppercase">Fecha</TableHead>
+                       <TableHead className="text-[10px] font-black uppercase">Doc. Ref.</TableHead>
+                       <TableHead className="text-[10px] font-black uppercase">Cliente</TableHead>
+                       <TableHead className="text-right text-[10px] font-black uppercase">Total</TableHead>
+                       <TableHead className="text-center text-[10px] font-black uppercase">Estado</TableHead>
+                       <TableHead className="text-center text-[10px] font-black uppercase">Correo DTE</TableHead>
+                       <TableHead className="text-right text-[10px] font-black uppercase px-4">Acciones</TableHead>
+                     </TableRow>
+                   </TableHeader>
+                   <TableBody>
+                     {(() => {
+                       const q = adjustmentHistorySearch.trim().toLowerCase();
+                       const filtered = adjustmentNotesHistory.filter((n) => {
+                         if (adjustmentHistoryFilter !== 'ALL' && n.noteType !== adjustmentHistoryFilter) return false;
+                         if (!q) return true;
+                         return (
+                           String(n.docCode || '').toLowerCase().includes(q) ||
+                           String(n.ref_doc || '').toLowerCase().includes(q) ||
+                           String(n.customer_name || '').toLowerCase().includes(q) ||
+                           String(n.reason || '').toLowerCase().includes(q)
+                         );
+                       });
+
+                       if (loadingAdjustmentsHistory && filtered.length === 0) {
+                         return (
+                           <TableRow>
+                             <TableCell colSpan={8} className="text-center py-8 text-xs text-muted-foreground">
+                               <Loader2 className="animate-spin inline mr-2" size={14} /> Cargando historial de NC/ND...
+                             </TableCell>
+                           </TableRow>
+                         );
+                       }
+
+                       if (filtered.length === 0) {
+                         return (
+                           <TableRow>
+                             <TableCell colSpan={8} className="text-center py-10 text-xs text-muted-foreground italic">
+                               No hay notas de crédito o débito registradas con el filtro actual.
+                             </TableCell>
+                           </TableRow>
+                         );
+                       }
+
+                       return filtered.map((note) => {
+                         const isAnnulled = String(note.status || '').toUpperCase().includes('ANUL');
+                         const isDeb = note.noteType === 'DEBITO';
+                         return (
+                           <TableRow key={`${note.noteType}-${note.id}`} className={isAnnulled ? 'opacity-65 bg-rose-500/[0.03]' : ''}>
+                             <TableCell className="px-4 py-2.5">
+                               <div className="flex items-center gap-1.5">
+                                 <Badge
+                                   variant="outline"
+                                   className={`text-[9px] font-black px-1.5 py-0 ${
+                                     isDeb
+                                       ? 'border-amber-500/40 text-amber-700 dark:text-amber-300 bg-amber-500/10'
+                                       : 'border-rose-500/40 text-rose-700 dark:text-rose-300 bg-rose-500/10'
+                                   }`}
+                                 >
+                                   {isDeb ? 'ND-06' : 'NC-05'}
+                                 </Badge>
+                                 <span className="font-mono font-bold text-xs">{note.docCode}</span>
+                               </div>
+                             </TableCell>
+                             <TableCell className="text-[11px] font-mono text-muted-foreground whitespace-nowrap">
+                               {note.created_at ? new Date(note.created_at).toLocaleDateString('es-SV') : '—'}
+                             </TableCell>
+                             <TableCell className="font-mono text-[11px] font-bold">{note.ref_doc || '—'}</TableCell>
+                             <TableCell className="text-xs font-medium max-w-[200px] truncate" title={note.customer_name}>
+                               {note.customer_name || 'Consumidor Final'}
+                             </TableCell>
+                             <TableCell className={`text-right font-mono font-black text-xs ${isDeb ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                               ${Number(note.total || 0).toFixed(2)}
+                             </TableCell>
+                             <TableCell className="text-center">
+                               <Badge
+                                 className={`text-[9px] font-black uppercase ${
+                                   isAnnulled
+                                     ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
+                                     : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                                 }`}
+                               >
+                                 {isAnnulled ? 'ANULADA' : 'EMITIDA'}
+                               </Badge>
+                             </TableCell>
+                             <TableCell className="text-center">
+                               {note.emailSent ? (
+                                 <span
+                                   className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
+                                   title={`Enviado a ${note.emailSentTo || ''}${note.emailSentAt ? ` el ${new Date(note.emailSentAt).toLocaleString('es-SV')}` : ''}`}
+                                 >
+                                   <CheckCircle2 size={10} /> Enviado
+                                 </span>
+                               ) : (
+                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+                                   Sin enviar
+                                 </span>
+                               )}
+                             </TableCell>
+                             <TableCell className="px-4 py-2 text-right">
+                               <div className="flex items-center justify-end gap-1">
+                                 <Button
+                                   type="button"
+                                   size="icon"
+                                   variant="outline"
+                                   className="h-7 w-7 rounded-lg"
+                                   title="Ver / Imprimir Hoja Carta (PDF con QR Hacienda)"
+                                   onClick={() => handlePrintAdjustmentNote(note, 'letter')}
+                                 >
+                                   <Printer size={12} />
+                                 </Button>
+                                 <Button
+                                   type="button"
+                                   size="icon"
+                                   variant="outline"
+                                   className="h-7 w-7 rounded-lg border-indigo-500/30 text-indigo-600 dark:text-indigo-400"
+                                   title="Descargar JSON oficial DTE-05 / DTE-06"
+                                   onClick={() => handleDownloadAdjustmentJson(note)}
+                                 >
+                                   <Download size={12} />
+                                 </Button>
+                                 <Button
+                                   type="button"
+                                   size="icon"
+                                   variant="outline"
+                                   className="h-7 w-7 rounded-lg border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
+                                   title={note.emailSent ? 'Reenviar por correo (PDF + JSON)' : 'Enviar por correo (PDF + JSON)'}
+                                   onClick={() => handleOpenAdjustmentEmail(note)}
+                                 >
+                                   <Mail size={12} />
+                                 </Button>
+                                 <Button
+                                   type="button"
+                                   size="icon"
+                                   variant="outline"
+                                   disabled={isAnnulled}
+                                   className="h-7 w-7 rounded-lg border-rose-500/30 text-rose-600 dark:text-rose-400 disabled:opacity-40"
+                                   title={isAnnulled ? 'Nota ya anulada' : 'Anular / Invalidar Nota'}
+                                   onClick={() => {
+                                     setAnnullingAdjustmentNote(note);
+                                     setAnnulAdjustmentReason('');
+                                     setAnnulAdjustmentPin('');
+                                   }}
+                                 >
+                                   <Ban size={12} />
+                                 </Button>
+                               </div>
+                             </TableCell>
+                           </TableRow>
+                         );
+                       });
+                     })()}
+                   </TableBody>
+                 </Table>
+               </div>
+             </div>
           </TabsContent>
 
            {/* TAB HISTORIAL */}
@@ -8213,7 +9086,40 @@ export default function BillingPage() {
                       <TableCell className="font-medium text-[12px] text-slate-800 dark:text-white/80">{sale.customer}</TableCell>
                       <TableCell className="font-medium text-[11px] text-slate-600 dark:text-white/60">{sale.paymentMethod || 'Efectivo'}</TableCell>
                       <TableCell className="text-right font-bold text-[12px] text-slate-800 dark:text-white/90">${sale.total.toFixed(2)}</TableCell>
-                      <TableCell className="text-center"><Badge className={`text-[9px] uppercase tracking-wider ${sale.status === 'CANCELADA' ? 'bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400 border-rose-200 dark:border-rose-500/20' : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/20'}`}>{sale.status}</Badge></TableCell>
+                      <TableCell className="text-center">
+                        <div className="flex flex-col items-center gap-1">
+                          <Badge className={`text-[9px] uppercase tracking-wider ${sale.status === 'CANCELADA' ? 'bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400 border-rose-200 dark:border-rose-500/20' : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/20'}`}>
+                            {sale.status}
+                          </Badge>
+                          {sale.status !== 'CANCELADA' && (() => {
+                            const tDte = String(sale.docType || '').toUpperCase().includes('CCF') ? '03' : '01';
+                            const chk = checkDteInvalidationDeadline(tDte, sale.timestamp || sale.created_at || new Date().toISOString());
+                            if (!chk.allowed) {
+                              return (
+                                <span
+                                  className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20 whitespace-nowrap"
+                                  title={`${chk.ruleLabel} · Venció: ${chk.deadlineDate}. Usa NC o Evento de Retorno.`}
+                                >
+                                  Plazo vencido
+                                </span>
+                              );
+                            }
+                            const isUrgent = chk.remainingDays <= (tDte === '03' ? 3 : 7);
+                            return (
+                              <span
+                                className={`inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full border whitespace-nowrap ${
+                                  isUrgent
+                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                                    : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                                }`}
+                                title={`${chk.ruleLabel} · Límite legal: ${chk.deadlineDate}`}
+                              >
+                                <Clock size={9} /> {chk.remainingDays === 0 ? 'Vence hoy' : `Anulable: ${chk.remainingDays}d`}
+                              </span>
+                            );
+                          })()}
+                        </div>
+                      </TableCell>
                       <TableCell className="text-center">
                         <div className="flex items-center justify-center gap-1">
                           <Button 
@@ -9921,24 +10827,120 @@ export default function BillingPage() {
 
                     {/* Buscador rápido de clientes en Créditos y Abonos + Coincidencias con Barra de Consumo */}
                     <div className="space-y-2.5">
-                      <div className="relative">
-                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                        <Input
-                          value={creditSearchTerm}
-                          onChange={e => setCreditSearchTerm(e.target.value)}
-                          placeholder="Buscar cliente por nombre/NIT o número de factura al crédito..."
-                          className="pl-9 h-9 text-xs rounded-xl bg-background"
-                        />
-                        {creditSearchTerm && (
-                          <button
-                            type="button"
-                            onClick={() => setCreditSearchTerm('')}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                          >
-                            <X size={13} />
-                          </button>
-                        )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative flex-1 min-w-[220px]">
+                          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                          <Input
+                            value={creditSearchTerm}
+                            onChange={e => setCreditSearchTerm(e.target.value)}
+                            placeholder="Buscar cliente por nombre/NIT o número de factura al crédito..."
+                            className="pl-9 h-9 text-xs rounded-xl bg-background"
+                          />
+                          {creditSearchTerm && (
+                            <button
+                              type="button"
+                              onClick={() => setCreditSearchTerm('')}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                            >
+                              <X size={13} />
+                            </button>
+                          )}
+                        </div>
+                        <div className="bg-muted/50 border border-border rounded-full p-0.5 inline-flex gap-0.5 shrink-0">
+                          {([
+                            { id: 'ALL', label: 'Todos' },
+                            { id: 'OVERDUE', label: 'Con Mora' },
+                            { id: 'CURRENT', label: 'Vigentes' },
+                          ] as const).map((pill) => (
+                            <button
+                              key={pill.id}
+                              type="button"
+                              onClick={() => setCreditStatusFilter(pill.id)}
+                              className={`px-3 py-1 rounded-full text-[11px] font-bold transition-all ${
+                                creditStatusFilter === pill.id
+                                  ? pill.id === 'OVERDUE'
+                                    ? 'bg-rose-600 text-white shadow-sm'
+                                    : 'bg-indigo-600 text-white shadow-sm'
+                                  : 'text-muted-foreground hover:text-foreground'
+                              }`}
+                            >
+                              {pill.label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
+
+                      {/* Resumen rápido de clientes con saldo (ordenados de deuda más antigua a más nueva) */}
+                      {!creditSearchTerm.trim() && (() => {
+                        const creditOpen = (salesAll || []).filter((s: any) => s.paymentMethod === 'Credito' && s.status === 'PENDIENTE');
+                        const byClient = new Map<string, { name: string; balance: number; count: number; oldestMs: number; hasOverdue: boolean; maxDaysOverdue: number }>();
+                        creditOpen.forEach((s: any) => {
+                          const name = String(s.customer || 'Cliente').trim();
+                          const key = name.toLowerCase();
+                          const ab = (journalPayments || [])
+                            .filter((j: any) => {
+                              const d = String(j.description || '');
+                              return !d.toUpperCase().includes('CIERRE DIARIO DE CAJA') && d.includes(`[${s.correlative}]`);
+                            })
+                            .reduce((sum: number, j: any) => sum + (parseFloat(j.amount) || 0), 0);
+                          const bal = Math.max(0, Number(s.total || 0) - ab);
+                          if (bal <= 0.01) return;
+                          const custObj = (customers || []).find((c: any) => String(c.name || '').trim().toLowerCase() === key);
+                          const saleMs = new Date(s.timestamp || Date.now()).getTime();
+                          const daysTerm = Number(custObj?.credit_days || 30);
+                          const dueMs = saleMs + daysTerm * 86400000;
+                          const daysOverdue = Math.floor((Date.now() - dueMs) / 86400000);
+                          const cur = byClient.get(key) || { name, balance: 0, count: 0, oldestMs: saleMs, hasOverdue: false, maxDaysOverdue: 0 };
+                          cur.balance += bal;
+                          cur.count += 1;
+                          cur.oldestMs = Math.min(cur.oldestMs, saleMs);
+                          if (daysOverdue > 0) {
+                            cur.hasOverdue = true;
+                            cur.maxDaysOverdue = Math.max(cur.maxDaysOverdue, daysOverdue);
+                          }
+                          byClient.set(key, cur);
+                        });
+                        const list = Array.from(byClient.values())
+                          .filter((c) => {
+                            if (creditStatusFilter === 'OVERDUE') return c.hasOverdue;
+                            if (creditStatusFilter === 'CURRENT') return !c.hasOverdue;
+                            return true;
+                          })
+                          .sort((a, b) => a.oldestMs - b.oldestMs)
+                          .slice(0, 6);
+                        if (list.length === 0) return null;
+                        return (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                            {list.map((c) => (
+                              <button
+                                key={c.name}
+                                type="button"
+                                onClick={() => setCreditSearchTerm(c.name)}
+                                className={`text-left p-2.5 rounded-xl border transition-all hover:shadow-sm ${
+                                  c.hasOverdue
+                                    ? 'border-rose-500/35 bg-rose-500/[0.06] hover:border-rose-500/60'
+                                    : 'border-border bg-background hover:border-indigo-500/40'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-black truncate text-foreground">{c.name}</span>
+                                  {c.hasOverdue && (
+                                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-rose-600 text-white shrink-0">
+                                      {c.maxDaysOverdue}d mora
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center justify-between mt-1 text-[10px]">
+                                  <span className="text-muted-foreground">{c.count} doc. pend.</span>
+                                  <span className={`font-mono font-black ${c.hasOverdue ? 'text-rose-600 dark:text-rose-400' : 'text-foreground'}`}>
+                                    ${c.balance.toFixed(2)}
+                                  </span>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
 
                       {creditSearchTerm.trim().length >= 1 && (() => {
                         const q = creditSearchTerm.trim().toLowerCase();
@@ -10072,13 +11074,27 @@ export default function BillingPage() {
                           {(() => {
                             const filteredCredits = (salesAll || []).filter(s => {
                               if (s.paymentMethod !== 'Credito' || s.status !== 'PENDIENTE') return false;
+                              const custObj = (customers || []).find(
+                                (c: any) =>
+                                  c.id === s.customerId ||
+                                  String(c.name || '').trim().toLowerCase() === String(s.customer || '').trim().toLowerCase()
+                              );
+                              if (creditStatusFilter !== 'ALL') {
+                                const daysTerm = Number(custObj?.credit_days || 30);
+                                const dueMs = new Date(s.timestamp || Date.now()).getTime() + daysTerm * 86400000;
+                                const isOverdue = Date.now() > dueMs;
+                                if (creditStatusFilter === 'OVERDUE' && !isOverdue) return false;
+                                if (creditStatusFilter === 'CURRENT' && isOverdue) return false;
+                              }
                               if (!creditSearchTerm.trim()) return true;
                               const q = creditSearchTerm.trim().toLowerCase();
                               return (
                                 String(s.customer || '').toLowerCase().includes(q) ||
-                                String(s.correlative || '').toLowerCase().includes(q)
+                                String(s.correlative || '').toLowerCase().includes(q) ||
+                                String(custObj?.nit || '').toLowerCase().includes(q) ||
+                                String(custObj?.nrc || '').toLowerCase().includes(q)
                               );
-                            });
+                            }).sort((a, b) => new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime());
 
                             if (filteredCredits.length === 0) {
                               return (
@@ -11901,6 +12917,136 @@ export default function BillingPage() {
               </div>
             )}
           </ScrollArea>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal de Conteo Rutinario en POS (reutiliza DailyPhysicalCountPanel / physical-count.ts) */}
+      <Dialog open={isRoutineCountOpen} onOpenChange={setIsRoutineCountOpen}>
+        <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto rounded-2xl p-4 sm:p-6">
+          <DialogHeader className="pb-2 border-b border-border">
+            <DialogTitle className="text-base font-black flex items-center gap-2">
+              <ClipboardCheck size={18} className="text-emerald-600" /> Conteo Rutinario de Revisión — POS / Sala de Ventas
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Conectado directamente al historial oficial de Toma Física de Logística. Los cajeros realizan conteo de revisión (sin alterar inventario salvo autorización con PIN).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="pt-2">
+            <DailyPhysicalCountPanel
+              warehouses={warehouses}
+              restrictedWarehouseId={!isUserAdmin && assignedWarehouseId ? assignedWarehouseId : activeWarehouse?.id || null}
+              defaultWarehouseName={activeWarehouse?.name}
+              categories={routineCountCategories}
+              isBlindCountMode={!isUserAdmin}
+              userEmail={user?.email}
+              onStockAdjusted={() => {
+                loadBillingData();
+              }}
+            />
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal para Enviar / Reenviar Nota de Crédito o Débito por Correo (PDF + JSON DTE) */}
+      <Dialog open={Boolean(emailingAdjustmentNote)} onOpenChange={(o) => { if (!o) setEmailingAdjustmentNote(null); }}>
+        <DialogContent className="max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black flex items-center gap-2">
+              <Mail size={16} className="text-emerald-600" />
+              {emailingAdjustmentNote?.emailSent ? 'Reenviar' : 'Enviar'} {emailingAdjustmentNote?.noteType === 'DEBITO' ? 'Nota de Débito' : 'Nota de Crédito'} por Correo
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Folio: <strong className="font-mono text-foreground">{emailingAdjustmentNote?.docCode}</strong> · Cliente: <strong className="text-foreground">{emailingAdjustmentNote?.customer_name}</strong> · Total: <strong className="font-mono text-foreground">${Number(emailingAdjustmentNote?.total || 0).toFixed(2)}</strong>
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold">Correo destinatario *</Label>
+              <Input
+                type="email"
+                value={adjustmentEmailTo}
+                onChange={(e) => setAdjustmentEmailTo(e.target.value)}
+                placeholder="cliente@empresa.com"
+                className="h-9 text-xs rounded-xl"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold">Mensaje adicional (opcional)</Label>
+              <Textarea
+                rows={2}
+                value={adjustmentEmailCustomNote}
+                onChange={(e) => setAdjustmentEmailCustomNote(e.target.value)}
+                placeholder="Adjuntamos representación gráfica PDF y archivo JSON DTE..."
+                className="text-xs rounded-xl"
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" className="rounded-xl text-xs" onClick={() => setEmailingAdjustmentNote(null)}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              disabled={sendingAdjustmentEmail}
+              onClick={handleConfirmSendAdjustmentEmail}
+              className="rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+            >
+              {sendingAdjustmentEmail ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+              Enviar PDF + JSON
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal para Anular / Invalidar Nota de Crédito o Débito */}
+      <Dialog open={Boolean(annullingAdjustmentNote)} onOpenChange={(o) => { if (!o) setAnnullingAdjustmentNote(null); }}>
+        <DialogContent className="max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black text-rose-600 dark:text-rose-400 flex items-center gap-2">
+              <Ban size={16} /> Anular {annullingAdjustmentNote?.noteType === 'DEBITO' ? 'Nota de Débito' : 'Nota de Crédito'}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Folio: <strong className="font-mono text-foreground">{annullingAdjustmentNote?.docCode}</strong> · Ref: <strong className="font-mono">{annullingAdjustmentNote?.ref_doc}</strong> · Total: <strong className="font-mono">${Number(annullingAdjustmentNote?.total || 0).toFixed(2)}</strong>. Se revertirá el inventario/Kárdex y el ajuste CXC.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold">Motivo de anulación *</Label>
+              <Textarea
+                rows={3}
+                value={annulAdjustmentReason}
+                onChange={(e) => setAnnulAdjustmentReason(e.target.value)}
+                placeholder="Describe por qué se invalida esta nota..."
+                className="text-xs rounded-xl"
+              />
+            </div>
+            {!isUserAdmin && (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold">PIN de Encargado / Admin *</Label>
+                <Input
+                  type="password"
+                  value={annulAdjustmentPin}
+                  onChange={(e) => setAnnulAdjustmentPin(e.target.value)}
+                  placeholder="Ingresa el PIN de autorización"
+                  className="h-9 text-xs rounded-xl font-mono"
+                />
+              </div>
+            )}
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" className="rounded-xl text-xs" onClick={() => setAnnullingAdjustmentNote(null)}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              disabled={annullingAdjustmentLoading}
+              onClick={handleConfirmAnnulAdjustment}
+              className="rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white gap-1.5"
+            >
+              {annullingAdjustmentLoading ? <Loader2 size={13} className="animate-spin" /> : <Ban size={13} />}
+              Confirmar Anulación
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
