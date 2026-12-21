@@ -206,31 +206,70 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
 
   useEffect(() => {
     let mounted = true;
+    let authEventReceived = false;
 
-    // Safety timeout: si Supabase Auth tarda más de 5 segundos en responder, desbloquear loading
+    // Safety timeout: si Supabase Auth tarda más de 6 segundos en responder, desbloquear loading SIN borrar una sesión válida
     const timeoutId = setTimeout(() => {
-      if (mounted && loading) {
+      if (mounted && !authEventReceived) {
         console.warn("Supabase Auth tardó en responder. Desbloqueando estado de carga...");
         setLoading(false);
       }
-    }, 5000);
+    }, 6000);
 
-    // Obtener sesión inicial con protección contra cuelgues
+    // Obtener sesión inicial sin sobrescribir jamás una sesión ya entregada por onAuthStateChange
     Promise.race([
-      supabase.auth.getSession(),
-      new Promise<{ data: { session: null } }>((resolve) => setTimeout(() => resolve({ data: { session: null } }), 4500))
-    ]).then(({ data: { session } }) => {
-      clearTimeout(timeoutId);
-      if (mounted) handleSession(session);
-    }).catch(err => {
-      console.error("Error al obtener sesión de Supabase:", err);
-      clearTimeout(timeoutId);
-      if (mounted) setLoading(false);
-    });
+      supabase.auth.getSession().then((res) => ({ timedOut: false as const, session: res.data?.session || null })),
+      new Promise<{ timedOut: true; session: null }>((resolve) =>
+        setTimeout(() => resolve({ timedOut: true, session: null }), 5500)
+      ),
+    ])
+      .then(async (result) => {
+        clearTimeout(timeoutId);
+        if (!mounted) return;
+        if (result.timedOut) {
+          if (!authEventReceived) {
+            try {
+              const { data } = await supabase.auth.getUser();
+              if (mounted && data?.user) {
+                authEventReceived = true;
+                handleSession({ user: data.user });
+                return;
+              }
+            } catch {}
+            if (mounted && !authEventReceived) setLoading(false);
+          }
+          return;
+        }
+        if (!result.session && authEventReceived) {
+          return;
+        }
+        if (!result.session && !authEventReceived) {
+          try {
+            const { data } = await supabase.auth.getUser();
+            if (mounted && data?.user) {
+              authEventReceived = true;
+              handleSession({ user: data.user });
+              return;
+            }
+          } catch {}
+        }
+        handleSession(result.session);
+      })
+      .catch((err) => {
+        console.error("Error al obtener sesión de Supabase:", err);
+        clearTimeout(timeoutId);
+        if (mounted && !authEventReceived) setLoading(false);
+      });
 
     // Escuchar cambios de autenticación
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      if (mounted) handleSession(session);
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (!mounted) return;
+      if (session?.user) {
+        authEventReceived = true;
+      } else if (event === 'SIGNED_OUT') {
+        authEventReceived = false;
+      }
+      handleSession(session);
     });
 
     async function handleSession(session: any) {
