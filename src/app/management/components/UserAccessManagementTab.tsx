@@ -93,6 +93,7 @@ export const MODULE_CATALOG: ModuleDefinition[] = [
     tabs: [
       { id: 'compras', name: 'Registro de Compras DTE' },
       { id: 'ordenes', name: 'Órdenes de Compra' },
+      { id: 'bandeja_dte', name: 'Bandeja DTE Proveedores' },
       { id: 'credito', name: 'Notas de Crédito Proveedores (DTE-05)' },
       { id: 'mappings', name: 'Mapeo de Códigos (Excel/JSON)' },
       { id: 'historial', name: 'Historial de Compras y Pedidos' },
@@ -108,8 +109,18 @@ export const MODULE_CATALOG: ModuleDefinition[] = [
       { id: 'produccion', name: '4. Producción & Fórmulas (BOM)' },
       { id: 'traslados', name: '5. Traslados entre Bodegas' },
       { id: 'kardex-valued', name: '6. Kardex (Existencias / Valorizado)' },
+      { id: 'hoja-pedido', name: '7. Hoja de Pedido (Bodega)' },
+      { id: 'descargos-dte', name: '8. Descargos DTE Externos (JSON)' },
       { id: 'ver_costos_precios', name: '🔐 Permiso: Ver y Editar Costos / Precios PVP' },
       { id: 'aprobar_ajustes', name: '🔐 Permiso: Aprobar Toma Física / Ajustes' },
+    ]
+  },
+  {
+    id: 'directorio',
+    name: 'Directorio Comercial',
+    tabs: [
+      { id: 'clientes', name: 'Directorio de Clientes' },
+      { id: 'proveedores', name: 'Directorio de Proveedores' },
     ]
   },
   {
@@ -122,6 +133,7 @@ export const MODULE_CATALOG: ModuleDefinition[] = [
       { id: 'libros_iva', name: 'Libros IVA (Compras, CF, CCF)' },
       { id: 'mh_forms', name: 'Formularios MH (F07, F14, F987)' },
       { id: 'tributario', name: 'Resumen Tributario' },
+      { id: 'sandbox_mh', name: 'Centro DTE / Hacienda MH' },
       { id: 'caja-chica', name: 'Caja Chica' },
       { id: 'pnl', name: 'Estado PnL & Balance' },
     ]
@@ -137,13 +149,21 @@ export const MODULE_CATALOG: ModuleDefinition[] = [
     ]
   },
   {
+    id: 'institutional',
+    name: 'Institucional y Proyectos',
+    tabs: [
+      { id: 'licitaciones', name: 'Órdenes de Compra / Licitaciones' },
+      { id: 'remisiones', name: 'Notas de Remisión y Entregas' },
+    ]
+  },
+  {
     id: 'crm',
-    name: 'CRM & Directorio Comercial',
+    name: 'CRM Comercial y Rutas',
     tabs: [
       { id: 'clientes', name: 'Clientes y Contribuyentes' },
       { id: 'proveedores', name: 'Directorio de Proveedores' },
       { id: 'cotizaciones', name: 'Cotizaciones & Oportunidades' },
-      { id: 'seguimiento', name: 'Embudo Comercial & Pipeline' },
+      { id: 'seguimiento', name: 'Embudo Comercial & Rutas Moto' },
     ]
   },
   {

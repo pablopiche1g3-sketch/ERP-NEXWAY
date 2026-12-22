@@ -13,6 +13,7 @@ import {
   EyeOff,
   KeyRound,
   Laptop,
+  Layers,
   Loader2,
   PauseCircle,
   PlayCircle,
@@ -21,6 +22,7 @@ import {
   RotateCcw,
   Save,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Users,
 } from 'lucide-react';
@@ -63,6 +65,8 @@ import {
   TenantPlanStatus,
   TenantWithPlanAndUsage,
 } from '@/lib/tenant-plans';
+import ModuleVisibilitySettingsCard from '@/app/management/components/ModuleVisibilitySettingsCard';
+import SuperAdminUsersPermissionsPanel from './components/SuperAdminUsersPermissionsPanel';
 
 interface EditFormState {
   id?: string;
@@ -136,9 +140,10 @@ export default function SuperAdminPage() {
   const [saving, setSaving] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
-  // Modal crear/editar
+  // Modal crear/editar y pestaña activa de Consola Super Admin
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<EditFormState>(buildNewTenantForm('COMERCIAL'));
+  const [activeSection, setActiveSection] = useState<'tenants' | 'visibility' | 'users'>('tenants');
 
   const getAccessToken = async () => {
     const { data } = await supabase.auth.getSession();
@@ -565,7 +570,46 @@ export default function SuperAdminPage() {
         </Card>
       </div>
 
+      {/* Navegación principal de Super Admin */}
+      <div className="flex flex-wrap items-center gap-2 bg-card border border-border p-1.5 rounded-2xl w-fit shadow-sm">
+        <Button
+          type="button"
+          size="sm"
+          variant={activeSection === 'tenants' ? 'default' : 'ghost'}
+          onClick={() => setActiveSection('tenants')}
+          className="rounded-xl h-9 text-xs font-bold gap-1.5"
+        >
+          <Building2 className="h-3.5 w-3.5" />
+          1. Empresas y Planes
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={activeSection === 'visibility' ? 'default' : 'ghost'}
+          onClick={() => setActiveSection('visibility')}
+          className="rounded-xl h-9 text-xs font-bold gap-1.5"
+        >
+          <Layers className="h-3.5 w-3.5" />
+          2. Módulos, Pestañas y Subpestañas
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={activeSection === 'users' ? 'default' : 'ghost'}
+          onClick={() => setActiveSection('users')}
+          className="rounded-xl h-9 text-xs font-bold gap-1.5"
+        >
+          <Users className="h-3.5 w-3.5" />
+          3. Usuarios Limitados y Permisos
+        </Button>
+      </div>
+
+      {activeSection === 'visibility' && <ModuleVisibilitySettingsCard />}
+
+      {activeSection === 'users' && <SuperAdminUsersPermissionsPanel />}
+
       {/* Tabla de Empresas */}
+      {activeSection === 'tenants' && (
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="text-base">Empresas, Planes y Consumo en Tiempo Real</CardTitle>
@@ -768,6 +812,7 @@ export default function SuperAdminPage() {
           </div>
         </CardContent>
       </Card>
+      )}
 
       {/* Modal de Edición / Creación de Empresa y Plan */}
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>
@@ -980,6 +1025,40 @@ export default function SuperAdminPage() {
                     />
                   </div>
                 ))}
+              </div>
+
+              <div className="pt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-muted-foreground">
+                  ¿Necesitas desglosar pestañas, subpestañas o ver qué usuarios quedan limitados?
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setModalOpen(false);
+                      setActiveSection('visibility');
+                    }}
+                    className="h-7 text-[11px] font-bold rounded-lg gap-1"
+                  >
+                    <Sliders className="h-3 w-3" />
+                    Desglosar Pestañas
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setModalOpen(false);
+                      setActiveSection('users');
+                    }}
+                    className="h-7 text-[11px] font-bold rounded-lg gap-1"
+                  >
+                    <Users className="h-3 w-3" />
+                    Ver Usuarios Limitados
+                  </Button>
+                </div>
               </div>
             </div>
 
