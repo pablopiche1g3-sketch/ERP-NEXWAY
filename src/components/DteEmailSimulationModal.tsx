@@ -35,7 +35,13 @@ import { supabase } from '@/supabase/client';
 import { getAuthHeadersClient, sendDocumentEmailClient } from '@/lib/mail/client-mail';
 import type { TenantMailConfig } from '@/lib/mail/mail-service';
 import { buildNumeroControl, generateUuidV4Upper, type DteTransmissionRecord } from '@/lib/hacienda-sandbox';
-import { buildInvoiceDocumentHtml } from '@/lib/print-engine';
+import {
+  buildCreditNoteDocumentHtml,
+  buildInvoiceDocumentHtml,
+  loadPrintBranding,
+  printHtmlDocument,
+  type PrintBranding,
+} from '@/lib/print-engine';
 
 export interface DteEmailSalePayload {
   correlative: string;
@@ -91,6 +97,7 @@ export function DteEmailSimulationModal({
   const [mailConfig, setMailConfig] = useState<TenantMailConfig | null>(null);
   const [companyProfile, setCompanyProfile] = useState<Record<string, any>>({});
   const [sandboxTx, setSandboxTx] = useState<DteTransmissionRecord | null>(null);
+  const [printBranding, setPrintBranding] = useState<PrintBranding | null>(null);
   const [loadingTx, setLoadingTx] = useState(false);
   const [fallbackCodGen, setFallbackCodGen] = useState<string>('');
   const [lastPdfBase64, setLastPdfBase64] = useState<string | null>(null);
@@ -151,6 +158,12 @@ export function DteEmailSimulationModal({
       setFallbackCodGen(saleData.codigoGeneracion || generateUuidV4Upper());
       setActiveTab('preview');
       setLoadingTx(!saleData.codigoGeneracion);
+
+      const upperDoc = String(saleData.docType || '').toUpperCase();
+      const targetPrintArea = upperDoc.includes('NC') || upperDoc.includes('ND') ? 'credit_notes' : 'billing';
+      loadPrintBranding(targetPrintArea)
+        .then((b) => setPrintBranding(b))
+        .catch(() => setPrintBranding(null));
 
       getAuthHeadersClient()
         .then((headers) => fetch('/api/mail/config', { cache: 'no-store', headers }))
@@ -466,20 +479,61 @@ export function DteEmailSimulationModal({
     });
   };
 
-  const handlePrintPdf = () => {
-    const printWin = window.open('', '_blank');
-    if (!printWin) return;
-    const html = buildInvoiceDocumentHtml({
-      branding: {
-        companyName: activeCompanyName,
-        legalName: activeLegalName,
-        nit: activeNit,
-        nrc: activeNrc,
-        giro: activeActividad,
-        address: activeDireccion,
-        phone: activeTelefono,
-        email: activeCorreo,
-      } as any,
+  const resolvedPreviewHtml = React.useMemo(() => {
+    const mergedBranding: PrintBranding = {
+      companyName: printBranding?.companyName || activeCompanyName,
+      razonSocial: printBranding?.razonSocial || activeLegalName,
+      slogan: printBranding?.slogan || '',
+      nit: printBranding?.nit || activeNit,
+      nrc: printBranding?.nrc || activeNrc,
+      codActividad: printBranding?.codActividad || '46900',
+      actividadEconomica: printBranding?.actividadEconomica || activeActividad,
+      address: printBranding?.address || activeDireccion,
+      phone: printBranding?.phone || activeTelefono,
+      email: printBranding?.email || activeCorreo,
+      logoUrl: printBranding?.logoUrl || mailConfig?.logo_url || '',
+      showLogo: printBranding?.showLogo ?? Boolean(printBranding?.logoUrl || mailConfig?.logo_url),
+      showSignatureFields: printBranding?.showSignatureFields ?? true,
+      accentColor: printBranding?.accentColor || mailConfig?.accent_color || '#1e3a8a',
+      termsConditions: printBranding?.termsConditions || '',
+      visualTemplate: printBranding?.visualTemplate,
+    };
+
+    const upperDoc = String(saleData.docType || '').toUpperCase();
+    const isCreditOrDebitNote = upperDoc.includes('NC') || upperDoc.includes('ND');
+
+    if (isCreditOrDebitNote) {
+      return buildCreditNoteDocumentHtml({
+        branding: mergedBranding,
+        docCode: saleData.correlative,
+        noteType: upperDoc.includes('ND') ? 'DEBITO' : 'CREDITO',
+        refDoc: String(saleData.dteJson?.documentoRelacionado?.[0]?.numeroDocumento || saleData.correlative),
+        reason: customNote || 'Ajuste / Devolución sobre documento tributario electrónico',
+        customerName: saleData.customerName || 'Consumidor Final',
+        customerNit: saleData.customerNit,
+        customerNrc: saleData.customerNrc,
+        customerAddress: saleData.customerAddress,
+        customerPhone: saleData.customerPhone,
+        customerEmail: recipientEmail || saleData.customerEmail,
+        dateStr: fechaEmision,
+        items: (saleData.items || []).map((it) => ({
+          sku: it.sku,
+          name: it.name,
+          quantity: Number(it.quantity || 1),
+          price: Number(it.price || 0),
+        })),
+        total: saleData.total,
+        paperSize: 'letter',
+        codGeneracion: codigoGeneracion,
+        numeroControl,
+        selloRecepcion,
+        ambiente: activeAmbiente,
+        issuerActivity: activeActividad,
+      });
+    }
+
+    return buildInvoiceDocumentHtml({
+      branding: mergedBranding,
       paperSize: 'letter',
       correlative: saleData.correlative,
       docType: saleData.docType,
@@ -487,17 +541,41 @@ export function DteEmailSimulationModal({
       customerName: saleData.customerName || 'Consumidor Final',
       customerNit: saleData.customerNit,
       customerNrc: saleData.customerNrc,
+      customerGiro: saleData.customerGiro,
+      customerAddress: saleData.customerAddress,
+      customerPhone: saleData.customerPhone,
+      customerEmail: recipientEmail || saleData.customerEmail,
       paymentMethod: saleData.paymentMethod || 'Contado',
       items: saleData.items || [],
       total: saleData.total,
       codigoGeneracion,
       numeroControl,
       selloRecepcion,
-      ambiente: sandboxTx?.ambiente || '00',
+      ambiente: activeAmbiente,
     });
-    printWin.document.write(html);
-    printWin.document.write('<script>window.onload = function() { setTimeout(function(){ window.print(); }, 250); };</script>');
-    printWin.document.close();
+  }, [
+    printBranding,
+    activeCompanyName,
+    activeLegalName,
+    activeNit,
+    activeNrc,
+    activeActividad,
+    activeDireccion,
+    activeTelefono,
+    activeCorreo,
+    mailConfig,
+    saleData,
+    fechaEmision,
+    recipientEmail,
+    codigoGeneracion,
+    numeroControl,
+    selloRecepcion,
+    activeAmbiente,
+    customNote,
+  ]);
+
+  const handlePrintPdf = () => {
+    printHtmlDocument(resolvedPreviewHtml, `DTE ${saleData.correlative}`);
   };
 
   return (
@@ -651,255 +729,21 @@ export function DteEmailSimulationModal({
                   </div>
                 </div>
 
-                {/* Hoja Oficial Ministerio de Hacienda Ver. 2 */}
-                <div className="p-3 sm:p-5 overflow-x-auto">
-                  <div className="bg-white text-slate-900 border border-slate-500 rounded-2xl p-4 sm:p-6 min-w-[660px] shadow-sm space-y-3 text-[10px]">
-                    {/* Versión y Títulos */}
-                    <div className="flex justify-end text-[9px] font-semibold text-slate-700">Ver. 2</div>
-                    <div className="text-center -mt-2 space-y-0.5">
-                      <div className="text-[11px] font-bold tracking-wide uppercase">DOCUMENTO TRIBUTARIO ELECTRÓNICO</div>
-                      <div className="text-[11px] font-bold uppercase">
-                        {isCcf
-                          ? 'COMPROBANTE DE CRÉDITO FISCAL'
-                          : String(saleData.docType || '').toUpperCase().includes('NC')
-                          ? 'NOTA DE CRÉDITO'
-                          : String(saleData.docType || '').toUpperCase().includes('FSE')
-                          ? 'FACTURA DE SUJETO EXCLUIDO'
-                          : 'FACTURA'}
-                      </div>
-                    </div>
-
-                    {/* Encabezado 3 Columnas: Códigos MH + QR Real + Modelo/Fecha */}
-                    <div className="grid grid-cols-[1fr_76px_1fr] gap-2 items-center pt-1">
-                      <div className="space-y-0.5 text-[9px] leading-snug">
-                        <div>
-                          <span className="font-semibold">Código de Generación:</span>{' '}
-                          <span className="font-mono">{codigoGeneracion}</span>
-                        </div>
-                        <div>
-                          <span className="font-semibold">Número de Control:</span>{' '}
-                          <span className="font-mono">{numeroControl}</span>
-                        </div>
-                        <div className="truncate" title={selloRecepcion}>
-                          <span className="font-semibold">Sello de Recepción:</span>{' '}
-                          <span className="font-mono">{selloRecepcion}</span>
-                        </div>
-                      </div>
-                      <div className="flex justify-center">
-                        <img
-                          src={qrPreviewUrl}
-                          alt="QR Ministerio de Hacienda"
-                          className="w-[72px] h-[72px] border border-slate-300 bg-white p-0.5"
-                        />
-                      </div>
-                      <div className="space-y-0.5 text-[9px] leading-snug text-right">
-                        <div>
-                          <span className="font-semibold">Modelo de Facturación:</span> Previo
-                        </div>
-                        <div>
-                          <span className="font-semibold">Tipo de Transmisión:</span> Normal
-                        </div>
-                        <div>
-                          <span className="font-semibold">Fecha y Hora de Generación:</span>{' '}
-                          <span className="font-mono">{fechaEmision}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Cajas EMISOR y RECEPTOR */}
-                    <div className="grid grid-cols-2 gap-3 pt-1">
-                      <div>
-                        <div className="text-center font-bold text-[9.5px] uppercase mb-1">EMISOR</div>
-                        <div className="border border-slate-500 rounded-xl p-2.5 space-y-0.5 text-[9px] leading-snug">
-                          <div><span className="font-semibold">Nombre:</span> {activeLegalName}</div>
-                          <div><span className="font-semibold">NIT:</span> <span className="font-mono">{activeNit}</span></div>
-                          <div><span className="font-semibold">NRC:</span> <span className="font-mono">{activeNrc}</span></div>
-                          <div><span className="font-semibold">Actividad económica:</span> {activeActividad}</div>
-                          <div><span className="font-semibold">Dirección:</span> {activeDireccion}</div>
-                          <div><span className="font-semibold">Teléfono:</span> {activeTelefono}</div>
-                          <div><span className="font-semibold">Correo electrónico:</span> {activeCorreo}</div>
-                          <div><span className="font-semibold">Nombre Comercial:</span> {activeCompanyName}</div>
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-center font-bold text-[9.5px] uppercase mb-1">RECEPTOR</div>
-                        <div className="border border-slate-500 rounded-xl p-2.5 space-y-0.5 text-[9px] leading-snug h-[calc(100%-20px)]">
-                          <div><span className="font-semibold">Nombre:</span> {saleData.customerName || 'Consumidor Final'}</div>
-                          <div><span className="font-semibold">NIT:</span> <span className="font-mono">{saleData.customerNit || '-'}</span></div>
-                          <div><span className="font-semibold">NRC:</span> <span className="font-mono">{saleData.customerNrc || '-'}</span></div>
-                          <div><span className="font-semibold">Actividad económica:</span> -</div>
-                          <div><span className="font-semibold">Dirección:</span> -</div>
-                          <div><span className="font-semibold">Teléfono:</span> -</div>
-                          <div><span className="font-semibold">Correo electrónico:</span> {recipientEmail || '-'}</div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Banda 1: Venta por cuenta de terceros */}
-                    <div className="space-y-0.5">
-                      <div className="text-center font-bold text-[8.5px] uppercase">VENTA POR CUENTA DE TERCEROS</div>
-                      <div className="border border-slate-500 rounded-lg px-4 py-1 flex justify-between text-[8.5px]">
-                        <span><strong>NIT:</strong> -</span>
-                        <span><strong>Nombre del Tercero:</strong> -</span>
-                      </div>
-                    </div>
-
-                    {/* Banda 2: Documentos Relacionados */}
-                    <div className="space-y-0.5">
-                      <div className="text-center font-bold text-[8.5px] uppercase">DOCUMENTOS RELACIONADOS</div>
-                      <table className="w-full border-collapse border border-slate-500 text-[8.5px] text-center">
-                        <thead>
-                          <tr className="bg-slate-50">
-                            <th className="border border-slate-400 py-0.5 font-semibold">Tipo de Documento</th>
-                            <th className="border border-slate-400 py-0.5 font-semibold">N° de Documento</th>
-                            <th className="border border-slate-400 py-0.5 font-semibold">Fecha de Documento</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr>
-                            <td className="border border-slate-400 py-0.5">-</td>
-                            <td className="border border-slate-400 py-0.5">-</td>
-                            <td className="border border-slate-400 py-0.5">-</td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {/* Banda 3: Otros Documentos Asociados */}
-                    <div className="space-y-0.5">
-                      <div className="text-center font-bold text-[8.5px] uppercase">OTROS DOCUMENTOS ASOCIADOS</div>
-                      <table className="w-full border-collapse border border-slate-500 text-[8.5px] text-center">
-                        <thead>
-                          <tr className="bg-slate-50">
-                            <th className="border border-slate-400 py-0.5 font-semibold w-1/3">Identificación del documento</th>
-                            <th className="border border-slate-400 py-0.5 font-semibold">Descripción</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr>
-                            <td className="border border-slate-400 py-0.5">-</td>
-                            <td className="border border-slate-400 py-0.5">-</td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {/* Tabla Oficial 11 Columnas */}
-                    <table className="w-full border-collapse border border-slate-500 text-[8.5px]">
-                      <thead>
-                        <tr className="bg-slate-50 text-center">
-                          <th className="border border-slate-400 py-1 px-1">N°</th>
-                          <th className="border border-slate-400 py-1 px-1">Cantidad</th>
-                          <th className="border border-slate-400 py-1 px-1">Unidad</th>
-                          <th className="border border-slate-400 py-1 px-1">Código</th>
-                          <th className="border border-slate-400 py-1 px-1 text-left">Descripción</th>
-                          <th className="border border-slate-400 py-1 px-1">Precio Unitario</th>
-                          <th className="border border-slate-400 py-1 px-1">Descuento por ítem</th>
-                          <th className="border border-slate-400 py-1 px-1">Otros Montos No Afectos</th>
-                          <th className="border border-slate-400 py-1 px-1">Ventas No Sujetas</th>
-                          <th className="border border-slate-400 py-1 px-1">Ventas Exentas</th>
-                          <th className="border border-slate-400 py-1 px-1">Ventas Gravadas</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(saleData.items || []).map((item, idx) => {
-                          const qty = Number(item.quantity || 1);
-                          const unitVal = isCcf ? Number(item.price || 0) / 1.13 : Number(item.price || 0);
-                          const lineVal = unitVal * qty;
-                          return (
-                            <tr key={idx}>
-                              <td className="border border-slate-400 py-1 px-1 text-center font-mono">{idx + 1}</td>
-                              <td className="border border-slate-400 py-1 px-1 text-right font-mono">{qty.toFixed(2)}</td>
-                              <td className="border border-slate-400 py-1 px-1 text-center">Unidad</td>
-                              <td className="border border-slate-400 py-1 px-1 text-center font-mono">{item.sku || '-'}</td>
-                              <td className="border border-slate-400 py-1 px-1 font-medium">{item.name}</td>
-                              <td className="border border-slate-400 py-1 px-1 text-right font-mono">{unitVal.toFixed(2)}</td>
-                              <td className="border border-slate-400 py-1 px-1 text-right font-mono">0.00</td>
-                              <td className="border border-slate-400 py-1 px-1 text-right font-mono">0.00</td>
-                              <td className="border border-slate-400 py-1 px-1 text-right font-mono">0.00</td>
-                              <td className="border border-slate-400 py-1 px-1 text-right font-mono">0.00</td>
-                              <td className="border border-slate-400 py-1 px-1 text-right font-mono font-semibold">{lineVal.toFixed(2)}</td>
-                            </tr>
-                          );
-                        })}
-                        {/* Fila Suma de Ventas */}
-                        <tr className="bg-slate-50/70">
-                          <td colSpan={8} className="border border-slate-400 py-1 px-2 text-right font-semibold">Suma de Ventas:</td>
-                          <td className="border border-slate-400 py-1 px-1 text-right font-mono">0.00</td>
-                          <td className="border border-slate-400 py-1 px-1 text-right font-mono">0.00</td>
-                          <td className="border border-slate-400 py-1 px-1 text-right font-mono font-semibold">{(isCcf ? subtotalNeto : saleData.total).toFixed(2)}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-
-                    {/* Bloque de Totales Oficial Alineado a la Derecha */}
-                    <div className="flex justify-end">
-                      <table className="w-[310px] border-collapse border border-slate-500 text-[8.5px]">
-                        <tbody>
-                          <tr>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right">Sumatoria de ventas:</td>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono w-20">{(isCcf ? subtotalNeto : saleData.total).toFixed(2)}</td>
-                          </tr>
-                          <tr>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right">Descuento global a ventas no sujetas:</td>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">0.00</td>
-                          </tr>
-                          <tr>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right">Descuento global a ventas exentas:</td>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">0.00</td>
-                          </tr>
-                          <tr>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right">Descuento global a ventas gravadas:</td>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">0.00</td>
-                          </tr>
-                          {isCcf && (
-                            <tr>
-                              <td className="border border-slate-400 py-0.5 px-2 text-right">Impuesto al Valor Agregado 13%:</td>
-                              <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">{ivaAmount.toFixed(2)}</td>
-                            </tr>
-                          )}
-                          <tr>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right font-semibold">Sub-Total:</td>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono font-semibold">{saleData.total.toFixed(2)}</td>
-                          </tr>
-                          <tr>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right">IVA Retenido:</td>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">0.00</td>
-                          </tr>
-                          <tr>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right">Monto Total de la Operación:</td>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">{saleData.total.toFixed(2)}</td>
-                          </tr>
-                          <tr>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right">Total Otros Montos No Afectos:</td>
-                            <td className="border border-slate-400 py-0.5 px-2 text-right font-mono">0.00</td>
-                          </tr>
-                          <tr className="bg-slate-100">
-                            <td className="border border-slate-400 py-1 px-2 text-right font-bold">Total a Pagar:</td>
-                            <td className="border border-slate-400 py-1 px-2 text-right font-mono font-bold">{saleData.total.toFixed(2)}</td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {/* Pie Oficial Redondeado */}
-                    <div className="border border-slate-500 rounded-xl px-4 py-2 text-[8.5px] space-y-1">
-                      <div className="flex flex-wrap justify-between gap-2">
-                        <div>
-                          <span className="font-semibold">Valor en Letras:</span> USD {saleData.total.toFixed(2)} DÓLARES
-                        </div>
-                        <div>
-                          <span className="font-semibold">Condición de la Operación:</span>{' '}
-                          {String(saleData.paymentMethod || '').toLowerCase().includes('cred') ? 'Crédito' : 'Contado'}
-                        </div>
-                      </div>
-                      <div>
-                        <span className="font-semibold">Observaciones:</span> {customNote || '-'}
-                      </div>
-                    </div>
-
-                    {/* Paginación */}
-                    <div className="text-right text-[8.5px] text-slate-600 pt-1">Página 1 de 1</div>
+                {/* Representación Gráfica Oficial sincronizada con Diseño de Impresión */}
+                <div className="p-2 sm:p-4 bg-slate-200/60 dark:bg-slate-950/60">
+                  <div className="mb-2 flex items-center justify-between px-1 text-[10px] text-slate-600 dark:text-slate-400">
+                    <span className="font-semibold flex items-center gap-1.5">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                      Vista previa sincronizada 100% con Diseño de Impresión ({printBranding?.visualTemplate?.enabled ? 'Plantilla Personalizada' : 'Estándar Corporativo NexWay'})
+                    </span>
+                    <span className="font-mono">Formato Carta · Ver. 2</span>
+                  </div>
+                  <div className="rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-white shadow-md">
+                    <iframe
+                      title={`Representación Gráfica ${saleData.correlative}`}
+                      srcDoc={resolvedPreviewHtml}
+                      className="w-full h-[760px] bg-white border-0"
+                    />
                   </div>
                 </div>
               </div>

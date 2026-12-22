@@ -44,6 +44,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import {
+  buildCreditNoteDocumentHtml,
+  buildInvoiceDocumentHtml,
   printHtmlDocument,
   loadPrintBranding,
   saveDefaultPrinterSettingsLocal,
@@ -731,8 +733,68 @@ export default function PrintDesignerTab() {
       accentColor: currentTemplate.accentColor,
       termsConditions: branding?.termsConditions || '',
     };
+
+    if (!currentTemplate.enabled && (activeArea === 'billing' || activeArea === 'credit_notes')) {
+      const mergedBranding: PrintBranding = {
+        ...bInput,
+        razonSocial: bInput.razonSocial || bInput.companyName,
+        codActividad: branding?.codActividad || '46900',
+        actividadEconomica: branding?.actividadEconomica || 'Comercio al por mayor y menor',
+        showSignatureFields: branding?.showSignatureFields ?? true,
+        showLogo: Boolean(bInput.logoUrl),
+        visualTemplate: undefined,
+      };
+      if (activeArea === 'credit_notes') {
+        return buildCreditNoteDocumentHtml({
+          branding: mergedBranding,
+          docCode: sampleData.docNumber,
+          noteType: 'CREDITO',
+          refDoc: 'DTE-03-M001P001-000000000000512',
+          reason: sampleData.observations || 'Devolución parcial de mercadería',
+          customerName: sampleData.customerName,
+          customerNit: sampleData.customerNit,
+          customerNrc: sampleData.customerNrc,
+          customerAddress: sampleData.customerAddress,
+          dateStr: sampleData.dateStr,
+          items: sampleData.items.map((it) => ({
+            sku: it.sku,
+            name: it.description,
+            quantity: it.qty,
+            price: it.unitPrice,
+          })),
+          total: sampleData.total,
+          subtotal: sampleData.subtotal,
+          iva: sampleData.iva,
+          paperSize: currentTemplate.paperSize as PaperSize,
+          codGeneracion: sampleData.codGeneracion,
+          selloRecepcion: sampleData.selloMh,
+        });
+      }
+      return buildInvoiceDocumentHtml({
+        branding: mergedBranding,
+        paperSize: currentTemplate.paperSize as PaperSize,
+        correlative: sampleData.docNumber,
+        docType: 'FACTURA',
+        dateStr: sampleData.dateStr,
+        customerName: sampleData.customerName,
+        customerNit: sampleData.customerNit,
+        customerNrc: sampleData.customerNrc,
+        customerAddress: sampleData.customerAddress,
+        paymentMethod: sampleData.paymentMethod,
+        items: sampleData.items.map((it) => ({
+          sku: it.sku,
+          name: it.description,
+          quantity: it.qty,
+          price: it.unitPrice,
+        })),
+        total: sampleData.total,
+        codigoGeneracion: sampleData.codGeneracion,
+        selloRecepcion: sampleData.selloMh,
+      });
+    }
+
     return renderVisualTemplateHtml(currentTemplate, sampleData, bInput);
-  }, [currentTemplate, sampleData, branding]);
+  }, [currentTemplate, sampleData, branding, activeArea]);
 
   const handleDetectLocalPrinters = async () => {
     setDetectingPrinters(true);

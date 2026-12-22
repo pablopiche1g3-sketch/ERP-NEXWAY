@@ -1042,7 +1042,7 @@ export default function Home() {
                       Existencias de Productos por Bodega
                     </h2>
                     <p className="text-[11px] text-muted-foreground mt-0.5">
-                      Consulta el stock real por almacén y ubicación física. Toca <strong>Sugerir Pedido</strong> si ves existencia baja.
+                      Consulta el stock real por almacén y ubicación física. Toca <strong>Pedir Producto</strong> para agregar directo a la Hoja de Pedido del proveedor.
                     </p>
                   </div>
                 </div>
@@ -1211,7 +1211,7 @@ export default function Home() {
                                   : ''
                               }`}
                             >
-                              Sugerir Pedido
+                              Pedir Producto
                             </Button>
                           </td>
                         </tr>

@@ -37,6 +37,7 @@ import { type ResolvedRoleWorkspace } from '@/lib/role-dashboard-config';
 import { useInbox } from '@/contexts/InboxContext';
 import { useBms } from '@/contexts/BmsContext';
 import { OperationalRemindersPanel } from '@/components/OperationalRemindersPanel';
+import { loadRequisitionItems } from '@/lib/procurement-flow';
 
 export interface RoleLiveMetrics {
   quotesReady: number;
@@ -94,11 +95,21 @@ interface RestockSuggestionCard {
   sku: string;
   name: string;
   warehouse: string;
+  supplier?: string;
   suggestedQty: number;
   urgency?: 'NORMAL' | 'URGENTE';
   isNewProduct?: boolean;
   requestedBy: string;
   note?: string;
+}
+
+interface OverdueCreditEntry {
+  id: string;
+  correlative: string;
+  customerName: string;
+  balance: number;
+  daysOverdue: number;
+  isOverdue: boolean;
 }
 
 interface AlertPill {
@@ -153,6 +164,9 @@ export function RoleOperationalAssistant({
   const [pendingTransfersList, setPendingTransfersList] = useState<PendingTransferCard[]>([]);
   const [pendingOrdersList, setPendingOrdersList] = useState<PendingOrderCard[]>([]);
   const [restockSuggestionsList, setRestockSuggestionsList] = useState<RestockSuggestionCard[]>([]);
+  const [overdueCreditsList, setOverdueCreditsList] = useState<OverdueCreditEntry[]>([]);
+  const [overdueCreditsTotal, setOverdueCreditsTotal] = useState<number>(0);
+  const [openCreditsTotal, setOpenCreditsTotal] = useState<number>(0);
   const [loading, setLoading] = useState(false);
   const [isZeroStockModalOpen, setIsZeroStockModalOpen] = useState(false);
   const [showRemindersSection, setShowRemindersSection] = useState(true);
@@ -189,15 +203,24 @@ export function RoleOperationalAssistant({
       let transfersFeed: PendingTransferCard[] = [];
       let ordersFeed: PendingOrderCard[] = [];
       let restockFeed: RestockSuggestionCard[] = [];
+      let creditsFeed: OverdueCreditEntry[] = [];
+      let overdueSum = 0;
+      let openSum = 0;
 
       const roleKey = workspace.roleKey;
       const tasks: Promise<void>[] = [];
 
-      // 1. Datos de Caja / Ventas / Cotizaciones
-      if (roleKey === 'cajero' || roleKey === 'vendedor' || activeModuleSet.has('billing')) {
+      // 1. Datos de Caja / Ventas / Cotizaciones / Créditos Vencidos
+      if (
+        roleKey === 'cajero' ||
+        roleKey === 'vendedor' ||
+        activeModuleSet.has('billing') ||
+        activeModuleSet.has('finanzas')
+      ) {
         tasks.push(
           (async () => {
             const todayIso = new Date().toISOString().slice(0, 10);
+            const nowMs = Date.now();
             const [quotesRes, salesRes] = await Promise.all([
               supabase
                 .from('quotations')
@@ -206,9 +229,9 @@ export function RoleOperationalAssistant({
                 .limit(200),
               supabase
                 .from('sales')
-                .select('id, total, payment_method, payment_status, status, created_at')
+                .select('*')
                 .order('created_at', { ascending: false })
-                .limit(250),
+                .limit(300),
             ]);
 
             if (!quotesRes.error && Array.isArray(quotesRes.data)) {
@@ -229,9 +252,34 @@ export function RoleOperationalAssistant({
                 const pm = String(s.payment_method || '').toUpperCase();
                 const ps = String(s.payment_status || '').toUpperCase();
                 if ((pm.includes('CRED') || pm === 'CRÉDITO') && ps !== 'PAGADO' && ps !== 'PAGADA') {
+                  const totalVal = Number(s.total || 0);
+                  const paidVal = Number(s.amount_paid ?? s.paid_amount ?? 0);
+                  const balance = Math.max(0, Number((totalVal - paidVal).toFixed(2)));
+                  if (balance <= 0.009) return;
                   creditsOpen++;
+                  openSum += balance;
+
+                  const creditDays = Math.max(1, Number(s.credit_days || s.payment_terms_days || 30));
+                  const createdMs = s.created_at ? new Date(s.created_at).getTime() : nowMs;
+                  const dueMs = s.due_date
+                    ? new Date(s.due_date).getTime()
+                    : createdMs + creditDays * 24 * 60 * 60 * 1000;
+                  const daysOverdue = Math.floor((nowMs - dueMs) / (24 * 60 * 60 * 1000));
+                  const isOverdue = daysOverdue > 0;
+                  if (isOverdue) {
+                    overdueSum += balance;
+                  }
+                  creditsFeed.push({
+                    id: String(s.id),
+                    correlative: String(s.correlative || s.invoice_number || s.id.slice(0, 8)),
+                    customerName: String(s.customer_name || 'Cliente Crédito'),
+                    balance,
+                    daysOverdue,
+                    isOverdue,
+                  });
                 }
               });
+              creditsFeed.sort((a, b) => b.daysOverdue - a.daysOverdue || b.balance - a.balance);
               next.todayCashTotal = Number(todaySum.toFixed(2));
               next.todayInvoicesCount = todayCount;
               next.creditsDue = creditsOpen;
@@ -296,7 +344,7 @@ export function RoleOperationalAssistant({
         );
       }
 
-      // 3. Solicitudes de Pedido / Reposición (`bms_restock_requests` + `purchase_orders`)
+      // 3. Hoja de Pedido del Bodeguero (`purchase_requisition_items`) + Órdenes de Compra
       if (
         roleKey === 'bodeguero' ||
         roleKey === 'sub_encargado' ||
@@ -306,18 +354,14 @@ export function RoleOperationalAssistant({
       ) {
         tasks.push(
           (async () => {
-            const [poRes, restockRes] = await Promise.all([
+            const [poRes, bodegaSheetItems] = await Promise.all([
               supabase
                 .from('purchase_orders')
                 .select('id, code, supplier_name, destination_warehouse, items, status, created_at')
                 .in('status', ['PENDIENTE', 'ENVIADA', 'APROBADA'])
                 .order('created_at', { ascending: false })
                 .limit(50),
-              supabase
-                .from('system_config')
-                .select('value')
-                .eq('key', 'bms_restock_requests')
-                .maybeSingle(),
+              loadRequisitionItems('BODEGA').catch(() => []),
             ]);
 
             if (!poRes.error && Array.isArray(poRes.data)) {
@@ -332,23 +376,20 @@ export function RoleOperationalAssistant({
               }));
             }
 
-            if (Array.isArray(restockRes?.data?.value)) {
-              const activeReqs = (restockRes.data.value as any[]).filter(
-                (r) => r && r.status !== 'completed'
-              );
-              next.restockSuggestions = activeReqs.length;
-              restockFeed = activeReqs.slice(0, 6).map((r: any) => ({
-                id: String(r.id),
-                sku: String(r.sku || ''),
-                name: String(r.producto_nombre || r.sku || 'Producto'),
-                warehouse: String(r.sucursal_nombre || 'Bodega'),
-                suggestedQty: Number(r.cantidad_sugerida || 1),
-                urgency: r.urgencia === 'URGENTE' ? 'URGENTE' : 'NORMAL',
-                isNewProduct: Boolean(r.es_producto_nuevo),
-                requestedBy: String(r.requested_by || 'Bodega'),
-                note: r.nota || undefined,
-              }));
-            }
+            const activeBodegaLines = (bodegaSheetItems || []).filter((r) => r.status === 'PENDIENTE');
+            next.restockSuggestions = activeBodegaLines.length;
+            restockFeed = activeBodegaLines.slice(0, 8).map((r) => ({
+              id: String(r.id),
+              sku: String(r.product_sku || ''),
+              name: String(r.product_name || r.product_sku || 'Producto'),
+              warehouse: String(r.supplier_name || 'Sin proveedor'),
+              supplier: String(r.supplier_name || 'Sin proveedor'),
+              suggestedQty: Number(r.requested_qty || 1),
+              urgency: r.priority === 'URGENTE' ? 'URGENTE' : 'NORMAL',
+              isNewProduct: String(r.product_sku || '').startsWith('NUEVO-'),
+              requestedBy: String(r.requested_by || 'Bodeguero'),
+              note: r.note || undefined,
+            }));
           })()
         );
       }
@@ -389,6 +430,9 @@ export function RoleOperationalAssistant({
       setPendingTransfersList(transfersFeed);
       setPendingOrdersList(ordersFeed);
       setRestockSuggestionsList(restockFeed);
+      setOverdueCreditsList(creditsFeed);
+      setOverdueCreditsTotal(Number(overdueSum.toFixed(2)));
+      setOpenCreditsTotal(Number(openSum.toFixed(2)));
       onMetricsChange?.(next);
     } catch (err) {
       console.error('Error cargando Asistente Operativo por puesto:', err);
@@ -454,7 +498,7 @@ export function RoleOperationalAssistant({
         },
         {
           id: 'restock_reqs',
-          label: `${metrics.pendingOrders + metrics.restockSuggestions} Solicitud(es) de Pedido Activas`,
+          label: `${metrics.restockSuggestions} Producto(s) en Hoja de Pedido`,
           onClick: onOpenRestockModal,
           tone: 'cyan',
           icon: <ClipboardList size={13} />,
@@ -685,7 +729,7 @@ export function RoleOperationalAssistant({
               className="h-8 px-3 rounded-xl text-xs font-black bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm gap-1.5"
             >
               <ClipboardPlus size={14} />
-              Sugerir Pedido / Stock Bajo
+              Pedir Producto (Hoja de Pedido)
             </Button>
           )}
           <button
@@ -723,6 +767,110 @@ export function RoleOperationalAssistant({
           </button>
         ))}
       </div>
+
+      {/* Tarjeta Destacada y Muy Visible de Créditos Vencidos / Cartera Pendiente */}
+      {overdueCreditsList.length > 0 && (
+        (() => {
+          const onlyOverdue = overdueCreditsList.filter((c) => c.isOverdue);
+          const hasOverdue = onlyOverdue.length > 0;
+          const targetRoute = activeModuleSet.has('finanzas')
+            ? '/finanzas?tab=creditos'
+            : '/billing?tab=creditos';
+          return (
+            <div
+              className={`rounded-2xl border-2 p-4 md:p-5 space-y-3 transition-all ${
+                hasOverdue
+                  ? 'border-rose-500/60 bg-gradient-to-br from-rose-600/15 via-rose-500/[0.06] to-card shadow-md shadow-rose-500/10'
+                  : 'border-amber-500/50 bg-gradient-to-br from-amber-500/15 via-amber-500/[0.05] to-card'
+              }`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                      hasOverdue
+                        ? 'bg-rose-600 text-white shadow-md shadow-rose-600/30'
+                        : 'bg-amber-500 text-slate-950'
+                    }`}
+                  >
+                    <Wallet size={22} />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm sm:text-base font-black uppercase tracking-tight text-foreground">
+                        {hasOverdue ? '🚨 Créditos Vencidos en Mora' : 'Créditos Pendientes de Cobro'}
+                      </h3>
+                      <Badge
+                        className={`text-xs font-black px-2.5 py-0.5 ${
+                          hasOverdue ? 'bg-rose-600 text-white' : 'bg-amber-500 text-slate-950'
+                        }`}
+                      >
+                        {hasOverdue
+                          ? `${onlyOverdue.length} vencido(s) · ${overdueCreditsList.length} total`
+                          : `${overdueCreditsList.length} factura(s) al crédito`}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mt-1">
+                      {hasOverdue && (
+                        <span className="text-lg sm:text-xl font-black font-mono text-rose-600 dark:text-rose-400">
+                          ${overdueCreditsTotal.toFixed(2)}{' '}
+                          <span className="text-[11px] font-sans font-bold uppercase text-rose-600/80 dark:text-rose-300">
+                            vencido
+                          </span>
+                        </span>
+                      )}
+                      <span className="text-xs sm:text-sm font-bold text-muted-foreground font-mono">
+                        Cartera abierta total: <strong className="text-foreground">${openCreditsTotal.toFixed(2)}</strong>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <Button
+                  type="button"
+                  onClick={() => router.push(targetRoute)}
+                  className={`h-10 px-4 rounded-xl text-xs font-black gap-1.5 shrink-0 ${
+                    hasOverdue
+                      ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-md'
+                      : 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                  }`}
+                >
+                  <span>Ir a Cobrar / Ver Mora</span>
+                  <ArrowRight size={14} />
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                {(hasOverdue ? onlyOverdue : overdueCreditsList).slice(0, 3).map((cr) => (
+                  <button
+                    key={cr.id}
+                    type="button"
+                    onClick={() => router.push(targetRoute)}
+                    className={`p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-all hover:scale-[1.01] ${
+                      cr.isOverdue
+                        ? 'bg-rose-500/10 border-rose-500/35 hover:border-rose-500'
+                        : 'bg-background/80 border-border hover:border-amber-500/60'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-black text-foreground truncate">{cr.customerName}</div>
+                      <div className="text-[10.5px] font-mono text-muted-foreground truncate">
+                        {cr.correlative} ·{' '}
+                        <span className={cr.isOverdue ? 'text-rose-600 dark:text-rose-400 font-black' : ''}>
+                          {cr.isOverdue ? `${cr.daysOverdue} día(s) de atraso` : 'Vigente'}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-xs font-black font-mono text-rose-600 dark:text-rose-400 shrink-0">
+                      ${cr.balance.toFixed(2)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })()
+      )}
 
       {/* Bandeja Viva de Solicitudes de Pedido y Traslados en la Pantalla Principal */}
       {showRequestsBoard && (
@@ -801,7 +949,7 @@ export function RoleOperationalAssistant({
               </div>
             ))}
 
-            {/* Sugerencias de Stock Bajo / Productos Nuevos enviadas por Bodega */}
+            {/* Hoja de Pedido del Bodeguero (en vivo hacia Abastecimiento) */}
             {restockSuggestionsList.map((req) => (
               <div
                 key={req.id}
@@ -809,33 +957,34 @@ export function RoleOperationalAssistant({
                 className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
                   req.urgency === 'URGENTE'
                     ? 'bg-rose-500/10 border-rose-500/45 hover:border-rose-500'
-                    : 'bg-cyan-500/[0.06] border-cyan-500/35 hover:border-cyan-500/70'
+                    : 'bg-teal-500/[0.06] border-teal-500/35 hover:border-teal-500/70'
                 }`}
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {req.urgency === 'URGENTE' ? (
                       <Badge className="bg-rose-600 text-white text-[9px] font-black px-1.5 h-4">
-                        🚨 STOCK BAJO URGENTE
+                        🚨 PEDIDO URGENTE
                       </Badge>
                     ) : req.isNewProduct ? (
                       <Badge className="bg-indigo-600 text-white text-[9px] font-black px-1.5 h-4">
-                        PRODUCTO NUEVO SUGERIDO
+                        PRODUCTO NUEVO
                       </Badge>
                     ) : (
-                      <Badge className="bg-cyan-600 text-white text-[9px] font-black px-1.5 h-4">
-                        SUGERENCIA DE BODEGA
+                      <Badge className="bg-teal-600 text-white text-[9px] font-black px-1.5 h-4">
+                        HOJA DE PEDIDO BODEGA
                       </Badge>
                     )}
                     <span className="font-mono text-[10px] text-muted-foreground">[{req.sku}]</span>
                   </div>
                   <p className="text-xs font-bold text-foreground truncate">{req.name}</p>
                   <p className="text-[10px] text-muted-foreground truncate">
-                    {req.warehouse} · Sugerido: <strong>+{req.suggestedQty} uds</strong> · Por: {req.requestedBy}
+                    Proveedor: <strong>{req.supplier || req.warehouse}</strong> · Pedir:{' '}
+                    <strong>+{req.suggestedQty} uds</strong> · Por: {req.requestedBy}
                   </p>
                 </div>
-                <span className="text-[10px] font-black text-cyan-600 dark:text-cyan-400 shrink-0">
-                  En BMS ✓
+                <span className="text-[10px] font-black text-teal-600 dark:text-teal-400 shrink-0">
+                  Ver Hoja ➔
                 </span>
               </div>
             ))}

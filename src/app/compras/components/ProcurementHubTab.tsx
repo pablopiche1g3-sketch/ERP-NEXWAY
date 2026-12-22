@@ -728,7 +728,12 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                       {/* Columna Bodega */}
                       <div className="rounded-xl border border-teal-500/25 bg-teal-500/[0.03] overflow-hidden">
                         <div className="px-3 py-2 bg-teal-500/10 border-b border-teal-500/20 flex items-center justify-between text-[11px] font-black uppercase text-teal-700 dark:text-teal-300">
-                          <span className="flex items-center gap-1.5"><Warehouse size={13} /> Hoja de Bodega ({group.bodega.length})</span>
+                          <span className="flex items-center gap-1.5"><Warehouse size={13} /> Hoja de Pedido del Bodeguero ({group.bodega.length})</span>
+                          {group.bodega.length > 0 && (
+                            <span className="font-mono text-[10px]">
+                              +{group.bodega.reduce((s, x) => s + Number(x.requested_qty || 0), 0)} uds
+                            </span>
+                          )}
                         </div>
                         {group.bodega.length === 0 ? (
                           <div className="p-4 text-[11px] text-muted-foreground italic">Sin pedidos pendientes desde Bodega.</div>
@@ -742,7 +747,9 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                                   </div>
                                   <div className="font-semibold truncate">{it.product_name}</div>
                                   <div className="text-[10px] text-muted-foreground">
-                                    {it.presentation} · Stock: {it.current_stock} {it.note ? `· ${it.note}` : ''}
+                                    {it.presentation} · Stock: {it.current_stock}
+                                    {it.requested_by ? ` · Pidió: ${it.requested_by}` : ''}
+                                    {it.note ? ` · ${it.note}` : ''}
                                   </div>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">

@@ -61,6 +61,7 @@ import {
 import { buildDteV2Document } from '@/lib/dte/schemas-v2';
 import { logAuditEvent } from '@/lib/audit-trail';
 import { useBms, logNexbotEvent } from '@/contexts/BmsContext';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { loadStandbyExcludedSkuSet } from '@/lib/standby-catalog';
 
 const RECENT_DRIVERS_STORAGE_KEY = 'nexway_recent_transfer_drivers';
@@ -129,6 +130,8 @@ export default function TransfersTab() {
   const { user, isAdmin, assignedWarehouseId } = useUser();
   const restrictedWarehouseId = !isAdmin && assignedWarehouseId ? assignedWarehouseId : null;
   const { auditSystem } = useBms();
+  const { singleStoreMode, isModuleAllowed } = useTenantPlan();
+  const showOptionalFiscalDte04 = !singleStoreMode && isModuleAllowed('billing');
 
   const [activeTab, setActiveTab] = useState<'solicitud' | 'despacho' | 'recepcion' | 'reabastecimiento' | 'historial'>('solicitud');
 
@@ -2424,7 +2427,7 @@ export default function TransfersTab() {
                   Cargas en Tránsito Pendientes de Recepción Física
                 </span>
                 <span className="text-xs text-muted-foreground">
-                  Verifica las unidades recibidas en tienda, imprime la Guía o emite la Nota de Remisión Fiscal (DTE-04).
+                  Verifica las unidades recibidas e imprime el Comprobante de Traslado Interno (la Nota de Remisión DTE-04 es opcional y solo aplica cuando la mercadería circula por carretera hacia otra sucursal).
                 </span>
               </div>
             </div>
@@ -2475,21 +2478,24 @@ export default function TransfersTab() {
                             onClick={() => handlePrintTransferGuide(t)}
                             disabled={printingGuideId === t.id}
                             className="h-8 px-2.5 text-[11px] font-bold rounded-xl gap-1"
+                            title="Imprimir Comprobante de Traslado Interno"
                           >
                             {printingGuideId === t.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Printer className="h-3.5 w-3.5" />}
-                            Guía
+                            Comprobante
                           </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleEmitFiscalRemissionDte04(t)}
-                            disabled={printingGuideId === t.id}
-                            className="h-8 px-2.5 text-[11px] font-bold rounded-xl gap-1 border-indigo-400/50 text-indigo-700 dark:text-indigo-300"
-                            title="Emitir Nota de Remisión Electrónica (DTE-04)"
-                          >
-                            <FileText className="h-3.5 w-3.5" /> DTE-04
-                          </Button>
+                          {showOptionalFiscalDte04 && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleEmitFiscalRemissionDte04(t)}
+                              disabled={printingGuideId === t.id}
+                              className="h-8 px-2.5 text-[11px] font-bold rounded-xl gap-1 border-indigo-400/50 text-indigo-700 dark:text-indigo-300"
+                              title="Opcional (solo si sale a carretera hacia otra sucursal): Emitir Nota de Remisión Fiscal (DTE-04)"
+                            >
+                              <FileText className="h-3.5 w-3.5" /> DTE-04 (Opcional)
+                            </Button>
+                          )}
                         </div>
                       </div>
 
@@ -2904,7 +2910,7 @@ export default function TransfersTab() {
                                 size="icon"
                                 onClick={() => handlePrintTransferGuide(tr)}
                                 disabled={printingGuideId === tr.id}
-                                title="Imprimir Guía de Remisión"
+                                title="Imprimir Comprobante de Traslado Interno"
                                 className="h-8 w-8 rounded-xl"
                               >
                                 {printingGuideId === tr.id ? (
@@ -2913,16 +2919,18 @@ export default function TransfersTab() {
                                   <Printer className="h-3.5 w-3.5" />
                                 )}
                               </Button>
-                              <Button
-                                variant="outline"
-                                size="icon"
-                                onClick={() => handleEmitFiscalRemissionDte04(tr)}
-                                disabled={printingGuideId === tr.id}
-                                title="Emitir Nota de Remisión Electrónica (DTE-04)"
-                                className="h-8 w-8 rounded-xl text-indigo-600 dark:text-indigo-400 border-indigo-400/40"
-                              >
-                                <FileText className="h-3.5 w-3.5" />
-                              </Button>
+                              {showOptionalFiscalDte04 && (
+                                <Button
+                                  variant="outline"
+                                  size="icon"
+                                  onClick={() => handleEmitFiscalRemissionDte04(tr)}
+                                  disabled={printingGuideId === tr.id}
+                                  title="Opcional (solo carretera / otra sucursal): Emitir Nota de Remisión Fiscal (DTE-04)"
+                                  className="h-8 w-8 rounded-xl text-indigo-600 dark:text-indigo-400 border-indigo-400/40"
+                                >
+                                  <FileText className="h-3.5 w-3.5" />
+                                </Button>
+                              )}
                               <EntityThreadButton
                                 compact
                                 input={{
@@ -3418,7 +3426,7 @@ export default function TransfersTab() {
             <DialogTitle className="text-sm sm:text-base font-black flex flex-wrap items-center justify-between gap-2 pr-6">
               <span className="flex items-center gap-2">
                 <FileText className="h-4 w-4 text-primary" />
-                Guía de Remisión & Trazabilidad [{viewingTransfer?.correlativo}]
+                Comprobante de Traslado Interno & Trazabilidad [{viewingTransfer?.correlativo}]
               </span>
               <Badge variant="outline" className="text-[10px] font-bold">
                 {viewingTransfer?.estado}
@@ -3506,20 +3514,23 @@ export default function TransfersTab() {
                 >
                   Cerrar
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => handleEmitFiscalRemissionDte04(viewingTransfer)}
-                  disabled={printingGuideId === viewingTransfer.id}
-                  className="h-9 px-3.5 text-xs font-bold border-indigo-500/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10 rounded-xl gap-1.5"
-                >
-                  {printingGuideId === viewingTransfer.id ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <FileText className="h-3.5 w-3.5" />
-                  )}
-                  Emitir DTE-04 (MH)
-                </Button>
+                {showOptionalFiscalDte04 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => handleEmitFiscalRemissionDte04(viewingTransfer)}
+                    disabled={printingGuideId === viewingTransfer.id}
+                    className="h-9 px-3.5 text-xs font-bold border-indigo-500/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10 rounded-xl gap-1.5"
+                    title="Opcional: solo si la mercadería sale a carretera hacia otra sucursal"
+                  >
+                    {printingGuideId === viewingTransfer.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FileText className="h-3.5 w-3.5" />
+                    )}
+                    DTE-04 (Opcional Carretera)
+                  </Button>
+                )}
                 <Button
                   type="button"
                   onClick={() => handlePrintTransferGuide(viewingTransfer)}
@@ -3531,7 +3542,7 @@ export default function TransfersTab() {
                   ) : (
                     <Printer className="h-3.5 w-3.5" />
                   )}
-                  Imprimir Guía de Remisión
+                  Imprimir Comprobante Interno
                 </Button>
               </div>
             </div>
