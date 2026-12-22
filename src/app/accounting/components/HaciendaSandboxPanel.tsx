@@ -132,7 +132,7 @@ export default function HaciendaSandboxPanel() {
       id: t.id,
       label: t.label,
       autoTransmit: t.autoTransmit,
-      simulatorBaseUrl: t.simulatorBaseUrl || DEFAULT_HACIENDA_SANDBOX_URL,
+      simulatorBaseUrl: '',
       customSignerUrl: t.customSignerUrl || '',
       companyName: t.companyName,
       commercialName: t.commercialName,
@@ -223,7 +223,7 @@ export default function HaciendaSandboxPanel() {
       id: undefined,
       label: 'Nuevo Cliente Emisor',
       autoTransmit: true,
-      simulatorBaseUrl: DEFAULT_HACIENDA_SANDBOX_URL,
+      simulatorBaseUrl: '',
       customSignerUrl: '',
       companyName: '',
       commercialName: '',
@@ -411,7 +411,7 @@ export default function HaciendaSandboxPanel() {
         setTenants(data.tenants);
         toast({
           title: 'Modo Simulador activado',
-          description: 'Las transmisiones apuntarán al sandbox de demostración.',
+          description: 'Las transmisiones apuntarán al Simulador Interno MH v2.0 (Nativo NexWay).',
         });
       } catch (e: any) {
         toast({ variant: 'destructive', title: 'Error', description: e?.message });
@@ -1105,15 +1105,7 @@ export default function HaciendaSandboxPanel() {
               </div>
 
               {/* Opciones avanzadas + Guardar */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t">
-                <div className="space-y-1">
-                  <Label className="text-xs">URL Simulador (solo para Modo Simulador)</Label>
-                  <Input
-                    value={form.simulatorBaseUrl || ''}
-                    onChange={(e) => setForm({ ...form, simulatorBaseUrl: e.target.value })}
-                    placeholder={DEFAULT_HACIENDA_SANDBOX_URL}
-                  />
-                </div>
+              <div className="pt-2 border-t">
                 <div className="space-y-1">
                   <Label className="text-xs">
                     URL Firmador Externo Opcional (dejar vacío para usar Firmador Nativo RS512)

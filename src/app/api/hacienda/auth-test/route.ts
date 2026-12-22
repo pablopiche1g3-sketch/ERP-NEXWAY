@@ -24,8 +24,8 @@ export async function POST(req: NextRequest) {
         },
         authCheck: {
           ok: true,
-          endpoint: tenant.simulatorBaseUrl,
-          message: 'Modo Simulador activo (no requiere credenciales reales de Hacienda).',
+          endpoint: 'Simulador Interno MH v2.0 (Nativo NexWay)',
+          message: 'Modo Simulador Interno activo (no requiere credenciales reales de Hacienda).',
         },
       });
     }

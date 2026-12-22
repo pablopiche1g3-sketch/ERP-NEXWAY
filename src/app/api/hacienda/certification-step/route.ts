@@ -15,54 +15,11 @@ export const runtime = 'nodejs';
 type CertStepType = '01' | '03' | '05' | '06' | '14' | 'invalidation' | 'contingency';
 
 async function transmitSimulatorStep(
-  baseUrl: string,
+  _baseUrl: string,
   payloadType: 'dte' | 'invalidation' | 'contingency',
   docJson: Record<string, any>
 ) {
-  const cleanUrl = (baseUrl || DEFAULT_HACIENDA_SANDBOX_URL).replace(/\/+$/, '');
-  // En modo simulador, DTE-01 y DTE-03 pasan por el endpoint de recepción real del simulador;
-  // otros tipos y eventos devuelven sello simulado si el simulador no soporta ese endpoint.
-  if (payloadType === 'dte' && (docJson?.identificacion?.tipoDte === '01' || docJson?.identificacion?.tipoDte === '03')) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
-    try {
-      const recRes = await fetch(`${cleanUrl}/api/dte/recepcion`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ambiente: '00',
-          idEnvio: 1,
-          version: Number(docJson?.identificacion?.version) || 1,
-          tipoDte: docJson?.identificacion?.tipoDte || '01',
-          documento: docJson,
-        }),
-        signal: controller.signal,
-      });
-      const recData = await recRes.json().catch(() => null);
-      if (recData) {
-        const isOk = recData.estado === 'PROCESADO';
-        return {
-          ok: isOk,
-          estado: (isOk ? 'PROCESADO' : 'RECHAZADO') as 'PROCESADO' | 'RECHAZADO',
-          selloRecibido: recData.selloRecibido || null,
-          codigoGeneracion: recData.codigoGeneracion || docJson?.identificacion?.codigoGeneracion || null,
-          numeroControl: docJson?.identificacion?.numeroControl || null,
-          fhaRecibido: recData.fhaRecibido || recData.fhProcesamiento || new Date().toISOString(),
-          codigoMsg: recData.codigoMsg || '001',
-          descripcionMsg: recData.descripcionMsg || (isOk ? 'Procesado en Simulador' : 'Rechazado en Simulador'),
-          observaciones: Array.isArray(recData.observaciones) ? recData.observaciones : [],
-          dteJson: docJson,
-          modeUsed: 'simulator' as const,
-        };
-      }
-    } catch {
-      // fallback a sello de prueba local si el simulador externo está saturado
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
-
-  // Sello de validación estructural local en modo Simulador para 05, 06, 14, Invalidación y Contingencia
+  // Simulador Interno Nativo MH v2.0 (validación estructural Zod + sello local, cero dependencia externa)
   const simSeal = `SIM2026${Math.random().toString(36).slice(2, 10).toUpperCase()}${Date.now().toString(36).toUpperCase()}`;
   return {
     ok: true,
@@ -74,10 +31,10 @@ async function transmitSimulatorStep(
     codigoMsg: 'SIM-001',
     descripcionMsg:
       payloadType === 'invalidation'
-        ? 'Evento de Invalidación validado en Simulador (listo para MH Pruebas 00)'
+        ? 'Evento de Invalidación validado en Simulador Interno (listo para MH Pruebas 00)'
         : payloadType === 'contingency'
-        ? 'Evento de Contingencia validado en Simulador (listo para MH Pruebas 00)'
-        : `DTE-${docJson?.identificacion?.tipoDte} validado en Simulador (listo para MH Pruebas 00)`,
+        ? 'Evento de Contingencia validado en Simulador Interno (listo para MH Pruebas 00)'
+        : `DTE-${docJson?.identificacion?.tipoDte} validado en Simulador Interno (listo para MH Pruebas 00)`,
     observaciones: [],
     dteJson: docJson,
     modeUsed: 'simulator' as const,

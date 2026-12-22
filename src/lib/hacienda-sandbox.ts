@@ -1,7 +1,6 @@
 import { supabase } from '@/supabase/client';
 
-export const DEFAULT_HACIENDA_SANDBOX_URL =
-  'https://dte-hacienda-sv-generador-y-sandbox-de-facturaci.ai.studio';
+export const DEFAULT_HACIENDA_SANDBOX_URL = '';
 
 export const HACIENDA_SANDBOX_CONFIG_KEY = 'hacienda_sandbox_config';
 export const HACIENDA_TRANSMISSIONS_KEY = 'hacienda_dte_transmissions';

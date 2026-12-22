@@ -46,6 +46,7 @@ import HaciendaSandboxPanel from './components/HaciendaSandboxPanel';
 import { AccountingAiAssistant, type AccountingLiveContext } from './components/AccountingAiAssistant';
 import AccountLedgerPanel from './components/AccountLedgerPanel';
 import { useModuleConfig } from '@/supabase/use-module-config';
+import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { useTabs } from '@/hooks/use-tabs';
 import { useToast } from '@/hooks/use-toast';
 import { SettingsTab } from './components/settings-tab';
@@ -122,6 +123,7 @@ export default function AccountingPage() {
   const router = useRouter();
   const { toast } = useToast();
   const { config } = useModuleConfig();
+  const { isTabVisible } = useTenantPlan();
 
   const accountingTabs = [
     { id: 'diario', key: 'accounting_diario' },
@@ -2086,21 +2088,25 @@ export default function AccountingPage() {
               >
                 <Percent size={13} /> 3. Resumen Tributario
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={activeTab === 'sandbox_mh' ? 'default' : 'ghost'}
-                onClick={() => setActiveTab('sandbox_mh')}
-                className="rounded-xl h-8 text-xs font-bold gap-1.5"
-              >
-                <ShieldCheck size={13} /> 4. Sandbox MH (DTE Studio)
-              </Button>
+              {isTabVisible('contab_centro_mh') && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={activeTab === 'sandbox_mh' ? 'default' : 'ghost'}
+                  onClick={() => setActiveTab('sandbox_mh')}
+                  className="rounded-xl h-8 text-xs font-bold gap-1.5"
+                >
+                  <ShieldCheck size={13} /> 4. Centro DTE / Hacienda MH
+                </Button>
+              )}
             </div>
           )}
 
-          <TabsContent value="sandbox_mh" className="space-y-6 outline-none">
-            <HaciendaSandboxPanel />
-          </TabsContent>
+          {isTabVisible('contab_centro_mh') && (
+            <TabsContent value="sandbox_mh" className="space-y-6 outline-none">
+              <HaciendaSandboxPanel />
+            </TabsContent>
+          )}
 
           <TabsContent value="diario" className="space-y-4 outline-none">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
