@@ -13,3 +13,15 @@ env:
     value: sb_publishable_sk-U6640ojnixa2GOUL46A_HEGrcLmf
   - variable: SUPABASE_SERVICE_ROLE_KEY
     secret: SUPABASE_SERVICE_ROLE_KEY
+  - variable: MAIL_FROM_DOMAIN
+    value: nexwayerp.com
+  - variable: MAIL_INBOUND_DOMAIN
+    value: nexwayerp.com
+  - variable: MAIL_OUTBOUND_PROVIDER
+    value: resend
+  - variable: MAIL_DEFAULT_MODE
+    value: live
+  - variable: RESEND_API_KEY
+    secret: RESEND_API_KEY
+  - variable: RESEND_WEBHOOK_SECRET
+    secret: RESEND_WEBHOOK_SECRET
