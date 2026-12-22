@@ -14,13 +14,17 @@ env:
   - variable: SUPABASE_SERVICE_ROLE_KEY
     secret: SUPABASE_SERVICE_ROLE_KEY
   - variable: MAIL_FROM_DOMAIN
-    value: nexwayerp.com
+    value: studio.nexwayerp.com
   - variable: MAIL_INBOUND_DOMAIN
-    value: nexwayerp.com
+    value: studio.nexwayerp.com
   - variable: MAIL_OUTBOUND_PROVIDER
-    value: resend
+    value: brevo
+  - variable: BREVO_SENDER_EMAIL
+    value: dte@studio.nexwayerp.com
   - variable: MAIL_DEFAULT_MODE
     value: live
+  - variable: BREVO_API_KEY
+    secret: BREVO_API_KEY
   - variable: RESEND_API_KEY
     secret: RESEND_API_KEY
   - variable: RESEND_WEBHOOK_SECRET
