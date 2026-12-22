@@ -75,6 +75,7 @@ interface EditFormState {
   expires_at: string;
   ai_enabled: boolean;
   cloud_storage_enabled: boolean;
+  billing_enabled: boolean;
   finanzas_enabled: boolean;
   crm_enabled: boolean;
   accounting_enabled: boolean;
@@ -111,6 +112,7 @@ function buildNewTenantForm(planCode: PlanCode = 'COMERCIAL'): EditFormState {
     status: 'ACTIVE',
     expires_at: '',
     ...tpl,
+    billing_enabled: tpl.billing_enabled !== false,
     resetMonthlyAiUsage: false,
   };
 }
@@ -238,6 +240,7 @@ export default function SuperAdminPage() {
       expires_at: entry.plan.expires_at ? entry.plan.expires_at.slice(0, 10) : '',
       ai_enabled: entry.plan.ai_enabled,
       cloud_storage_enabled: entry.plan.cloud_storage_enabled,
+      billing_enabled: entry.plan.billing_enabled !== false,
       finanzas_enabled: entry.plan.finanzas_enabled,
       crm_enabled: entry.plan.crm_enabled,
       accounting_enabled: entry.plan.accounting_enabled,
@@ -323,6 +326,7 @@ export default function SuperAdminPage() {
             expires_at: form.expires_at ? new Date(`${form.expires_at}T23:59:59Z`).toISOString() : null,
             ai_enabled: form.ai_enabled,
             cloud_storage_enabled: form.cloud_storage_enabled,
+            billing_enabled: form.billing_enabled,
             finanzas_enabled: form.finanzas_enabled,
             crm_enabled: form.crm_enabled,
             accounting_enabled: form.accounting_enabled,
@@ -950,13 +954,14 @@ export default function SuperAdminPage() {
                 </span>
                 <span className="text-[11px] text-emerald-600 font-semibold flex items-center gap-1">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  Core siempre activo: POS, Logística, Compras, Directorio
+                  Core siempre activo: Logística, Compras, Directorio
                 </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {(
                   [
+                    ['billing_enabled', 'Facturación Electrónica y POS'],
                     ['finanzas_enabled', 'Finanzas, CXC Pro, CXP y Bancos'],
                     ['accounting_enabled', 'Contabilidad, IVA y Centro Fiscal DTE'],
                     ['crm_enabled', 'CRM Comercial y Mapa de Rutas'],

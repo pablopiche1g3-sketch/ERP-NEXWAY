@@ -76,7 +76,7 @@ export function hasPermission(
   const rawMod = (moduleId || '').toLowerCase().trim();
   const canonicalMod = MODULE_ALIAS_TO_CANONICAL[rawMod] || rawMod;
 
-  if (customPermissions && Array.isArray(customPermissions.modules)) {
+  if (customPermissions && Array.isArray(customPermissions.modules) && customPermissions.modules.length > 0) {
     const normalizedAllowed = customPermissions.modules.map((m) => {
       const k = (m || '').toLowerCase().trim();
       return MODULE_ALIAS_TO_CANONICAL[k] || k;

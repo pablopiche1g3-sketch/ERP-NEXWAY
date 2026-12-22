@@ -449,6 +449,7 @@ export async function upsertTenantAndPlanServer(params: {
     expires_at: params.plan.expires_at || null,
     ai_enabled: params.plan.ai_enabled ?? tpl.ai_enabled,
     cloud_storage_enabled: params.plan.cloud_storage_enabled ?? tpl.cloud_storage_enabled,
+    billing_enabled: params.plan.billing_enabled ?? tpl.billing_enabled ?? true,
     finanzas_enabled: params.plan.finanzas_enabled ?? tpl.finanzas_enabled,
     crm_enabled: params.plan.crm_enabled ?? tpl.crm_enabled,
     accounting_enabled: params.plan.accounting_enabled ?? tpl.accounting_enabled,
@@ -493,11 +494,11 @@ export async function upsertTenantAndPlanServer(params: {
     .from('tenant_plans')
     .upsert(planRow, { onConflict: 'tenant_id' });
   if (pErr) {
-    // Fallback si la columna max_devices aún no existe en public.tenant_plans
-    const { max_devices: _md, ...planRowWithoutMaxDev } = planRow;
+    // Fallback si max_devices o billing_enabled aún no existen en public.tenant_plans
+    const { max_devices: _md, billing_enabled: _be, ...planRowSafe } = planRow;
     const { error: retryErr } = await sb
       .from('tenant_plans')
-      .upsert(planRowWithoutMaxDev, { onConflict: 'tenant_id' });
+      .upsert(planRowSafe, { onConflict: 'tenant_id' });
     if (retryErr) throw retryErr;
   }
 

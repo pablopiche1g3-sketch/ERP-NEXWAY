@@ -484,8 +484,18 @@ export async function loadCompanyVisibilityFromSupabase(): Promise<CompanyVisibi
       .eq('key', COMPANY_VISIBILITY_CONFIG_KEY)
       .maybeSingle();
 
-    if (error || !data?.value) {
+    if (error) {
       return readCachedCompanyVisibility();
+    }
+    if (!data?.value) {
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(LOCAL_CACHE_KEY);
+        } catch {
+          // ignore
+        }
+      }
+      return DEFAULT_COMPANY_VISIBILITY;
     }
     const normalized = normalizeCompanyVisibility(data.value);
     if (typeof window !== 'undefined') {

@@ -127,22 +127,28 @@ export function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
 
   // Permissions checking helper (Plan Feature Flags + Role Permissions)
   const filteredMenuItems = menuItems.filter(item => {
-    // Primero: respetar estrictamente los módulos activados en el Plan de la empresa
+    // 1. Respetar los módulos activados en el Plan / Visibilidad (Super Admin siempre ve todos)
     if (!isModuleAllowed(item.id)) return false;
 
-    // If admin or gerencia, show everything enabled by plan
-    if (isAdmin || role === 'gerencia') return true;
-    
-    // Strict restriction for Cajero
-    if (role === 'cajero') {
-      return item.id === 'billing';
+    // 2. Super Admin, Admin o Gerencia ven todo lo habilitado por el plan
+    const safeRole = role ? role.toLowerCase().trim() : 'pedidos';
+    if (
+      isSuperAdmin ||
+      isAdmin ||
+      safeRole === 'gerencia' ||
+      safeRole === 'gerente' ||
+      safeRole === 'administrador' ||
+      safeRole === 'admin'
+    ) {
+      return true;
     }
 
-    if (permissions && Array.isArray(permissions.modules)) {
+    // 3. Si el usuario tiene módulos personalizados asignados al crear/editarlo, respetarlos SIEMPRE
+    if (permissions && Array.isArray(permissions.modules) && permissions.modules.length > 0) {
       return permissions.modules.includes(item.id);
     }
-    
-    const safeRole = role ? role.toLowerCase().trim() : 'pedidos';
+
+    // 4. Fallback por rol base si no tiene módulos personalizados explícitos
     const allowed = ROLE_PERMISSIONS[safeRole] || ROLE_PERMISSIONS['pedidos'];
     return allowed.includes(item.id);
   });

@@ -191,20 +191,30 @@ export function TenantPlanProvider({ children }: { children: React.ReactNode }) 
   );
 
   const isModuleAllowed = useCallback(
-    (moduleIdOrRoute: string) =>
-      isModuleEnabledByPlan(plan, moduleIdOrRoute) &&
-      isCompanyModuleVisible(companyVisibility, moduleIdOrRoute),
-    [plan, companyVisibility]
+    (moduleIdOrRoute: string) => {
+      if (isSuperAdmin) return true;
+      return (
+        isModuleEnabledByPlan(plan, moduleIdOrRoute) &&
+        isCompanyModuleVisible(companyVisibility, moduleIdOrRoute)
+      );
+    },
+    [isSuperAdmin, plan, companyVisibility]
   );
 
   const isTabVisible = useCallback(
-    (tabId: string) => isCompanyTabVisible(companyVisibility, tabId),
-    [companyVisibility]
+    (tabId: string) => {
+      if (isSuperAdmin) return true;
+      return isCompanyTabVisible(companyVisibility, tabId);
+    },
+    [isSuperAdmin, companyVisibility]
   );
 
   const isSubTabVisible = useCallback(
-    (subTabId: string) => isCompanySubTabVisible(companyVisibility, subTabId),
-    [companyVisibility]
+    (subTabId: string) => {
+      if (isSuperAdmin) return true;
+      return isCompanySubTabVisible(companyVisibility, subTabId);
+    },
+    [isSuperAdmin, companyVisibility]
   );
 
   return (
