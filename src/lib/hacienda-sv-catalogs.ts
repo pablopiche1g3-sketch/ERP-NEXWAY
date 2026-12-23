@@ -99,6 +99,69 @@ export const CAT_013_MUNICIPIOS: Record<string, HaciendaCatalogItem[]> = {
   ]
 };
 
+// CAT-009: Tipo de Establecimiento del Emisor (Ministerio de Hacienda)
+export const CAT_009_TIPO_ESTABLECIMIENTO: HaciendaCatalogItem[] = [
+  { codigo: '01', descripcion: 'Sucursal / Agencia' },
+  { codigo: '02', descripcion: 'Casa Matriz' },
+  { codigo: '04', descripcion: 'Bodega' },
+  { codigo: '07', descripcion: 'Predio y/o patio' },
+  { codigo: '20', descripcion: 'Otro' },
+];
+
+// Distritos oficiales de El Salvador agrupados por "${deptCode}-${muniCode}" (Ley Especial de Reestructuración Municipal)
+export const DISTRITOS_POR_MUNICIPIO: Record<string, string[]> = {
+  '01-13': ['Atiquizaya', 'El Refugio', 'San Lorenzo', 'Turín'],
+  '01-14': ['Ahuachapán', 'Apaneca', 'Concepción de Ataco', 'Tacuba'],
+  '01-15': ['Guaymango', 'Jujutla', 'San Francisco Menéndez', 'San Pedro Puxtla'],
+  '02-14': ['Masahuat', 'Metapán', 'Santa Rosa Guachipilín', 'Texistepeque'],
+  '02-15': ['Santa Ana'],
+  '02-16': ['Coatepeque', 'El Congo'],
+  '02-17': ['Candelaria de la Frontera', 'Chalchuapa', 'El Porvenir', 'San Antonio Pajonal', 'San Sebastián Salitrillo', 'Santiago de la Frontera'],
+  '03-17': ['Juayúa', 'Nahuizalco', 'Salcoatitán', 'Santa Catarina Masahuat'],
+  '03-18': ['Nahulingo', 'San Antonio del Monte', 'Santo Domingo de Guzmán', 'Sonzacate', 'Sonsonate'],
+  '03-19': ['Armenia', 'Caluco', 'Cuisnahuat', 'Izalco', 'San Julián', 'Santa Isabel Ishuatán'],
+  '03-20': ['Acajutla'],
+  '04-34': ['Citalá', 'La Palma', 'San Ignacio'],
+  '04-35': ['Agua Caliente', 'Dulce Nombre de María', 'El Paraíso', 'La Reina', 'Nueva Concepción', 'San Fernando', 'San Francisco Morazán', 'San Rafael', 'Santa Rita', 'Tejutla'],
+  '04-36': ['Arcatao', 'Azacualpa', 'Cancasque', 'Chalatenango', 'Comalapa', 'Concepción Quezaltepeque', 'El Carrizal', 'La Laguna', 'Las Flores', 'Las Vueltas', 'Nombre de Jesús', 'Nueva Trinidad', 'Ojos de Agua', 'Potonico', 'San Antonio de la Cruz', 'San Antonio Los Ranchos', 'San Francisco Lempa', 'San Isidro Labrador', 'San Luis del Carmen', 'San Miguel de Mercedes'],
+  '05-23': ['Quezaltepeque', 'San Matías', 'San Pablo Tacachico'],
+  '05-24': ['Ciudad Arce', 'San Juan Opico'],
+  '05-25': ['Colón', 'Jayaque', 'Sacacoyo', 'Talnique', 'Tepecoyo'],
+  '05-26': ['Antiguo Cuscatlán', 'Huizúcar', 'Nuevo Cuscatlán', 'San José Villanueva', 'Zaragoza'],
+  '05-27': ['Chiltiupán', 'Jicalapa', 'La Libertad', 'Tamanique', 'Teotepeque'],
+  '05-28': ['Comasagua', 'Santa Tecla'],
+  '06-20': ['Aguilares', 'El Paisnal', 'Guazapa'],
+  '06-21': ['Apopa', 'Nejapa'],
+  '06-22': ['Ilopango', 'San Martín', 'Soyapango', 'Tonacatepeque'],
+  '06-23': ['Ayutuxtepeque', 'Ciudad Delgado', 'Cuscatancingo', 'Mejicanos', 'San Salvador'],
+  '06-24': ['Panchimalco', 'Rosario de Mora', 'San Marcos', 'Santiago Texacuangos', 'Santo Tomás'],
+  '07-17': ['Oratorio de Concepción', 'San Bartolomé Perulapía', 'San José Guayabal', 'San Pedro Perulapán', 'Suchitoto'],
+  '07-18': ['Candelaria', 'Cojutepeque', 'El Carmen', 'El Rosario', 'Monte San Juan', 'San Cristóbal', 'San Rafael Cedros', 'San Ramón', 'Santa Cruz Analquito', 'Santa Cruz Michapa', 'Tenancingo'],
+  '08-23': ['Cuyultitán', 'Olocuilta', 'San Juan Talpa', 'San Luis Talpa', 'San Pedro Masahuat', 'Tapalhuaca', 'San Francisco Chinameca'],
+  '08-24': ['El Rosario', 'Jerusalén', 'Mercedes La Ceiba', 'Paraíso de Osorio', 'San Antonio Masahuat', 'San Emigdio', 'San Juan Tepezontes', 'San Luis La Herradura', 'San Miguel Tepezontes', 'San Pedro Nonualco', 'Santa María Ostuma', 'Santiago Nonualco'],
+  '08-25': ['San Juan Nonualco', 'San Rafael Obrajuelo', 'Zacatecoluca'],
+  '09-10': ['Dolores', 'Guacotecti', 'San Isidro', 'Sensuntepeque', 'Victoria'],
+  '09-11': ['Cinquera', 'Ilobasco', 'Jutiapa', 'Tejutepeque'],
+  '10-14': ['Apastepeque', 'San Esteban Catarina', 'San Ildefonso', 'San Lorenzo', 'San Sebastián', 'Santa Clara', 'Santo Domingo'],
+  '10-15': ['Guadalupe', 'San Cayetano Istepeque', 'San Vicente', 'Tecoluca', 'Tepetitán', 'Verapaz'],
+  '11-24': ['Alegría', 'Berlín', 'El Triunfo', 'Estanzuelas', 'Jucuapa', 'Mercedes Umaña', 'Nueva Granada', 'San Buenaventura', 'Santiago de María'],
+  '11-25': ['California', 'Concepción Batres', 'Ereguayquín', 'Jucuarán', 'Ozatlán', 'San Dionisio', 'Santa Elena', 'Santa María', 'Tecapán', 'Usulután'],
+  '11-26': ['Jiquilisco', 'Puerto El Triunfo', 'San Agustín', 'San Francisco Javier'],
+  '12-21': ['Carolina', 'Chapeltique', 'Ciudad Barrios', 'Nuevo Edén de San Juan', 'San Antonio del Mosco', 'San Gerardo', 'San Luis de la Reina', 'Sesori'],
+  '12-22': ['Chirilagua', 'Comacarán', 'Moncagua', 'Quelepa', 'San Miguel', 'Uluazapa'],
+  '12-23': ['Chinameca', 'El Tránsito', 'Lolotique', 'Nueva Guadalupe', 'San Jorge', 'San Rafael Oriente'],
+  '13-27': ['Arambala', 'Cacaopera', 'Corinto', 'El Rosario', 'Joateca', 'Jocoaitique', 'Meanguera', 'Perquín', 'San Fernando', 'San Isidro', 'Torola'],
+  '13-28': ['Chilanga', 'Delicias de Concepción', 'El Divisadero', 'Gualococti', 'Guatajiagua', 'Jocoro', 'Lolotiquillo', 'Osicala', 'San Carlos', 'San Francisco Gotera', 'San Simón', 'Sensembra', 'Sociedad', 'Yamabal', 'Yoloaiquín'],
+  '14-19': ['Anamorós', 'Bolívar', 'Concepción de Oriente', 'El Sauce', 'Lislique', 'Nueva Esparta', 'Pasaquina', 'Polorós', 'San José La Fuente', 'Santa Rosa de Lima'],
+  '14-20': ['Conchagua', 'El Carmen', 'Intipucá', 'La Unión', 'Meanguera del Golfo', 'San Alejo', 'Yayantique', 'Yucuaiquín'],
+};
+
+export function findDistrictList(deptCode?: string, muniCode?: string): string[] {
+  if (!deptCode || !muniCode) return [];
+  const key = `${String(deptCode).padStart(2, '0')}-${String(muniCode).padStart(2, '0')}`;
+  return DISTRITOS_POR_MUNICIPIO[key] || [];
+}
+
 // CAT-022: Tipo de Documento de Identificación del Receptor
 export const CAT_022_TIPO_DOCUMENTO: HaciendaCatalogItem[] = [
   { codigo: '36', descripcion: 'NIT' },
@@ -426,4 +489,82 @@ export function calculateIvaRetention1Percent(
   if (!isGranContribuyente || docType !== 'CCF') return 0;
   if (subtotalGravado < 100) return 0;
   return Number((subtotalGravado * 0.01).toFixed(2));
+}
+
+export interface CompanyProfileMHCheck {
+  isReady: boolean;
+  missing: string[];
+  formatErrors: string[];
+}
+
+export function validateCompanyProfileMH(profile: {
+  razonSocial?: string;
+  nombreComercial?: string;
+  nit?: string;
+  nrc?: string;
+  codActividad?: string;
+  actividadEconomica?: string;
+  tipoEstablecimiento?: string;
+  departmentCode?: string;
+  municipalityCode?: string;
+  distrito?: string;
+  address?: string;
+  telefono?: string;
+  correo?: string;
+  codEstableMH?: string;
+  codPuntoVentaMH?: string;
+}): CompanyProfileMHCheck {
+  const missing: string[] = [];
+  const formatErrors: string[] = [];
+
+  if (!String(profile.razonSocial || '').trim()) missing.push('Razón Social');
+  if (!String(profile.nombreComercial || '').trim()) missing.push('Nombre Comercial');
+
+  const nitDigits = cleanDigitsOnly(profile.nit);
+  if (!nitDigits) {
+    missing.push('NIT');
+  } else if (nitDigits.length !== 14 && nitDigits.length !== 9) {
+    formatErrors.push(`NIT debe tener 14 dígitos (o 9 si es DUI homologado); actual: ${nitDigits.length}`);
+  }
+
+  const nrcDigits = cleanDigitsOnly(profile.nrc);
+  if (!nrcDigits) {
+    missing.push('NRC');
+  } else if (nrcDigits.length < 1 || nrcDigits.length > 8) {
+    formatErrors.push('NRC debe tener entre 1 y 8 dígitos sin letras');
+  }
+
+  if (!String(profile.codActividad || '').trim() || !String(profile.actividadEconomica || '').trim()) {
+    missing.push('Giro / Actividad Económica (CAT-019)');
+  }
+  if (!String(profile.tipoEstablecimiento || '').trim()) {
+    missing.push('Tipo de Establecimiento (CAT-009)');
+  }
+  if (!String(profile.departmentCode || '').trim()) missing.push('Departamento (CAT-012)');
+  if (!String(profile.municipalityCode || '').trim()) missing.push('Municipio (CAT-013)');
+  if (!String(profile.distrito || '').trim()) missing.push('Distrito');
+  if (!String(profile.address || '').trim()) missing.push('Dirección Fiscal');
+
+  const phoneDigits = cleanDigitsOnly(profile.telefono);
+  if (!phoneDigits) {
+    missing.push('Teléfono');
+  } else if (phoneDigits.length < 8) {
+    formatErrors.push('Teléfono debe tener al menos 8 dígitos');
+  }
+
+  const email = String(profile.correo || '').trim();
+  if (!email) {
+    missing.push('Correo Fiscal DTE');
+  } else if (!EMAIL_REGEX_MH.test(email)) {
+    formatErrors.push('Correo Fiscal DTE no tiene formato válido');
+  }
+
+  if (!String(profile.codEstableMH || '').trim()) missing.push('Código Establecimiento MH');
+  if (!String(profile.codPuntoVentaMH || '').trim()) missing.push('Código Punto de Venta MH');
+
+  return {
+    isReady: missing.length === 0 && formatErrors.length === 0,
+    missing,
+    formatErrors,
+  };
 }

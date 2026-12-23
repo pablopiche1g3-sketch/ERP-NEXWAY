@@ -37,8 +37,23 @@ function createDefaultTenantFromLegacy(
   const legacy = legacyCfg || {};
   const nit = cleanFiscalDigits(comp.nit) || '';
   const nrc = cleanFiscalDigits(comp.nrc) || '';
-  const companyName = (comp.company_name || comp.name || 'Empresa Emisora Principal').trim();
-  const commercialName = (comp.commercial_name || companyName).trim();
+  const companyName = (
+    comp.razonSocial ||
+    comp.company_name ||
+    comp.name ||
+    'Empresa Emisora Principal'
+  ).trim();
+  const commercialName = (
+    comp.nombreComercial ||
+    comp.commercial_name ||
+    companyName
+  ).trim();
+  const distrito = String(comp.distrito || '').trim();
+  const rawAddress = String(comp.address || 'San Salvador, El Salvador').trim();
+  const fullAddress =
+    distrito && !rawAddress.toLowerCase().includes(distrito.toLowerCase())
+      ? `${rawAddress}, Distrito de ${distrito}`
+      : rawAddress;
 
   return {
     id: 'tenant-principal',
@@ -54,17 +69,27 @@ function createDefaultTenantFromLegacy(
     commercialName,
     nit,
     nrc,
-    codActividad: cleanFiscalDigits(comp.cod_actividad) || '46630',
-    descActividad:
-      (comp.desc_actividad || comp.giro || 'Actividad comercial general').trim(),
-    tipoEstablecimiento: '01',
-    departamento: (comp.departamento || '06').toString().padStart(2, '0').slice(0, 2),
-    municipio: (comp.municipio || '14').toString().padStart(2, '0').slice(0, 2),
-    address: (comp.address || 'San Salvador, El Salvador').trim(),
-    phone: cleanFiscalDigits(comp.phone) || '',
-    email: (comp.email || '').trim(),
-    codEstableMH: (legacy.codEstableMH || 'M001').toUpperCase(),
-    codPuntoVentaMH: (legacy.codPuntoVentaMH || 'P001').toUpperCase(),
+    codActividad: cleanFiscalDigits(comp.codActividad || comp.cod_actividad) || '46630',
+    descActividad: (
+      comp.actividadEconomica ||
+      comp.desc_actividad ||
+      comp.giro ||
+      'Actividad comercial general'
+    ).trim(),
+    tipoEstablecimiento: comp.tipoEstablecimiento || '02',
+    departamento: (comp.departmentCode || comp.departamento || '06')
+      .toString()
+      .padStart(2, '0')
+      .slice(0, 2),
+    municipio: (comp.municipalityCode || comp.municipio || '23')
+      .toString()
+      .padStart(2, '0')
+      .slice(0, 2),
+    address: fullAddress,
+    phone: cleanFiscalDigits(comp.telefono || comp.phone) || '',
+    email: (comp.correo || comp.email || '').trim(),
+    codEstableMH: (comp.codEstableMH || legacy.codEstableMH || 'M001').toUpperCase(),
+    codPuntoVentaMH: (comp.codPuntoVentaMH || legacy.codPuntoVentaMH || 'P001').toUpperCase(),
     testApiUser: nit,
     hasTestApiPassword: false,
     hasTestCert: false,

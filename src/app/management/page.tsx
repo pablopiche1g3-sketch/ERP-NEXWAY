@@ -49,9 +49,12 @@ import ModuleVisibilitySettingsCard from './components/ModuleVisibilitySettingsC
 import WarehousesAndRegistersTab from '@/app/logistica/components/WarehousesAndRegistersTab';
 import { HaciendaGiroSelector } from '@/components/shared/HaciendaGiroSelector';
 import {
+  CAT_009_TIPO_ESTABLECIMIENTO,
   CAT_012_DEPARTAMENTOS,
   findDepartmentCode,
-  findMunicipalityList
+  findDistrictList,
+  findMunicipalityList,
+  validateCompanyProfileMH,
 } from '@/lib/hacienda-sv-catalogs';
 import PrintDesignerTab from './components/PrintDesignerTab';
 import ExecutiveQuickMetrics from './components/ExecutiveQuickMetrics';
@@ -135,7 +138,7 @@ export default function ManagementPage() {
   const [newBranchName, setNewBranchName] = useState('');
   const [isSavingBranch, setIsSavingBranch] = useState(false);
 
-  // Estados para Perfil de Empresa
+  // Estados para Perfil de Empresa (Esquema completo Emisor DTE - Ministerio de Hacienda)
   const [companyProfile, setCompanyProfile] = useState({
     razonSocial: '',
     nombreComercial: '',
@@ -143,28 +146,70 @@ export default function ManagementPage() {
     nrc: '',
     codActividad: '',
     actividadEconomica: '',
+    tipoEstablecimiento: '02',
+    categoriaContribuyente: 'MEDIANO',
     department: 'San Salvador',
     departmentCode: '06',
     municipality: 'San Salvador Centro (San Salvador / Mejicanos / Cuscatancingo / Ayutuxtepeque)',
     municipalityCode: '23',
-    address: ''
+    distrito: 'San Salvador',
+    address: '',
+    telefono: '',
+    correo: '',
+    codEstableMH: 'M001',
+    codPuntoVentaMH: 'P001',
   });
   const [isSavingCompanyProfile, setIsSavingCompanyProfile] = useState(false);
+
+  const companyProfileCheck = useMemo(
+    () => validateCompanyProfileMH(companyProfile),
+    [companyProfile]
+  );
+
+  const availableDistricts = useMemo(
+    () =>
+      findDistrictList(
+        companyProfile.departmentCode || findDepartmentCode(companyProfile.department),
+        companyProfile.municipalityCode
+      ),
+    [companyProfile.departmentCode, companyProfile.department, companyProfile.municipalityCode]
+  );
 
   const handleSaveCompanyProfile = async () => {
     setIsSavingCompanyProfile(true);
     try {
+      const payload = {
+        ...companyProfile,
+        codEstableMH: (companyProfile.codEstableMH || 'M001').toUpperCase().trim(),
+        codPuntoVentaMH: (companyProfile.codPuntoVentaMH || 'P001').toUpperCase().trim(),
+        // Alias sincronizados para compatibilidad con el emisor DTE en servidor (tenant-store.ts)
+        company_name: companyProfile.razonSocial,
+        commercial_name: companyProfile.nombreComercial,
+        cod_actividad: companyProfile.codActividad,
+        desc_actividad: companyProfile.actividadEconomica,
+        departamento: companyProfile.departmentCode,
+        municipio: companyProfile.municipalityCode,
+        phone: companyProfile.telefono,
+        email: companyProfile.correo,
+      };
       const { error } = await supabase
         .from('system_config')
         .upsert({
           key: 'company_profile',
-          value: companyProfile
+          value: payload,
         });
 
       if (error) throw error;
+      setCompanyProfile((prev) => ({
+        ...prev,
+        codEstableMH: payload.codEstableMH,
+        codPuntoVentaMH: payload.codPuntoVentaMH,
+      }));
       toast({
-        title: "Perfil Guardado",
-        description: "Los datos de la empresa han sido actualizados exitosamente."
+        title: "Perfil Fiscal Guardado",
+        description: companyProfileCheck.isReady
+          ? "Datos fiscales completos y listos para documentos DTE de Hacienda."
+          : "Perfil guardado. Aún puedes completar los campos pendientes marcados abajo."
       });
     } catch (err: any) {
       console.error(err);
@@ -656,10 +701,30 @@ export default function ManagementPage() {
         setActiveCashDraftRemote(draftConf.value);
       }
 
-      // Cargar perfil de empresa
+      // Cargar perfil de empresa (fusionando valores guardados con campos nuevos MH)
       const { data: compConf } = await supabase.from('system_config').select('*').eq('key', 'company_profile').maybeSingle();
-      if (compConf && compConf.value) {
-        setCompanyProfile(compConf.value);
+      if (compConf && compConf.value && typeof compConf.value === 'object') {
+        const v = compConf.value as Record<string, any>;
+        const deptCode = v.departmentCode || v.departamento || findDepartmentCode(v.department) || '06';
+        const muniCode = v.municipalityCode || v.municipio || '23';
+        const dists = findDistrictList(deptCode, muniCode);
+        setCompanyProfile((prev) => ({
+          ...prev,
+          ...v,
+          razonSocial: v.razonSocial || v.company_name || prev.razonSocial,
+          nombreComercial: v.nombreComercial || v.commercial_name || prev.nombreComercial,
+          codActividad: v.codActividad || v.cod_actividad || prev.codActividad,
+          actividadEconomica: v.actividadEconomica || v.desc_actividad || prev.actividadEconomica,
+          tipoEstablecimiento: v.tipoEstablecimiento || prev.tipoEstablecimiento,
+          categoriaContribuyente: v.categoriaContribuyente || prev.categoriaContribuyente,
+          departmentCode: deptCode,
+          municipalityCode: muniCode,
+          distrito: v.distrito || dists[0] || prev.distrito,
+          telefono: v.telefono || v.phone || prev.telefono,
+          correo: v.correo || v.email || prev.correo,
+          codEstableMH: v.codEstableMH || prev.codEstableMH,
+          codPuntoVentaMH: v.codPuntoVentaMH || prev.codPuntoVentaMH,
+        }));
       }
 
       // Cargar sucursales
@@ -1623,7 +1688,7 @@ export default function ManagementPage() {
                 },
                 gmail: {
                   title: 'Correo Unificado DTE (Salida y Entrada)',
-                  desc: 'Alias receptor único de compras, modo Live/Simulación, cuota mensual y auditoría de envíos PDF + JSON.',
+                  desc: 'Alias receptor único de compras, modo Pruebas / En Vivo, cuota mensual y auditoría de envíos PDF + JSON.',
                 },
                 permissions: {
                   title: 'Control de Usuarios, PIN y Accesos',
@@ -1722,6 +1787,48 @@ export default function ManagementPage() {
                   </div>
                   <div className="space-y-2">
                     <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest">
+                      Tipo de Establecimiento (CAT-009 MH)
+                    </Label>
+                    <Select
+                      value={companyProfile.tipoEstablecimiento || '02'}
+                      onValueChange={(val) =>
+                        setCompanyProfile({ ...companyProfile, tipoEstablecimiento: val })
+                      }
+                    >
+                      <SelectTrigger className="h-11 text-xs font-bold bg-muted rounded-xl border-none">
+                        <SelectValue placeholder="Seleccione tipo..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {CAT_009_TIPO_ESTABLECIMIENTO.map((t) => (
+                          <SelectItem key={t.codigo} value={t.codigo} className="text-xs">
+                            [{t.codigo}] {t.descripcion}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest">
+                      Categoría de Contribuyente (MH)
+                    </Label>
+                    <Select
+                      value={companyProfile.categoriaContribuyente || 'MEDIANO'}
+                      onValueChange={(val) =>
+                        setCompanyProfile({ ...companyProfile, categoriaContribuyente: val })
+                      }
+                    >
+                      <SelectTrigger className="h-11 text-xs font-bold bg-muted rounded-xl border-none">
+                        <SelectValue placeholder="Seleccione categoría..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="PEQUENO" className="text-xs">Pequeño Contribuyente</SelectItem>
+                        <SelectItem value="MEDIANO" className="text-xs">Mediano Contribuyente</SelectItem>
+                        <SelectItem value="GRANDE" className="text-xs">Gran Contribuyente (Agente Retenedor 1%)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest">
                       Departamento (CAT-012 MH)
                     </Label>
                     <Select
@@ -1730,12 +1837,14 @@ export default function ManagementPage() {
                         const dept = CAT_012_DEPARTAMENTOS.find((d) => d.codigo === deptCode);
                         const munis = findMunicipalityList(deptCode);
                         const firstMuni = munis[0];
+                        const dists = findDistrictList(deptCode, firstMuni?.codigo || '');
                         setCompanyProfile({
                           ...companyProfile,
                           departmentCode: deptCode,
                           department: dept?.descripcion || 'San Salvador',
                           municipalityCode: firstMuni?.codigo || '',
-                          municipality: firstMuni?.descripcion || ''
+                          municipality: firstMuni?.descripcion || '',
+                          distrito: dists[0] || '',
                         });
                       }}
                     >
@@ -1761,10 +1870,12 @@ export default function ManagementPage() {
                         const deptCode = companyProfile.departmentCode || findDepartmentCode(companyProfile.department);
                         const munis = findMunicipalityList(deptCode);
                         const muni = munis.find((m) => m.codigo === muniCode);
+                        const dists = findDistrictList(deptCode, muniCode);
                         setCompanyProfile({
                           ...companyProfile,
                           municipalityCode: muniCode,
-                          municipality: muni?.descripcion || ''
+                          municipality: muni?.descripcion || '',
+                          distrito: dists[0] || '',
                         });
                       }}
                     >
@@ -1780,9 +1891,55 @@ export default function ManagementPage() {
                       </SelectContent>
                     </Select>
                   </div>
+                  <div className="space-y-2">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest">
+                      Distrito (División Territorial SV)
+                    </Label>
+                    {availableDistricts.length > 0 ? (
+                      <Select
+                        value={
+                          availableDistricts.includes(companyProfile.distrito)
+                            ? companyProfile.distrito
+                            : availableDistricts[0]
+                        }
+                        onValueChange={(dist) =>
+                          setCompanyProfile({ ...companyProfile, distrito: dist })
+                        }
+                      >
+                        <SelectTrigger className="h-11 text-xs font-bold bg-muted rounded-xl border-none">
+                          <SelectValue placeholder="Seleccione distrito..." />
+                        </SelectTrigger>
+                        <SelectContent className="max-w-[340px]">
+                          {availableDistricts.map((dist) => (
+                            <SelectItem key={dist} value={dist} className="text-xs">
+                              {dist}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Input
+                        placeholder="Ej. San Salvador"
+                        value={companyProfile.distrito || ''}
+                        onChange={(e) => setCompanyProfile({ ...companyProfile, distrito: e.target.value })}
+                        className="h-11 text-sm font-semibold bg-muted rounded-xl border-none"
+                      />
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest">
+                      Teléfono del Establecimiento (MH)
+                    </Label>
+                    <Input
+                      placeholder="Ej. 2200-0000"
+                      value={companyProfile.telefono || ''}
+                      onChange={(e) => setCompanyProfile({ ...companyProfile, telefono: e.target.value })}
+                      className="h-11 text-sm font-bold bg-muted rounded-xl border-none font-mono"
+                    />
+                  </div>
                   <div className="space-y-2 md:col-span-2">
                     <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest">
-                      Dirección Fiscal del Establecimiento
+                      Dirección Fiscal del Establecimiento (Complemento MH)
                     </Label>
                     <Input
                       placeholder="Ej. Calle Principal #123, Col. Escalón..."
@@ -1791,12 +1948,86 @@ export default function ManagementPage() {
                       className="h-11 text-sm font-semibold bg-muted rounded-xl border-none"
                     />
                   </div>
+                  <div className="space-y-2 md:col-span-2">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest">
+                      Correo Electrónico Fiscal (Emisor DTE · MH)
+                    </Label>
+                    <Input
+                      type="email"
+                      placeholder="Ej. facturacion@miempresa.com"
+                      value={companyProfile.correo || ''}
+                      onChange={(e) => setCompanyProfile({ ...companyProfile, correo: e.target.value })}
+                      className="h-11 text-sm font-semibold bg-muted rounded-xl border-none"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest">
+                      Código Establecimiento MH (codEstableMH)
+                    </Label>
+                    <Input
+                      placeholder="M001"
+                      maxLength={4}
+                      value={companyProfile.codEstableMH || 'M001'}
+                      onChange={(e) =>
+                        setCompanyProfile({
+                          ...companyProfile,
+                          codEstableMH: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''),
+                        })
+                      }
+                      className="h-11 text-sm font-bold bg-muted rounded-xl border-none font-mono uppercase"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest">
+                      Código Punto de Venta MH (codPuntoVentaMH)
+                    </Label>
+                    <Input
+                      placeholder="P001"
+                      maxLength={4}
+                      value={companyProfile.codPuntoVentaMH || 'P001'}
+                      onChange={(e) =>
+                        setCompanyProfile({
+                          ...companyProfile,
+                          codPuntoVentaMH: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''),
+                        })
+                      }
+                      className="h-11 text-sm font-bold bg-muted rounded-xl border-none font-mono uppercase"
+                    />
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2 p-4 bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-xl">
-                  <CheckCircle2 size={16} />
-                  <span className="text-xs font-bold">Verificación con Ministerio de Hacienda Activa (Simulada)</span>
-                </div>
+                {companyProfileCheck.isReady ? (
+                  <div className="flex items-start gap-2.5 p-4 bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 rounded-xl">
+                    <CheckCircle2 size={16} className="shrink-0 mt-0.5" />
+                    <div className="text-xs leading-relaxed">
+                      <span className="font-black block">
+                        Perfil Fiscal DTE completo y validado (CAT-009 / CAT-012 / CAT-013 / CAT-019)
+                      </span>
+                      <span className="opacity-85">
+                        Los datos de emisor están listos para generar documentos y conectarse con Ministerio de Hacienda en Contabilidad → Centro DTE / Hacienda MH.
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-start gap-2.5 p-4 bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 rounded-xl">
+                    <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+                    <div className="text-xs leading-relaxed space-y-1">
+                      <span className="font-black block">
+                        Faltan datos obligatorios del Emisor según Ministerio de Hacienda
+                      </span>
+                      {companyProfileCheck.missing.length > 0 && (
+                        <div>
+                          <strong>Pendientes:</strong> {companyProfileCheck.missing.join(', ')}.
+                        </div>
+                      )}
+                      {companyProfileCheck.formatErrors.length > 0 && (
+                        <div>
+                          <strong>Formato:</strong> {companyProfileCheck.formatErrors.join(' · ')}.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <Button 
                   onClick={handleSaveCompanyProfile} 
