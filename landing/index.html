@@ -941,6 +941,126 @@
       }
     }
 
+    /* Real Screenshots Gallery */
+    .gallery-stage {
+      padding: 18px;
+      display: grid;
+      gap: 16px;
+    }
+
+    .gallery-frame {
+      position: relative;
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #0b1020;
+      cursor: zoom-in;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+    }
+
+    .gallery-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+      transition: transform 0.25s ease;
+    }
+
+    .gallery-frame:hover img {
+      transform: scale(1.01);
+    }
+
+    .gallery-zoom-badge {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      background: rgba(15, 23, 42, 0.82);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 800;
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      backdrop-filter: blur(6px);
+    }
+
+    .gallery-caption {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+      align-items: center;
+      padding: 14px 16px;
+      border-radius: 16px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+    }
+
+    .gallery-caption h3 {
+      margin: 0 0 4px;
+      font-size: 15px;
+      font-weight: 900;
+    }
+
+    .gallery-caption p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .gallery-bullets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .lightbox-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 70;
+      background: rgba(2, 6, 23, 0.88);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      cursor: zoom-out;
+    }
+
+    .lightbox-backdrop.open {
+      display: flex;
+    }
+
+    .lightbox-inner {
+      max-width: 1240px;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .lightbox-inner img {
+      width: 100%;
+      max-height: 82vh;
+      object-fit: contain;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: #0b1020;
+    }
+
+    .lightbox-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    @media (min-width: 820px) {
+      .gallery-caption {
+        grid-template-columns: 1.2fr 0.8fr;
+      }
+    }
+
     /* Footer */
     footer {
       border-top: 1px solid var(--border);
@@ -1130,7 +1250,7 @@
       </a>
 
       <nav class="nav-links" aria-label="Navegación principal">
-        <a href="#demo-interactiva">Probar Demo</a>
+        <a href="#vistas-reales">Ver Sistema</a>
         <a href="#modulos">Módulos</a>
         <a href="#soluciones">Soluciones</a>
         <a href="#cotizador">Cotizar</a>
@@ -1157,7 +1277,7 @@
           <strong>asistente NexBot IA opcional</strong> para consultar métricas al instante.
         </p>
         <div class="hero-cta">
-          <a href="#demo-interactiva" class="btn btn-primary btn-lg">Probar Demo Interactiva</a>
+          <a href="#vistas-reales" class="btn btn-primary btn-lg">Ver Pantallas Reales</a>
           <a href="#cotizador" class="btn btn-outline btn-lg">Armar mi Cotización</a>
           <button type="button" class="btn btn-outline btn-lg" onclick="openLoginModal()">Ya soy cliente</button>
         </div>
@@ -1202,12 +1322,12 @@
       </div>
     </section>
 
-    <!-- DEMO INTERACTIVA DEL SISTEMA -->
-    <section id="demo-interactiva">
+    <!-- GALERÍA REAL DE PANTALLAS DEL SISTEMA -->
+    <section id="vistas-reales">
       <div class="section-head">
-        <div class="eyebrow">Simulador en Vivo · Datos de Ejemplo</div>
-        <h2>Prueba cómo se siente operar NexWay ERP antes de cotizar</h2>
-        <p>Toca las pestañas y botones: cada acción (facturar, ingresar una compra DTE, descargar un JSON externo o mover una ruta) se sincroniza en vivo aquí mismo.</p>
+        <div class="eyebrow">Sistema Real en Producción · Sin Promesas</div>
+        <h2>Conoce la interfaz real de NexWay ERP por dentro</h2>
+        <p>Capturas reales de cada módulo en operación. Toca cualquier pestaña para explorar o haz clic en la imagen para ampliarla en pantalla completa.</p>
       </div>
 
       <div class="demo-shell">
@@ -1216,190 +1336,41 @@
             <span class="demo-dot" style="background:#ef4444"></span>
             <span class="demo-dot" style="background:#f59e0b"></span>
             <span class="demo-dot" style="background:#10b981"></span>
-            <span style="margin-left:6px">miempresa.nexwayerp.com · Modo Demostración</span>
+            <span style="margin-left:6px" id="gallery-url-bar">miempresa.nexwayerp.com/billing · Terminal de Ventas POS</span>
           </div>
-          <span class="demo-pill ok">● Automatización Exacta + NexBot Opcional</span>
+          <span class="demo-pill ok">● Interfaz Real · PC, Tablet y Móvil</span>
         </div>
 
         <div class="demo-tabs" role="tablist">
-          <button type="button" class="demo-tab active" data-demo-tab="pos" onclick="switchDemoTab('pos')">🧾 1. Facturación POS (1 Pantalla)</button>
-          <button type="button" class="demo-tab" data-demo-tab="inv" onclick="switchDemoTab('inv')">📦 2. Inventario &amp; Auto-Descargo JSON</button>
-          <button type="button" class="demo-tab" data-demo-tab="dte" onclick="switchDemoTab('dte')">📩 3. Bandeja DTE Proveedores</button>
-          <button type="button" class="demo-tab" data-demo-tab="rutas" onclick="switchDemoTab('rutas')">🛵 4. Seguimiento y Rutas en Vivo</button>
-          <button type="button" class="demo-tab" data-demo-tab="ia" onclick="switchDemoTab('ia')">🤖 5. NexBot IA de Consultoría</button>
+          <button type="button" class="demo-tab active" data-screen="pos" onclick="selectGalleryScreen('pos')">🧾 1. Facturación POS (1 Pantalla)</button>
+          <button type="button" class="demo-tab" data-screen="inventario" onclick="selectGalleryScreen('inventario')">📦 2. Logística e Inventario FIFO</button>
+          <button type="button" class="demo-tab" data-screen="dte" onclick="selectGalleryScreen('dte')">📩 3. Bandeja DTE Proveedores</button>
+          <button type="button" class="demo-tab" data-screen="rutas" onclick="selectGalleryScreen('rutas')">🛵 4. Rutas y Seguimiento en Vivo</button>
+          <button type="button" class="demo-tab" data-screen="dashboard" onclick="selectGalleryScreen('dashboard')">📊 5. Dashboard &amp; NexBot IA</button>
         </div>
 
-        <div class="demo-body">
-          <!-- TAB 1: POS 1 PANTALLA -->
-          <div class="demo-panel active" id="demo-panel-pos">
-            <div class="demo-split">
-              <div class="demo-subcard">
-                <h4>
-                  <span>Catálogo Rápido (1 clic agrega)</span>
-                  <span style="display:flex;gap:6px">
-                    <button type="button" class="demo-chip active" id="demo-doc-cf" onclick="setDemoDocType('CF')">CF (01)</button>
-                    <button type="button" class="demo-chip" id="demo-doc-ccf" onclick="setDemoDocType('CCF')">CCF (03)</button>
-                  </span>
-                </h4>
-                <div class="demo-list" id="demo-pos-catalog"></div>
-              </div>
-
-              <div class="demo-subcard" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px">
-                <div>
-                  <h4>
-                    <span>Ticket en Curso</span>
-                    <span class="demo-pill info" id="demo-doc-badge">Factura CF (01)</span>
-                  </h4>
-                  <div class="demo-list" id="demo-pos-cart"></div>
-                </div>
-                <div style="border-top:1px solid var(--border);padding-top:12px;display:grid;gap:8px">
-                  <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted)">
-                    <span>Subtotal + IVA (13%)</span>
-                    <strong id="demo-pos-subtotal" style="color:var(--text)">$0.00</strong>
-                  </div>
-                  <div style="display:flex;justify-content:space-between;font-size:16px;font-weight:900">
-                    <span>TOTAL A COBRAR</span>
-                    <span id="demo-pos-total" style="color:var(--success)">$0.00</span>
-                  </div>
-                  <button type="button" class="btn btn-primary" style="width:100%" onclick="emitDemoSale()">
-                    Emitir DTE + Enviar Correo + Descontar Stock →
-                  </button>
-                  <div id="demo-pos-toast" class="demo-toast"></div>
-                </div>
-              </div>
-            </div>
+        <div class="gallery-stage">
+          <div class="gallery-frame" onclick="openLightbox()">
+            <img
+              id="gallery-img"
+              src="/screens/pos.png"
+              alt="Terminal de Ventas POS en 1 sola pantalla — NexWay ERP"
+              loading="eager"
+            />
+            <span class="gallery-zoom-badge">🔍 Clic para ampliar</span>
           </div>
 
-          <!-- TAB 2: INVENTARIO & AUTO-DESCARGO JSON -->
-          <div class="demo-panel" id="demo-panel-inv">
-            <div class="demo-split">
-              <div class="demo-subcard">
-                <h4>
-                  <span>Existencias en Tiempo Real (FIFO · 0 Negativos)</span>
-                  <span class="demo-pill ok">Sincronizado</span>
-                </h4>
-                <div class="demo-list" id="demo-inv-list"></div>
-              </div>
-              <div class="demo-subcard" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px">
-                <div>
-                  <h4><span>Descargos DTE Externos (Sin cambiar de facturador)</span></h4>
-                  <p style="margin:0 0 12px;font-size:12.5px;color:var(--muted)">
-                    Si ya usas otro sistema para emitir facturas, el JSON llega automáticamente por correo o lo arrastras aquí y el sistema rebaja tu inventario con reglas exactas.
-                  </p>
-                  <div style="display:grid;gap:8px">
-                    <button type="button" class="btn btn-primary" onclick="simulateExternalJson(false)">
-                      📩 Simular llegada de JSON externo (-2 un.)
-                    </button>
-                    <button type="button" class="btn btn-outline" onclick="simulateExternalJson(true)">
-                      🛡️ Probar bloqueo automático de negativos (-50 un.)
-                    </button>
-                  </div>
-                </div>
-                <div id="demo-inv-toast" class="demo-toast"></div>
-              </div>
+          <div class="gallery-caption">
+            <div>
+              <h3 id="gallery-title">Facturación POS en 1 sola pantalla — diseñada para mostradores rápidos</h3>
+              <p id="gallery-desc">
+                Cambia entre CF (01) y CCF (03) en un toque, busca o escanea en memoria sin trabones, elige método de pago, coordina motoristas y emite DTE con correo automático sin abrir 5 ventanas.
+              </p>
             </div>
-          </div>
-
-          <!-- TAB 3: BANDEJA DTE PROVEEDORES -->
-          <div class="demo-panel" id="demo-panel-dte">
-            <div class="demo-split">
-              <div class="demo-subcard">
-                <h4>
-                  <span>Buzón Automático: compras.miempresa@dte.nexwayerp.com</span>
-                  <span class="demo-pill ok">En vivo</span>
-                </h4>
-                <div class="demo-row" style="flex-direction:column;align-items:stretch;gap:8px">
-                  <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                    <strong>Distribuidora Modelo S.A. de C.V.</strong>
-                    <span class="demo-pill info" id="demo-dte-status">PENDIENTE DE INGRESO</span>
-                  </div>
-                  <div style="font-size:12px;color:var(--muted)">
-                    Crédito Fiscal (DTE-03) · Archivo <code>factura_proveedor.json</code> leído automáticamente:
-                  </div>
-                  <div style="font-size:12px;background:var(--bg-elev);padding:10px;border-radius:10px;border:1px solid var(--border)">
-                    • <strong>+10 un.</strong> Galón Pintura Acrílica Blanca (SKU-001)<br/>
-                    • <strong>+6 un.</strong> Thinner Industrial 1 Gal (SKU-002)
-                  </div>
-                  <button type="button" class="btn btn-primary" id="demo-dte-btn" onclick="ingestDemoSupplierDte()">
-                    Ingresar Compra y Sumar a Bodega (1 clic) →
-                  </button>
-                </div>
-                <div id="demo-dte-toast" class="demo-toast"></div>
-              </div>
-
-              <div class="demo-subcard">
-                <h4><span>¿Qué automatiza esto por ti?</span></h4>
-                <ul class="plan-list" style="margin-top:0">
-                  <li><span class="check">✓</span> No digitas código por código ni montos manuales.</li>
-                  <li><span class="check">✓</span> Recuerda la equivalencia entre código del proveedor y tu SKU interno.</li>
-                  <li><span class="check">✓</span> Actualiza existencias y último costo de compra al instante.</li>
-                  <li><span class="check">✓</span> Alimenta tus libros de compras IVA y cuentas por pagar.</li>
-                </ul>
-              </div>
-            </div>
-          </div>
-
-          <!-- TAB 4: SEGUIMIENTO Y RUTAS EN VIVO -->
-          <div class="demo-panel" id="demo-panel-rutas">
-            <div class="demo-split">
-              <div class="demo-subcard">
-                <h4>
-                  <span>Estado en Vivo · Motorista / Motociclista</span>
-                  <span class="demo-pill info" id="demo-driver-badge">En ruta</span>
-                </h4>
-                <div class="demo-chip-row" id="demo-driver-status-row">
-                  <button type="button" class="demo-chip" onclick="setDemoDriverStatus('Disponible')">Disponible</button>
-                  <button type="button" class="demo-chip active" onclick="setDemoDriverStatus('En ruta')">En ruta</button>
-                  <button type="button" class="demo-chip" onclick="setDemoDriverStatus('Diligencia')">Diligencia</button>
-                  <button type="button" class="demo-chip" onclick="setDemoDriverStatus('Regresando')">Regresando</button>
-                </div>
-                <div class="demo-list" id="demo-stops-list"></div>
-              </div>
-
-              <div class="demo-subcard">
-                <h4><span>Bitácora de Actividades (Sincronizada con Caja)</span></h4>
-                <div class="demo-chip-row">
-                  <button type="button" class="demo-chip" onclick="addDemoActivity('🏭 Retirando mercadería donde proveedor')">+ Retiro proveedor</button>
-                  <button type="button" class="demo-chip" onclick="addDemoActivity('💵 Gestionando cobro / Quedan')">+ Cobro / Quedan</button>
-                  <button type="button" class="demo-chip" onclick="addDemoActivity('🏦 Trámite bancario / remesa')">+ Banco</button>
-                </div>
-                <div class="demo-list" id="demo-activities-list"></div>
-                <div id="demo-rutas-toast" class="demo-toast"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- TAB 5: NEXBOT IA DE CONSULTORÍA -->
-          <div class="demo-panel" id="demo-panel-ia">
-            <div class="demo-split">
-              <div class="demo-subcard">
-                <h4>
-                  <span>NexBot · Asistente IA de Consultoría (Opcional)</span>
-                  <span class="demo-pill info">Solo lectura / apoyo</span>
-                </h4>
-                <p style="margin:0 0 12px;font-size:12.5px;color:var(--muted)">
-                  Toca una pregunta y NexBot analiza los datos vivos de esta demo para responderte en segundos:
-                </p>
-                <div class="demo-chip-row">
-                  <button type="button" class="demo-chip" onclick="askDemoNexbot('stock')">¿Qué productos están bajos de stock?</button>
-                  <button type="button" class="demo-chip" onclick="askDemoNexbot('ventas')">¿Cuánto llevamos vendido en la demo?</button>
-                  <button type="button" class="demo-chip" onclick="askDemoNexbot('ruta')">¿Qué anda haciendo el motorista ahorita?</button>
-                  <button type="button" class="demo-chip" onclick="askDemoNexbot('creditos')">¿Cómo avisa créditos vencidos?</button>
-                </div>
-                <div id="demo-ai-answer" class="demo-row" style="flex-direction:column;align-items:flex-start;gap:6px;line-height:1.55">
-                  <strong>🤖 NexBot listo para consultar:</strong>
-                  <span style="color:var(--muted)">Haz clic en cualquiera de las preguntas de arriba (o haz primero una venta en la pestaña 1) y verás cómo NexBot consulta tus datos al instante sin alterar ninguna operación.</span>
-                </div>
-              </div>
-
-              <div class="demo-subcard">
-                <h4><span>¿Por qué separamos Automatización de IA?</span></h4>
-                <ul class="plan-list" style="margin-top:0">
-                  <li><span class="check">✓</span> <strong>Operar = Automatización 100 % exacta:</strong> facturar, calcular IVA, FIFO y rebajar stock usan código determinista sin errores ni consumo de tokens.</li>
-                  <li><span class="check">✓</span> <strong>Consultar = NexBot IA opcional:</strong> responde dudas gerenciales, detecta stock estancado y ayuda a capacitar usuarios nuevos.</li>
-                  <li><span class="check">✓</span> <strong>Control total de costos:</strong> tú decides si activar NexBot o trabajar 100 % con automatización pura.</li>
-                </ul>
-              </div>
+            <div class="gallery-bullets" id="gallery-bullets">
+              <span class="demo-pill ok">✓ Catálogo instantáneo</span>
+              <span class="demo-pill info">✓ Online MH · CF / CCF / NC</span>
+              <span class="demo-pill info">✓ Rutas Motoristas en vivo</span>
             </div>
           </div>
         </div>
@@ -1423,6 +1394,17 @@
         </div>
       </div>
     </section>
+
+    <!-- LIGHTBOX AMPLIAR CAPTURA -->
+    <div id="gallery-lightbox" class="lightbox-backdrop" onclick="closeLightbox()" role="dialog" aria-modal="true" aria-label="Vista ampliada del sistema">
+      <div class="lightbox-inner" onclick="event.stopPropagation()">
+        <div class="lightbox-bar">
+          <span id="lightbox-title">NexWay ERP</span>
+          <button type="button" class="btn btn-outline" onclick="closeLightbox()">Cerrar ✕</button>
+        </div>
+        <img id="lightbox-img" src="/screens/pos.png" alt="Vista ampliada de NexWay ERP" />
+      </div>
+    </div>
 
     <!-- SELECTOR INTERACTIVO DE PROBLEMAS -->
     <section id="problemas">
@@ -1877,7 +1859,10 @@
     });
 
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') closeLoginModal();
+      if (e.key === 'Escape') {
+        closeLoginModal();
+        closeLightbox();
+      }
     });
 
     function updateTenantPreview() {
@@ -1918,294 +1903,98 @@
       err.style.display = 'block';
     }
 
-    // === SIMULADOR INTERACTIVO DE NEXWAY ERP (DATOS 100% GENÉRICOS EN MEMORIA) ===
-    const demoState = {
-      docType: 'CF',
-      salesCount: 0,
-      salesTotal: 0,
-      supplierIngested: false,
-      driverStatus: 'En ruta',
-      products: [
-        { sku: 'SKU-001', name: 'Pintura Acrílica Blanca 1 Gal', price: 24.5, stock: 8 },
-        { sku: 'SKU-002', name: 'Thinner Industrial 1 Gal', price: 11.75, stock: 5 },
-        { sku: 'SKU-003', name: 'Brocha Profesional 3"', price: 4.25, stock: 14 },
-      ],
-      cart: [{ sku: 'SKU-001', qty: 1 }],
-      stops: [
-        { id: 'st-1', client: 'Cliente Comercial A', zone: 'San Salvador Centro', status: 'EN_CAMINO' },
-        { id: 'st-2', client: 'Ferretería Ejemplo B', zone: 'Santa Tecla', status: 'PENDIENTE' },
-      ],
-      activities: [
-        { id: 'ac-1', text: '📦 Entregando pedido DTE-00142', done: false, time: '10:15' },
-      ],
+    // === GALERÍA VISUAL DE CAPTURAS REALES DE NEXWAY ERP ===
+    const GALLERY_SCREENS = {
+      pos: {
+        img: '/screens/pos.png',
+        url: 'miempresa.nexwayerp.com/billing · Terminal de Ventas POS',
+        title: 'Facturación POS en 1 sola pantalla — diseñada para mostradores rápidos',
+        desc: 'Cambia entre CF (01) y CCF (03) en un toque, busca o escanea en memoria sin trabones, elige método de pago, coordina motoristas y emite DTE con correo automático sin abrir 5 ventanas.',
+        bullets: [
+          { text: '✓ Catálogo instantáneo', cls: 'ok' },
+          { text: '✓ Online MH · CF / CCF / NC', cls: 'info' },
+          { text: '✓ Rutas Motoristas en vivo', cls: 'info' },
+        ],
+      },
+      inventario: {
+        img: '/screens/inventario.png',
+        url: 'miempresa.nexwayerp.com/logistica · Logística, FIFO y Descargos DTE',
+        title: 'Control total de inventario FIFO, bodegas y descargos DTE externos',
+        desc: 'Consulta existencias por bodega y categoría en segundos, gestiona catálogo maestro, toma física con PIN, fraccionamiento, producción BOM y descargos automáticos por correo/JSON sin negativos.',
+        bullets: [
+          { text: '✓ Bloqueo estricto 0 negativos', cls: 'ok' },
+          { text: '✓ Kardex Valorizado FIFO', cls: 'info' },
+          { text: '✓ Descargos DTE Externos (JSON)', cls: 'info' },
+        ],
+      },
+      dte: {
+        img: '/screens/bandeja-dte.png',
+        url: 'miempresa.nexwayerp.com/compras · Buzón Automático DTE Proveedores',
+        title: 'Bandeja DTE de Proveedores — automatización real sin digitar facturas',
+        desc: 'Cada empresa recibe su correo exclusivo para facturas de proveedores. Los archivos JSON y PDF se leen automáticamente para ingresar compras, actualizar costos y alimentar tus libros IVA en 1 clic.',
+        bullets: [
+          { text: '✓ Lectura automática JSON / PDF', cls: 'ok' },
+          { text: '✓ Vinculación de códigos proveedor', cls: 'info' },
+          { text: '✓ Ingreso a bodega en 1 clic', cls: 'info' },
+        ],
+      },
+      rutas: {
+        img: '/screens/rutas.png',
+        url: 'miempresa.nexwayerp.com/crm · Seguimiento y Rutas en Vivo',
+        title: 'Seguimiento en vivo entre Caja, Motociclistas y Motoristas',
+        desc: 'Planifica la trayectoria óptima sobre mapa real, reordena prioridades desde mostrador y recibe en tiempo real qué anda realizando cada unidad (entregas, retiros donde proveedores o trámites).',
+        bullets: [
+          { text: '✓ Mapa real con ruta óptima', cls: 'ok' },
+          { text: '✓ Sincronizado Caja ↔ Teléfono', cls: 'info' },
+          { text: '✓ Bitácora de diligencias en vivo', cls: 'info' },
+        ],
+      },
+      dashboard: {
+        img: '/screens/dashboard.png',
+        url: 'miempresa.nexwayerp.com · Centro de Operaciones & NexBot IA',
+        title: 'Panel principal por rol + alertas automáticas y NexBot IA de consultoría',
+        desc: 'Detecta al instante productos sin existencia, créditos vencidos, pedidos pendientes y stock estancado. Además incluye Mi Buzón interno y el asistente NexBot IA opcional para consultas gerenciales.',
+        bullets: [
+          { text: '✓ Alertas automáticas por rol', cls: 'ok' },
+          { text: '✓ NexBot IA opcional de consulta', cls: 'info' },
+          { text: '✓ Instalable como App en PC/Móvil', cls: 'info' },
+        ],
+      },
     };
+    let activeGalleryKey = 'pos';
 
-    function switchDemoTab(tab) {
-      document.querySelectorAll('.demo-tab').forEach(function (b) {
-        b.classList.toggle('active', b.getAttribute('data-demo-tab') === tab);
+    function selectGalleryScreen(key) {
+      const s = GALLERY_SCREENS[key];
+      if (!s) return;
+      activeGalleryKey = key;
+      document.querySelectorAll('#vistas-reales .demo-tab').forEach(function (b) {
+        b.classList.toggle('active', b.getAttribute('data-screen') === key);
       });
-      document.querySelectorAll('.demo-panel').forEach(function (p) {
-        p.classList.toggle('active', p.id === 'demo-panel-' + tab);
-      });
-      renderAllDemo();
-    }
-
-    function showDemoToast(id, text, kind) {
-      const el = document.getElementById(id);
-      if (!el) return;
-      el.textContent = text;
-      el.className = 'demo-toast show ' + (kind || '');
-    }
-
-    function setDemoDocType(type) {
-      demoState.docType = type;
-      document.getElementById('demo-doc-cf').classList.toggle('active', type === 'CF');
-      document.getElementById('demo-doc-ccf').classList.toggle('active', type === 'CCF');
-      document.getElementById('demo-doc-badge').textContent =
-        type === 'CCF' ? 'Crédito Fiscal CCF (03)' : 'Factura CF (01)';
-      renderDemoPos();
-    }
-
-    function addDemoCartItem(sku) {
-      const prod = demoState.products.find(function (p) { return p.sku === sku; });
-      if (!prod) return;
-      const existing = demoState.cart.find(function (c) { return c.sku === sku; });
-      const nextQty = (existing ? existing.qty : 0) + 1;
-      if (nextQty > prod.stock) {
-        showDemoToast('demo-pos-toast', '🛡️ Bloqueo 0 negativos: solo quedan ' + prod.stock + ' un. de ' + prod.name + '.', 'danger');
-        return;
-      }
-      if (existing) existing.qty = nextQty;
-      else demoState.cart.push({ sku: sku, qty: 1 });
-      renderDemoPos();
-    }
-
-    function removeDemoCartItem(sku) {
-      demoState.cart = demoState.cart.filter(function (c) { return c.sku !== sku; });
-      renderDemoPos();
-    }
-
-    function emitDemoSale() {
-      if (demoState.cart.length === 0) {
-        showDemoToast('demo-pos-toast', 'Agrega al menos 1 producto del catálogo rápido.', 'danger');
-        return;
-      }
-      let total = 0;
-      demoState.cart.forEach(function (item) {
-        const p = demoState.products.find(function (x) { return x.sku === item.sku; });
-        if (p) {
-          p.stock = Math.max(0, p.stock - item.qty);
-          total += p.price * item.qty;
-        }
-      });
-      demoState.salesCount += 1;
-      demoState.salesTotal += total;
-      const corr = 'DTE-' + (demoState.docType === 'CCF' ? '03' : '01') + '-000' + (142 + demoState.salesCount);
-      demoState.cart = [];
-      renderAllDemo();
-      showDemoToast(
-        'demo-pos-toast',
-        '✓ ' + corr + ' emitido por $' + total.toFixed(2) + ' · Correo enviado y stock rebajado al instante (revisa la pestaña 2).',
-        'ok'
-      );
-    }
-
-    function simulateExternalJson(forceNegative) {
-      const target = demoState.products[0];
-      const qty = forceNegative ? 50 : 2;
-      if (target.stock < qty) {
-        showDemoToast(
-          'demo-inv-toast',
-          '🛡️ Alerta 0 Negativos: el JSON pidió ' + qty + ' un. de ' + target.sku + ' pero solo hay ' + target.stock + ' un. Descargo bloqueado para evitar stock negativo.',
-          'danger'
-        );
-        return;
-      }
-      target.stock -= qty;
-      renderAllDemo();
-      showDemoToast(
-        'demo-inv-toast',
-        '✓ JSON externo procesado automáticamente: -' + qty + ' un. de ' + target.name + ' (quedan ' + target.stock + ' un.).',
-        'ok'
-      );
-    }
-
-    function ingestDemoSupplierDte() {
-      demoState.products[0].stock += 10;
-      demoState.products[1].stock += 6;
-      demoState.supplierIngested = true;
-      document.getElementById('demo-dte-status').textContent = 'INGRESADO ✓';
-      document.getElementById('demo-dte-status').className = 'demo-pill ok';
-      renderAllDemo();
-      showDemoToast(
-        'demo-dte-toast',
-        '✓ Compra ingresada en 1 clic: +10 un. SKU-001 y +6 un. SKU-002 sumados al inventario FIFO (mira la pestaña 2).',
-        'ok'
-      );
-    }
-
-    function setDemoDriverStatus(status) {
-      demoState.driverStatus = status;
-      document.getElementById('demo-driver-badge').textContent = status;
-      document.querySelectorAll('#demo-driver-status-row .demo-chip').forEach(function (btn) {
-        btn.classList.toggle('active', btn.textContent.trim() === status);
-      });
-      showDemoToast('demo-rutas-toast', '✓ Estado sincronizado en vivo con Caja POS: Motorista ahora está "' + status + '".', 'ok');
-    }
-
-    function cycleDemoStop(id) {
-      const st = demoState.stops.find(function (x) { return x.id === id; });
-      if (!st) return;
-      if (st.status === 'PENDIENTE') {
-        st.status = 'EN_CAMINO';
-        setDemoDriverStatus('En ruta');
-      } else if (st.status === 'EN_CAMINO') {
-        st.status = 'ENTREGADO';
-      } else {
-        st.status = 'PENDIENTE';
-      }
-      renderDemoRutas();
-      showDemoToast('demo-rutas-toast', '✓ Parada "' + st.client + '" actualizada a ' + st.status.replace('_', ' ') + ' en Caja y teléfono.', 'ok');
-    }
-
-    function addDemoActivity(text) {
-      const now = new Date();
-      const hhmm = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
-      demoState.activities.unshift({ id: 'ac-' + Date.now(), text: text, done: false, time: hhmm });
-      demoState.activities = demoState.activities.slice(0, 6);
-      setDemoDriverStatus('Diligencia');
-      renderDemoRutas();
-    }
-
-    function toggleDemoActivity(id) {
-      const a = demoState.activities.find(function (x) { return x.id === id; });
-      if (!a) return;
-      a.done = !a.done;
-      renderDemoRutas();
-    }
-
-    function askDemoNexbot(topic) {
-      const box = document.getElementById('demo-ai-answer');
-      if (!box) return;
-      let title = '🤖 NexBot Consultoría';
-      let msg = '';
-      if (topic === 'stock') {
-        const low = demoState.products.filter(function (p) { return p.stock <= 6; });
-        msg = low.length
-          ? 'Detecté ' + low.length + ' producto(s) con existencia baja: ' + low.map(function (p) { return p.name + ' (' + p.stock + ' un.)'; }).join(', ') + '. Sugerencia: incluirlos en la Hoja de Pedido de Bodega.'
-          : 'Todo tu catálogo de prueba tiene stock saludable (> 6 un. por SKU).';
-      } else if (topic === 'ventas') {
-        msg = demoState.salesCount > 0
-          ? 'En esta sesión de prueba llevas ' + demoState.salesCount + ' DTE emitido(s) por un total de $' + demoState.salesTotal.toFixed(2) + ', con rebaja automática de inventario FIFO.'
-          : 'Aún no has emitido ventas en la demo. Ve a la pestaña 1 (Facturación POS), haz clic en "Emitir DTE" y vuelve a preguntarme.';
-      } else if (topic === 'ruta') {
-        const pending = demoState.stops.filter(function (s) { return s.status !== 'ENTREGADO'; }).length;
-        const latest = demoState.activities[0] ? demoState.activities[0].text : 'Sin diligencias extra';
-        msg = 'Estado actual del motorista: ' + demoState.driverStatus + ' · Paradas pendientes: ' + pending + ' · Última bitácora: ' + latest + '.';
-      } else {
-        msg = 'El panel principal y Finanzas muestran alertas automáticas de créditos vencidos y por vencer (con días de atraso y saldo pendiente) sin necesidad de que la IA altere ningún dato.';
-      }
-      box.innerHTML = '<strong>' + title + ':</strong><span>' + msg + '</span>';
-    }
-
-    function renderDemoPos() {
-      const catEl = document.getElementById('demo-pos-catalog');
-      const cartEl = document.getElementById('demo-pos-cart');
-      if (!catEl || !cartEl) return;
-
-      catEl.innerHTML = demoState.products
-        .map(function (p) {
-          return (
-            '<div class="demo-row">' +
-            '<div><strong>' + p.name + '</strong><div style="font-size:11px;color:var(--muted)">' + p.sku + ' · Stock: <strong>' + p.stock + ' un.</strong></div></div>' +
-            '<div style="display:flex;align-items:center;gap:8px">' +
-            '<strong>$' + p.price.toFixed(2) + '</strong>' +
-            '<button type="button" class="demo-chip" onclick="addDemoCartItem(\'' + p.sku + '\')">+ Agregar</button>' +
-            '</div></div>'
-          );
-        })
-        .join('');
-
-      let total = 0;
-      if (demoState.cart.length === 0) {
-        cartEl.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:8px 0">Toca "+ Agregar" en un producto para armar la factura en 1 clic.</div>';
-      } else {
-        cartEl.innerHTML = demoState.cart
-          .map(function (c) {
-            const p = demoState.products.find(function (x) { return x.sku === c.sku; });
-            if (!p) return '';
-            const sub = p.price * c.qty;
-            total += sub;
-            return (
-              '<div class="demo-row">' +
-              '<div><strong>' + c.qty + '× ' + p.name + '</strong></div>' +
-              '<div style="display:flex;align-items:center;gap:8px">' +
-              '<strong>$' + sub.toFixed(2) + '</strong>' +
-              '<button type="button" class="demo-chip" onclick="removeDemoCartItem(\'' + c.sku + '\')">✕</button>' +
-              '</div></div>'
-            );
-          })
-          .join('');
-      }
-      document.getElementById('demo-pos-subtotal').textContent = '$' + total.toFixed(2);
-      document.getElementById('demo-pos-total').textContent = '$' + total.toFixed(2);
-    }
-
-    function renderDemoInv() {
-      const el = document.getElementById('demo-inv-list');
-      if (!el) return;
-      el.innerHTML = demoState.products
-        .map(function (p) {
-          const cls = p.stock <= 3 ? 'danger' : p.stock <= 6 ? 'warn' : 'ok';
-          return (
-            '<div class="demo-row">' +
-            '<div><strong>' + p.name + '</strong><div style="font-size:11px;color:var(--muted)">' + p.sku + ' · PVP $' + p.price.toFixed(2) + '</div></div>' +
-            '<span class="demo-pill ' + cls + '">' + p.stock + ' un.</span>' +
-            '</div>'
-          );
+      document.getElementById('gallery-url-bar').textContent = s.url;
+      const img = document.getElementById('gallery-img');
+      img.src = s.img;
+      img.alt = s.title;
+      document.getElementById('gallery-title').textContent = s.title;
+      document.getElementById('gallery-desc').textContent = s.desc;
+      document.getElementById('gallery-bullets').innerHTML = s.bullets
+        .map(function (b) {
+          return '<span class="demo-pill ' + b.cls + '">' + b.text + '</span>';
         })
         .join('');
     }
 
-    function renderDemoRutas() {
-      const stopsEl = document.getElementById('demo-stops-list');
-      const actsEl = document.getElementById('demo-activities-list');
-      if (!stopsEl || !actsEl) return;
-
-      stopsEl.innerHTML = demoState.stops
-        .map(function (st) {
-          const pillCls = st.status === 'ENTREGADO' ? 'ok' : st.status === 'EN_CAMINO' ? 'info' : 'warn';
-          const btnLbl = st.status === 'PENDIENTE' ? 'Marcar En camino 🛵' : st.status === 'EN_CAMINO' ? 'Marcar Entregado ✓' : 'Reiniciar';
-          return (
-            '<div class="demo-row">' +
-            '<div><strong>' + st.client + '</strong><div style="font-size:11px;color:var(--muted)">📍 ' + st.zone + '</div></div>' +
-            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
-            '<span class="demo-pill ' + pillCls + '">' + st.status.replace('_', ' ') + '</span>' +
-            '<button type="button" class="demo-chip" onclick="cycleDemoStop(\'' + st.id + '\')">' + btnLbl + '</button>' +
-            '</div></div>'
-          );
-        })
-        .join('');
-
-      actsEl.innerHTML = demoState.activities
-        .map(function (a) {
-          return (
-            '<div class="demo-row" style="' + (a.done ? 'opacity:0.65' : '') + '">' +
-            '<div><strong>' + a.text + '</strong><div style="font-size:11px;color:var(--muted)">Registrado ' + a.time + '</div></div>' +
-            '<button type="button" class="demo-chip ' + (a.done ? 'active' : '') + '" onclick="toggleDemoActivity(\'' + a.id + '\')">' + (a.done ? 'Listo ✓' : 'Completar') + '</button>' +
-            '</div>'
-          );
-        })
-        .join('');
+    function openLightbox() {
+      const s = GALLERY_SCREENS[activeGalleryKey] || GALLERY_SCREENS.pos;
+      document.getElementById('lightbox-img').src = s.img;
+      document.getElementById('lightbox-title').textContent = s.title;
+      document.getElementById('gallery-lightbox').classList.add('open');
     }
 
-    function renderAllDemo() {
-      renderDemoPos();
-      renderDemoInv();
-      renderDemoRutas();
+    function closeLightbox() {
+      const lb = document.getElementById('gallery-lightbox');
+      if (lb) lb.classList.remove('open');
     }
 
-    renderAllDemo();
     updateQuote();
   </script>
 </body>
