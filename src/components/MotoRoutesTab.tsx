@@ -36,18 +36,25 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { supabase } from '@/supabase/client';
+import { useUser } from '@/supabase/use-user';
 import {
   calculateDistanceKm,
   parseCoordsFromText,
   type SellerRouteStop,
 } from '@/components/CrmMap';
 import {
+  ACTIVITY_CATEGORY_META,
+  DRIVER_STATUS_META,
   MOTO_ROUTES_CONFIG_KEY,
   fetchRoadRoute,
   loadMotoRoutesHistory,
   priorityRank,
   resolveStopPriority,
   saveMotoRoutesHistory,
+  subscribeMotoRoutesRealtime,
+  type DriverLiveStatus,
+  type MotoActivityCategory,
+  type MotoDriverActivity,
   type MotoPriorityLevel,
   type MotoRouteHistoryEntry,
   type MotoRouteStop,
@@ -132,6 +139,7 @@ export default function MotoRoutesTab({
   gpsLoading = false,
   toast,
 }: MotoRoutesTabProps) {
+  const { user, role } = useUser();
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<any>(null);
   const layersRef = useRef<any[]>([]);
@@ -140,13 +148,25 @@ export default function MotoRoutesTab({
     return (sellers || [])
       .filter((s) => {
         const r = String(s.role || '').toLowerCase();
-        return r.includes('moto') || r.includes('reparto') || r.includes('entreg') || r.includes('ruta');
+        return (
+          r.includes('moto') ||
+          r.includes('motorista') ||
+          r.includes('chofer') ||
+          r.includes('conductor') ||
+          r.includes('reparto') ||
+          r.includes('entreg') ||
+          r.includes('ruta')
+        );
       })
-      .map((s) => ({
-        id: `usr-moto-${s.id}`,
-        name: s.full_name || s.email,
-        driverEmail: s.email,
-      }));
+      .map((s) => {
+        const r = String(s.role || '').toLowerCase();
+        return {
+          id: `usr-moto-${s.id}`,
+          name: s.full_name || s.email,
+          vehicleType: r.includes('motorista') || r.includes('chofer') || r.includes('conductor') ? 'VEHICULO' : 'MOTO',
+          driverEmail: s.email,
+        };
+      });
   }, [sellers]);
 
   const branchPins = useMemo(
@@ -169,11 +189,15 @@ export default function MotoRoutesTab({
 
   const [units, setUnits] = useState<MotoUnit[]>([]);
   const [stops, setStops] = useState<MotoRouteStop[]>([]);
+  const [activities, setActivities] = useState<MotoDriverActivity[]>([]);
   const [historyEntries, setHistoryEntries] = useState<MotoRouteHistoryEntry[]>([]);
   const [subView, setSubView] = useState<'active' | 'history'>('active');
   const [selectedMotoId, setSelectedMotoId] = useState<string>('');
   const [focusedStopId, setFocusedStopId] = useState<string | null>(null);
   const [mobileView, setMobileView] = useState<'mapa' | 'lista'>('mapa');
+  const [newActivityText, setNewActivityText] = useState('');
+  const [newActivityCategory, setNewActivityCategory] = useState<MotoActivityCategory>('RETIRO_PROVEEDOR');
+  const [newUnitVehicleType, setNewUnitVehicleType] = useState<'MOTO' | 'VEHICULO'>('MOTO');
 
   useEffect(() => {
     loadMotoRoutesHistory()
@@ -295,6 +319,17 @@ export default function MotoRoutesTab({
       return Array.from(byId.values());
     };
 
+    const applyState = (val?: Partial<MotoRoutesPersistedState>) => {
+      if (!active || !val) return;
+      const remoteStops = Array.isArray(val.stops) ? val.stops : [];
+      const remoteActivities = Array.isArray(val.activities) ? val.activities : [];
+      const merged = filterRealUnits(val.units, remoteStops);
+      setUnits(merged);
+      setSelectedMotoId((prev) => (prev && (prev === 'all' || merged.some((u) => u.id === prev)) ? prev : merged[0]?.id || ''));
+      setStops(remoteStops);
+      setActivities(remoteActivities);
+    };
+
     const loadState = async () => {
       let currentStops: MotoRouteStop[] = [];
       try {
@@ -302,10 +337,7 @@ export default function MotoRoutesTab({
         if (localRaw && active) {
           const parsed = JSON.parse(localRaw) as MotoRoutesPersistedState;
           currentStops = Array.isArray(parsed?.stops) ? parsed.stops : [];
-          const merged = filterRealUnits(parsed?.units, currentStops);
-          setUnits(merged);
-          setSelectedMotoId((prev) => (prev && (prev === 'all' || merged.some((u) => u.id === prev)) ? prev : merged[0]?.id || ''));
-          setStops(currentStops);
+          applyState(parsed);
         }
       } catch {}
 
@@ -316,12 +348,7 @@ export default function MotoRoutesTab({
         .maybeSingle();
 
       if (active && data?.value && typeof data.value === 'object') {
-        const val = data.value as Partial<MotoRoutesPersistedState>;
-        const remoteStops = Array.isArray(val.stops) ? val.stops : [];
-        const merged = filterRealUnits(val.units, remoteStops);
-        setUnits(merged);
-        setSelectedMotoId((prev) => (prev && (prev === 'all' || merged.some((u) => u.id === prev)) ? prev : merged[0]?.id || ''));
-        setStops(remoteStops);
+        applyState(data.value as Partial<MotoRoutesPersistedState>);
       } else if (active) {
         const merged = filterRealUnits([], currentStops);
         setUnits(merged);
@@ -330,11 +357,21 @@ export default function MotoRoutesTab({
     };
 
     loadState();
-    const onExternalUpdate = () => loadState();
-    window.addEventListener('nexway:moto-routes-updated', onExternalUpdate);
+    const unsubscribeRealtime = subscribeMotoRoutesRealtime((incoming) => {
+      if (incoming) {
+        applyState(incoming);
+      } else {
+        loadState();
+      }
+    });
+    const pollInterval = setInterval(() => {
+      if (document.visibilityState === 'visible') loadState();
+    }, 25000);
+
     return () => {
       active = false;
-      window.removeEventListener('nexway:moto-routes-updated', onExternalUpdate);
+      clearInterval(pollInterval);
+      unsubscribeRealtime();
     };
   }, [realMotoUsers]);
 
@@ -402,12 +439,22 @@ export default function MotoRoutesTab({
     return todayInvoices.filter((inv) => !existingCorrelatives.has(inv.correlative));
   }, [todayInvoices, stops]);
 
-  const persistState = async (nextUnits: MotoUnit[], nextStops: MotoRouteStop[]) => {
+  const persistState = async (
+    nextUnits: MotoUnit[],
+    nextStops: MotoRouteStop[],
+    nextActivities: MotoDriverActivity[] = activities
+  ) => {
     setUnits(nextUnits);
     setStops(nextStops);
-    const payload: MotoRoutesPersistedState = { units: nextUnits, stops: nextStops };
+    setActivities(nextActivities);
+    const payload: MotoRoutesPersistedState = {
+      units: nextUnits,
+      stops: nextStops,
+      activities: nextActivities,
+    };
     try {
       localStorage.setItem(MOTO_ROUTES_CONFIG_KEY, JSON.stringify(payload));
+      window.dispatchEvent(new Event('nexway:moto-routes-updated'));
     } catch {}
     const { error } = await supabase
       .from('system_config')
@@ -415,6 +462,140 @@ export default function MotoRoutesTab({
     if (error) {
       console.error('Error guardando rutas de motociclistas:', error);
     }
+  };
+
+  const currentActorLabel = useMemo(() => {
+    const emailShort = user?.email ? user.email.split('@')[0] : 'Usuario';
+    return role ? `${emailShort} (${role})` : emailShort;
+  }, [user, role]);
+
+  const unitActivities = useMemo(() => {
+    const filtered =
+      selectedMotoId === 'all' || !selectedMotoId
+        ? activities
+        : activities.filter((a) => a.motoId === selectedMotoId);
+    return [...filtered].sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'EN_CURSO' ? -1 : 1;
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+  }, [activities, selectedMotoId]);
+
+  const handleUpdateUnitStatus = async (unitId: string, liveStatus: DriverLiveStatus, customActivity?: string) => {
+    const nowIso = new Date().toISOString();
+    const nextUnits = units.map((u) =>
+      u.id === unitId
+        ? {
+            ...u,
+            liveStatus,
+            currentActivity: customActivity !== undefined ? customActivity : u.currentActivity,
+            statusUpdatedAt: nowIso,
+            statusUpdatedBy: currentActorLabel,
+          }
+        : u
+    );
+    await persistState(nextUnits, stops, activities);
+    toast({
+      title: `Estado actualizado: ${DRIVER_STATUS_META[liveStatus].short}`,
+      description: 'Sincronizado en tiempo real con Caja POS y Gerencia.',
+    });
+  };
+
+  const handleAddActivity = async (presetText?: string, presetCategory?: MotoActivityCategory) => {
+    const text = (presetText ?? newActivityText).trim();
+    const category = presetCategory ?? newActivityCategory;
+    if (!text) return;
+    const targetUnit = activeUnit || units[0];
+    if (!targetUnit) {
+      toast({
+        variant: 'destructive',
+        title: 'Registra una unidad primero',
+        description: 'Agrega un motociclista o motorista para registrar sus actividades.',
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const entry: MotoDriverActivity = {
+      id: `mact-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      motoId: targetUnit.id,
+      motoName: targetUnit.name,
+      category,
+      description: text,
+      status: 'EN_CURSO',
+      createdBy: currentActorLabel,
+      createdAt: nowIso,
+    };
+
+    const nextStatus: DriverLiveStatus =
+      category === 'ENTREGA' ? 'EN_RUTA' : 'EN_DILIGENCIA';
+    const nextUnits = units.map((u) =>
+      u.id === targetUnit.id
+        ? {
+            ...u,
+            liveStatus: nextStatus,
+            currentActivity: `${ACTIVITY_CATEGORY_META[category].emoji} ${text}`,
+            statusUpdatedAt: nowIso,
+            statusUpdatedBy: currentActorLabel,
+          }
+        : u
+    );
+
+    const nextActivities = [entry, ...activities].slice(0, 80);
+    await persistState(nextUnits, stops, nextActivities);
+    if (!presetText) setNewActivityText('');
+    toast({
+      title: 'Actividad registrada en vivo',
+      description: `${targetUnit.name}: ${text}`,
+    });
+  };
+
+  const handleToggleActivityStatus = async (activityId: string) => {
+    const nowIso = new Date().toISOString();
+    const nextActivities = activities.map((a) =>
+      a.id === activityId
+        ? {
+            ...a,
+            status: (a.status === 'EN_CURSO' ? 'COMPLETADO' : 'EN_CURSO') as 'EN_CURSO' | 'COMPLETADO',
+            completedAt: a.status === 'EN_CURSO' ? nowIso : undefined,
+          }
+        : a
+    );
+    await persistState(units, stops, nextActivities);
+  };
+
+  const handleDeleteActivity = async (activityId: string) => {
+    const nextActivities = activities.filter((a) => a.id !== activityId);
+    await persistState(units, stops, nextActivities);
+  };
+
+  const handleToggleInTransit = async (stopId: string) => {
+    const targetStop = stops.find((s) => s.id === stopId);
+    if (!targetStop || targetStop.delivered) return;
+    const nextInTransit = !targetStop.inTransit;
+    const nowIso = new Date().toISOString();
+    const nextStops = stops.map((s) => {
+      if (s.id === stopId) {
+        return { ...s, inTransit: nextInTransit, inTransitAt: nextInTransit ? nowIso : undefined };
+      }
+      if (nextInTransit && s.motoId === targetStop.motoId && s.inTransit) {
+        return { ...s, inTransit: false };
+      }
+      return s;
+    });
+    const nextUnits = nextInTransit
+      ? units.map((u) =>
+          u.id === targetStop.motoId
+            ? {
+                ...u,
+                liveStatus: 'EN_RUTA' as DriverLiveStatus,
+                currentActivity: `🛵 En camino a ${targetStop.customerName}`,
+                statusUpdatedAt: nowIso,
+                statusUpdatedBy: currentActorLabel,
+              }
+            : u
+        )
+      : units;
+    await persistState(nextUnits, nextStops, activities);
   };
 
   const activeUnit = useMemo<MotoUnit | null>(
@@ -747,12 +928,37 @@ export default function MotoRoutesTab({
   };
 
   const handleToggleDelivered = async (stopId: string) => {
+    const targetStop = stops.find((s) => s.id === stopId);
+    const becomingDelivered = targetStop ? !targetStop.delivered : false;
+    const nowIso = new Date().toISOString();
     const nextStops = stops.map((s) =>
       s.id === stopId
-        ? { ...s, delivered: !s.delivered, deliveredAt: !s.delivered ? new Date().toISOString() : undefined }
+        ? {
+            ...s,
+            delivered: !s.delivered,
+            inTransit: false,
+            deliveredAt: !s.delivered ? nowIso : undefined,
+          }
         : s
     );
-    await persistState(units, nextStops);
+    const nextUnits =
+      becomingDelivered && targetStop
+        ? units.map((u) => {
+            if (u.id !== targetStop.motoId) return u;
+            const remainingForUnit = nextStops.filter((st) => st.motoId === u.id && !st.delivered).length;
+            return {
+              ...u,
+              liveStatus: (remainingForUnit === 0 ? 'REGRESANDO' : 'EN_RUTA') as DriverLiveStatus,
+              currentActivity:
+                remainingForUnit === 0
+                  ? `✓ Entregó ${targetStop.customerName} (ruta completada)`
+                  : `✓ Entregó ${targetStop.customerName} (${remainingForUnit} pend.)`,
+              statusUpdatedAt: nowIso,
+              statusUpdatedBy: currentActorLabel,
+            };
+          })
+        : units;
+    await persistState(nextUnits, nextStops, activities);
   };
 
   const handleDeleteStop = async (stopId: string) => {
@@ -918,17 +1124,25 @@ export default function MotoRoutesTab({
     const created: MotoUnit = {
       id: `moto-${Date.now()}`,
       name: newUnitName.trim(),
+      vehicleType: newUnitVehicleType,
       plate: newUnitPlate.trim().toUpperCase() || undefined,
       phone: newUnitPhone.trim() || undefined,
+      liveStatus: 'DISPONIBLE',
+      statusUpdatedAt: new Date().toISOString(),
+      statusUpdatedBy: currentActorLabel,
     };
     const nextUnits = [...units, created];
-    await persistState(nextUnits, stops);
+    await persistState(nextUnits, stops, activities);
     setSelectedMotoId(created.id);
     setNewUnitName('');
     setNewUnitPlate('');
     setNewUnitPhone('');
+    setNewUnitVehicleType('MOTO');
     setShowAddUnit(false);
-    toast({ title: 'Motocicleta registrada', description: `Se agregó "${created.name}" a la flota.` });
+    toast({
+      title: newUnitVehicleType === 'VEHICULO' ? 'Motorista / Vehículo registrado' : 'Motociclista registrado',
+      description: `Se agregó "${created.name}" a la flota en vivo.`,
+    });
   };
 
   const handleOpenFullGoogleRoute = () => {
@@ -1037,9 +1251,10 @@ export default function MotoRoutesTab({
           zoomControl: true,
         });
 
-        L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
           maxZoom: 19,
-          attribution: '© OpenStreetMap © CARTO | NexWay ERP Rutas Sugeridas',
+          subdomains: ['a', 'b', 'c'],
+          attribution: '© OpenStreetMap | NexWay ERP Rutas Sugeridas',
         }).addTo(map);
 
         mapInstanceRef.current = map;
@@ -1374,7 +1589,8 @@ export default function MotoRoutesTab({
                       </SelectItem>
                       {units.map((u) => (
                         <SelectItem key={u.id} value={u.id} className="text-xs font-semibold">
-                          🏍️ {u.name} {u.plate ? `(${u.plate})` : ''}
+                          {u.vehicleType === 'VEHICULO' ? '🚗' : '🏍️'} {u.name} {u.plate ? `(${u.plate})` : ''}
+                          {u.liveStatus ? ` · ${DRIVER_STATUS_META[u.liveStatus].short}` : ''}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -1387,7 +1603,7 @@ export default function MotoRoutesTab({
                   onClick={() => setShowAddUnit((v) => !v)}
                   className="h-9 rounded-xl text-xs font-bold gap-1"
                 >
-                  <Plus size={13} /> Moto
+                  <Plus size={13} /> Moto / Motorista
                 </Button>
 
                 {/* Selector / Fijador de Tienda de Origen */}
@@ -1499,11 +1715,23 @@ export default function MotoRoutesTab({
           </div>
         </div>
 
-        {/* Formulario inline rápido para agregar nueva motocicleta */}
+        {/* Formulario inline rápido para agregar nueva unidad (Motociclista o Motorista) */}
         {showAddUnit && (
           <div className="p-3 rounded-xl bg-muted/40 border border-border flex flex-wrap items-center gap-2">
+            <Select
+              value={newUnitVehicleType}
+              onValueChange={(v) => setNewUnitVehicleType(v as 'MOTO' | 'VEHICULO')}
+            >
+              <SelectTrigger className="h-8 text-xs rounded-lg w-36 font-bold">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="MOTO" className="text-xs font-semibold">🏍️ Motociclista</SelectItem>
+                <SelectItem value="VEHICULO" className="text-xs font-semibold">🚗 Motorista / Vehículo</SelectItem>
+              </SelectContent>
+            </Select>
             <Input
-              placeholder="Nombre motorista o unidad (Ej. Carlos · Moto 3)"
+              placeholder="Nombre motorista o unidad (Ej. Carlos · Moto 3 / Pick-up)"
               value={newUnitName}
               onChange={(e) => setNewUnitName(e.target.value)}
               className="h-8 text-xs rounded-lg flex-1 min-w-[180px]"
@@ -1521,7 +1749,7 @@ export default function MotoRoutesTab({
               className="h-8 text-xs rounded-lg w-36"
             />
             <Button type="button" size="sm" onClick={handleCreateUnit} className="h-8 text-xs font-bold bg-red-600 hover:bg-red-700 text-white rounded-lg">
-              Guardar Moto
+              Guardar Unidad
             </Button>
             <Button type="button" size="sm" variant="ghost" onClick={() => setShowAddUnit(false)} className="h-8 text-xs">
               Cancelar
@@ -1588,6 +1816,177 @@ export default function MotoRoutesTab({
           </div>
         </div>
       </div>
+
+      {/* Sincronización en Vivo: Estado del Motociclista/Motorista + Bitácora de lo que anda realizando */}
+      {units.length > 0 && (
+        <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-black text-foreground flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                  Estado y Bitácora en Vivo (Sincronizado con Caja POS)
+                </span>
+                {activeUnit && (
+                  <Badge
+                    variant="outline"
+                    className={`text-[10px] font-black ${
+                      DRIVER_STATUS_META[activeUnit.liveStatus || 'DISPONIBLE'].badgeClass
+                    }`}
+                  >
+                    {activeUnit.vehicleType === 'VEHICULO' ? '🚗' : '🏍️'} {activeUnit.name} ·{' '}
+                    {DRIVER_STATUS_META[activeUnit.liveStatus || 'DISPONIBLE'].label}
+                  </Badge>
+                )}
+              </div>
+              {activeUnit?.currentActivity && (
+                <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                  Última actividad: <strong className="text-foreground">{activeUnit.currentActivity}</strong>
+                  {activeUnit.statusUpdatedAt
+                    ? ` · ${new Date(activeUnit.statusUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                    : ''}
+                </p>
+              )}
+            </div>
+
+            {activeUnit && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['DISPONIBLE', 'EN_RUTA', 'EN_DILIGENCIA', 'REGRESANDO'] as DriverLiveStatus[]).map((stKey) => {
+                  const isCurrent = (activeUnit.liveStatus || 'DISPONIBLE') === stKey;
+                  return (
+                    <button
+                      key={stKey}
+                      type="button"
+                      onClick={() => handleUpdateUnitStatus(activeUnit.id, stKey)}
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-black border transition-all ${
+                        isCurrent
+                          ? DRIVER_STATUS_META[stKey].badgeClass
+                          : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                      }`}
+                    >
+                      {DRIVER_STATUS_META[stKey].short}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Registro rápido de actividad / diligencia que anda realizando el motociclista o motorista */}
+          <div className="flex flex-col sm:flex-row gap-2 pt-1 border-t border-border/60">
+            <Select
+              value={newActivityCategory}
+              onValueChange={(v) => setNewActivityCategory(v as MotoActivityCategory)}
+            >
+              <SelectTrigger className="h-8 sm:w-44 text-[11px] font-bold rounded-xl">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {(Object.keys(ACTIVITY_CATEGORY_META) as MotoActivityCategory[]).map((cat) => (
+                  <SelectItem key={cat} value={cat} className="text-xs font-semibold">
+                    {ACTIVITY_CATEGORY_META[cat].emoji} {ACTIVITY_CATEGORY_META[cat].label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Input
+              value={newActivityText}
+              onChange={(e) => setNewActivityText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAddActivity();
+                }
+              }}
+              placeholder="Anota qué andas realizando (Ej. Retirando mercadería donde proveedor, dejando Quedan, banco...)"
+              className="h-8 text-xs rounded-xl flex-1"
+            />
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => handleAddActivity()}
+              disabled={!newActivityText.trim()}
+              className="h-8 px-3 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shrink-0"
+            >
+              Registrar
+            </Button>
+          </div>
+
+          {/* Atajos de 1 toque para teléfono */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { text: 'Retirando mercadería donde proveedor', cat: 'RETIRO_PROVEEDOR' as MotoActivityCategory },
+              { text: 'Gestionando cobro / Quedan', cat: 'COBRO_QUEDAN' as MotoActivityCategory },
+              { text: 'Trámite bancario / remesa', cat: 'BANCO_TRAMITE' as MotoActivityCategory },
+              { text: 'Combustible / revisión de unidad', cat: 'OTRO' as MotoActivityCategory },
+            ].map((q) => (
+              <button
+                key={q.text}
+                type="button"
+                onClick={() => handleAddActivity(q.text, q.cat)}
+                className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/70 transition-colors"
+              >
+                + {ACTIVITY_CATEGORY_META[q.cat].emoji} {q.text}
+              </button>
+            ))}
+          </div>
+
+          {/* Lista organizada de actividades/diligencias del día */}
+          {unitActivities.length > 0 && (
+            <div className="space-y-1.5 pt-1 max-h-44 overflow-y-auto pr-1">
+              {unitActivities.slice(0, 10).map((act) => (
+                <div
+                  key={act.id}
+                  className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs ${
+                    act.status === 'COMPLETADO'
+                      ? 'bg-emerald-500/5 border-emerald-500/20 opacity-75'
+                      : 'bg-muted/30 border-border'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-foreground">
+                        {ACTIVITY_CATEGORY_META[act.category]?.emoji || '📝'} {act.description}
+                      </span>
+                      <span className="text-[10px] font-bold text-muted-foreground">
+                        · {act.motoName}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-muted-foreground">
+                      {new Date(act.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {act.createdBy ? ` · por ${act.createdBy}` : ''}
+                      {act.completedAt
+                        ? ` · Completado ${new Date(act.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                        : ''}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleActivityStatus(act.id)}
+                      className={`text-[10px] font-black px-2 py-0.5 rounded-full border transition-colors ${
+                        act.status === 'COMPLETADO'
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-background text-muted-foreground border-border hover:border-emerald-500 hover:text-emerald-600'
+                      }`}
+                    >
+                      {act.status === 'COMPLETADO' ? 'LISTO ✓' : 'COMPLETAR'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteActivity(act.id)}
+                      className="h-6 w-6 rounded-lg flex items-center justify-center text-muted-foreground hover:text-rose-500"
+                      title="Quitar actividad"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Bandeja Rápida: Facturas del Día de Clientes Registrados listas para subir a la ruta */}
       {unassignedTodayInvoices.length > 0 && (
@@ -1957,6 +2356,20 @@ export default function MotoRoutesTab({
                                 <ArrowDown size={10} />
                               </button>
                             </div>
+                          )}
+                          {!st.delivered && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleInTransit(st.id)}
+                              className={`text-[9px] font-black px-2 py-0.5 rounded-full border transition-colors ${
+                                st.inTransit
+                                  ? 'bg-sky-600 text-white border-sky-600'
+                                  : 'bg-background text-muted-foreground border-border hover:border-sky-500 hover:text-sky-600'
+                              }`}
+                              title="Avisar a Caja que ya vas en camino a esta parada"
+                            >
+                              {st.inTransit ? 'EN CAMINO 🛵' : 'IR'}
+                            </button>
                           )}
                           <button
                             type="button"

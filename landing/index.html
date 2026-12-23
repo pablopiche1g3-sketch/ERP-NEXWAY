@@ -637,6 +637,69 @@
       gap: 10px;
     }
 
+    /* Problem Selector */
+    .problem-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .problem-btn {
+      text-align: left;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px 18px;
+      color: var(--text);
+      font-family: inherit;
+      cursor: pointer;
+      transition: border-color 0.16s ease, background 0.16s ease, transform 0.14s ease;
+    }
+
+    .problem-btn:hover {
+      border-color: var(--border-strong);
+      background: var(--card-hover);
+    }
+
+    .problem-btn.active {
+      border: 2px solid var(--primary);
+      background: var(--primary-soft);
+    }
+
+    .problem-btn strong {
+      display: block;
+      font-size: 14px;
+      font-weight: 800;
+      margin-bottom: 4px;
+    }
+
+    .problem-btn span {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    .problem-result {
+      background: var(--card);
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      justify-content: space-between;
+    }
+
+    @media (min-width: 768px) {
+      .problem-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .problem-result {
+        flex-direction: row;
+        align-items: center;
+      }
+    }
+
     /* Footer */
     footer {
       border-top: 1px solid var(--border);
@@ -844,12 +907,12 @@
     <!-- HERO -->
     <section class="hero hero-grid">
       <div>
-        <div class="eyebrow">● ERP en la nube hecho para El Salvador</div>
-        <h1>Controla inventario, compras, finanzas y DTE Hacienda desde un solo lugar.</h1>
+        <div class="eyebrow">● ERP real en la nube · Hecho para operar en El Salvador</div>
+        <h1>Factura en 1 sola pantalla. Controla inventario, compras y DTE sin ventanas eternas.</h1>
         <p class="hero-lead">
-          Configuramos <strong>NexWay ERP</strong> exactamente a los módulos que tu empresa necesita: desde
-          <strong>Solo Inventario con descargos automáticos por correo/JSON</strong> si ya usas otro facturador,
-          hasta el ERP completo con Facturación Electrónica MH, Kardex FIFO, Contabilidad y Multi-sucursal.
+          Diseñado desde la operación real de mostrador y bodega: <strong>automatización exacta</strong> para tu día a día
+          (Kardex FIFO, Bandeja DTE de proveedores, descargos JSON automáticos y caja ultrarrápida) más
+          <strong>asistente NexBot IA opcional</strong> para consultar métricas al instante.
         </p>
         <div class="hero-cta">
           <a href="#cotizador" class="btn btn-primary btn-lg">Armar mi Cotización</a>
@@ -869,9 +932,9 @@
         </div>
         <div class="mini-grid">
           <div class="mini-tile">
-            <div class="label">Bandeja DTE Proveedores</div>
-            <div class="val">Automática</div>
-            <div class="sub good">JSON + PDF directo a stock</div>
+            <div class="label">Caja POS en 1 Pantalla</div>
+            <div class="val">Segundos</div>
+            <div class="sub good">Sin popups ni pasos repetitivos</div>
           </div>
           <div class="mini-tile">
             <div class="label">Descargos DTE Externos</div>
@@ -879,20 +942,59 @@
             <div class="sub accent">Compatible con otro facturador</div>
           </div>
           <div class="mini-tile">
-            <div class="label">Kardex &amp; Toma Física</div>
-            <div class="val">FIFO Real</div>
-            <div class="sub">Control por bodega y PIN</div>
+            <div class="label">Bandeja DTE Proveedores</div>
+            <div class="val">Automática</div>
+            <div class="sub">JSON + PDF directo a inventario</div>
           </div>
           <div class="mini-tile">
-            <div class="label">Facturación DTE MH</div>
-            <div class="val">CF · CCF · NC</div>
-            <div class="sub">Libros IVA y anexos F07</div>
+            <div class="label">Automatización + NexBot</div>
+            <div class="val">Reglas Exactas</div>
+            <div class="sub">IA opcional solo para consultar</div>
           </div>
         </div>
         <div class="preview-banner">
           <span><strong>¿Ya tienes facturador?</strong> Contrata solo Inventario + Compras.</span>
           <a href="#cotizador" onclick="selectPreset(['inventario','descargos','compras','directorio'])">Cotizar →</a>
         </div>
+      </div>
+    </section>
+
+    <!-- SELECTOR INTERACTIVO DE PROBLEMAS -->
+    <section id="problemas">
+      <div class="section-head">
+        <div class="eyebrow">Diagnóstico Rápido</div>
+        <h2>¿Qué problema quieres resolver hoy en tu negocio?</h2>
+        <p>Toca lo que más te frena hoy y te mostramos exactamente qué módulos de NexWay ERP lo automatizan de inmediato.</p>
+      </div>
+
+      <div class="problem-grid" id="problem-grid">
+        <button type="button" class="problem-btn active" data-problem="inventario" onclick="selectProblem('inventario')">
+          <strong>📦 Ya tengo facturador, pero pierdo control del inventario</strong>
+          <span>Se descuadran existencias, aparecen negativos o tengo que rebajar salidas a mano.</span>
+        </button>
+        <button type="button" class="problem-btn" data-problem="caja" onclick="selectProblem('caja')">
+          <strong>⚡ Mi caja es lenta y hace demasiados clics por factura</strong>
+          <span>Se forman filas en mostrador por sistemas con muchas ventanas o difíciles de buscar.</span>
+        </button>
+        <button type="button" class="problem-btn" data-problem="compras" onclick="selectProblem('compras')">
+          <strong>📩 Pierdo horas digitando facturas de proveedores</strong>
+          <span>Me llegan DTE en JSON/PDF al correo y tengo que ingresar producto por producto.</span>
+        </button>
+        <button type="button" class="problem-btn" data-problem="control" onclick="selectProblem('control')">
+          <strong>🛵 Desorden en créditos, rutas de entrega y personal</strong>
+          <span>No sé rápido quién me debe, qué anda haciendo el motorista o qué vendió cada sucursal.</span>
+        </button>
+      </div>
+
+      <div class="problem-result" id="problem-result">
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--primary);text-transform:uppercase;margin-bottom:4px" id="pr-tag">Solución recomendada · Ya operando</div>
+          <div style="font-size:15px;font-weight:800;margin-bottom:4px" id="pr-title">Solo Inventario + Descargos DTE Externos por Correo/JSON</div>
+          <div style="font-size:13px;color:var(--muted)" id="pr-desc">Tus facturas emitidas en otro facturador llegan por correo o se arrastran en JSON para descontar stock automáticamente con bloqueo estricto de negativos y Kardex FIFO.</div>
+        </div>
+        <button type="button" class="btn btn-primary" id="pr-cta" onclick="applyCurrentProblemToQuote()">
+          Cotizar esta solución →
+        </button>
       </div>
     </section>
 
@@ -922,18 +1024,18 @@
         </article>
         <article class="card">
           <div class="card-icon" aria-hidden="true">🧾</div>
-          <h3>Facturación POS y DTE MH</h3>
-          <p>Punto de venta rápido, CF, CCF, Notas de Crédito y Débito, cotizaciones, arqueo de caja, precios especiales y tickets con QR.</p>
+          <h3>Facturación POS en 1 Pantalla</h3>
+          <p>Diseñada para mostradores rápidos: búsqueda instantánea en memoria, escáner, CF/CCF/NC, correo automático y ticket con QR sin abrir 5 ventanas.</p>
         </article>
         <article class="card">
           <div class="card-icon" aria-hidden="true">💰</div>
-          <h3>Finanzas, Créditos y Bancos</h3>
-          <p>Cuentas por cobrar con alertas de vencimiento, cuentas por pagar, Quedan, control de remesas, bancos y nómina de personal.</p>
+          <h3>Finanzas, Créditos y Rutas en Vivo</h3>
+          <p>Alertas claras de créditos vencidos, Quedan, remesas, bancos, nómina y sincronización en tiempo real entre caja y motociclistas/motoristas.</p>
         </article>
         <article class="card">
-          <div class="card-icon" aria-hidden="true">📊</div>
-          <h3>Contabilidad y Control de Roles</h3>
-          <p>Libro diario, libros de IVA, anexos F07, permisos exactos por usuario/sucursal y buzón interno de coordinación en tiempo real.</p>
+          <div class="card-icon" aria-hidden="true">🤖</div>
+          <h3>Automatización Real + NexBot IA Opcional</h3>
+          <p>La operación funciona con reglas exactas sin adivinar; y cuando quieras, activas NexBot IA para consultar métricas, alertas y apoyo gerencial.</p>
         </article>
       </div>
     </section>
@@ -1232,6 +1334,46 @@
         'mailto:' + CFG.supportEmail +
         '?subject=' + encodeURIComponent('Cotización NexWay ERP') +
         '&body=' + encodeURIComponent(msg);
+    }
+
+    const PROBLEMS = {
+      inventario: {
+        title: 'Solo Inventario + Descargos DTE Externos por Correo/JSON',
+        desc: 'Tus facturas emitidas en otro facturador llegan por correo o se arrastran en JSON para descontar stock automáticamente con bloqueo estricto de negativos y Kardex FIFO.',
+        mods: ['inventario', 'descargos', 'compras', 'directorio'],
+      },
+      caja: {
+        title: 'Facturación POS en 1 Sola Pantalla + Inventario Integrado',
+        desc: 'Emite CF, CCF y Notas de Crédito en segundos sin ventanas repetitivas, con catálogo en memoria para cero trabones, correo automático y control exacto de arqueo.',
+        mods: ['billing', 'inventario', 'directorio'],
+      },
+      compras: {
+        title: 'Bandeja DTE de Proveedores + Vinculación Automática de Códigos',
+        desc: 'Recibe las facturas JSON de tus proveedores en un correo dedicado, vincula sus códigos con tu catálogo una sola vez e ingresa compras y costos en 1 clic.',
+        mods: ['compras', 'inventario', 'directorio'],
+      },
+      control: {
+        title: 'Finanzas, Créditos Vencidos, Rutas de Motoristas y Roles',
+        desc: 'Sincroniza cajeros y motoristas/motociclistas en tiempo real, recibe alertas visibles de créditos vencidos y controla exactamente qué pestaña ve cada empleado.',
+        mods: ['billing', 'inventario', 'finanzas', 'crm', 'directorio'],
+      },
+    };
+    let currentProblemKey = 'inventario';
+
+    function selectProblem(key) {
+      const p = PROBLEMS[key];
+      if (!p) return;
+      currentProblemKey = key;
+      document.querySelectorAll('#problem-grid .problem-btn').forEach(function (btn) {
+        btn.classList.toggle('active', btn.getAttribute('data-problem') === key);
+      });
+      document.getElementById('pr-title').textContent = p.title;
+      document.getElementById('pr-desc').textContent = p.desc;
+    }
+
+    function applyCurrentProblemToQuote() {
+      const p = PROBLEMS[currentProblemKey];
+      if (p) selectPreset(p.mods);
     }
 
     function selectPreset(mods) {

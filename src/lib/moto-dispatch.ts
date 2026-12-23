@@ -5,13 +5,78 @@ export const MOTO_ROUTES_CONFIG_KEY = 'erp_moto_routes_state';
 export const MOTO_HISTORY_CONFIG_KEY = 'erp_moto_routes_history';
 
 export type MotoPriorityLevel = 'URGENTE' | 'ALTA' | 'NORMAL';
+export type DriverLiveStatus = 'DISPONIBLE' | 'EN_RUTA' | 'EN_DILIGENCIA' | 'REGRESANDO';
+export type MotoActivityCategory =
+  | 'ENTREGA'
+  | 'RETIRO_PROVEEDOR'
+  | 'COBRO_QUEDAN'
+  | 'BANCO_TRAMITE'
+  | 'OTRO';
+
+export const DRIVER_STATUS_META: Record<
+  DriverLiveStatus,
+  { label: string; short: string; badgeClass: string; dotClass: string }
+> = {
+  DISPONIBLE: {
+    label: 'Disponible en tienda',
+    short: 'Disponible',
+    badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35',
+    dotClass: 'bg-emerald-500',
+  },
+  EN_RUTA: {
+    label: 'En ruta entregando',
+    short: 'En ruta',
+    badgeClass: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/35',
+    dotClass: 'bg-sky-500',
+  },
+  EN_DILIGENCIA: {
+    label: 'En diligencia / trámite',
+    short: 'Diligencia',
+    badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35',
+    dotClass: 'bg-amber-500',
+  },
+  REGRESANDO: {
+    label: 'Regresando a tienda',
+    short: 'Regresando',
+    badgeClass: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/35',
+    dotClass: 'bg-indigo-500',
+  },
+};
+
+export const ACTIVITY_CATEGORY_META: Record<
+  MotoActivityCategory,
+  { label: string; emoji: string }
+> = {
+  ENTREGA: { label: 'Entrega', emoji: '📦' },
+  RETIRO_PROVEEDOR: { label: 'Retiro proveedor', emoji: '🏭' },
+  COBRO_QUEDAN: { label: 'Cobro / Quedan', emoji: '💵' },
+  BANCO_TRAMITE: { label: 'Banco / Trámite', emoji: '🏦' },
+  OTRO: { label: 'Otra actividad', emoji: '📝' },
+};
+
+export interface MotoDriverActivity {
+  id: string;
+  motoId: string;
+  motoName: string;
+  category: MotoActivityCategory;
+  description: string;
+  status: 'EN_CURSO' | 'COMPLETADO';
+  createdBy?: string;
+  createdAt: string;
+  completedAt?: string;
+}
 
 export interface MotoUnit {
   id: string;
   name: string;
+  vehicleType?: 'MOTO' | 'VEHICULO';
   plate?: string;
   phone?: string;
   driverEmail?: string;
+  liveStatus?: DriverLiveStatus;
+  currentActivity?: string;
+  statusUpdatedAt?: string;
+  statusUpdatedBy?: string;
 }
 
 export interface MotoRouteStop {
@@ -34,6 +99,9 @@ export interface MotoRouteStop {
   invoiceCorrelative?: string;
   invoiceTotal?: number;
   source?: 'MANUAL' | 'POS_INVOICE';
+  /** Indica si el motociclista/motorista ya va en camino hacia esta parada */
+  inTransit?: boolean;
+  inTransitAt?: string;
   delivered: boolean;
   deliveredAt?: string;
   /** Persona que recibió o constancia de factura firmada */
@@ -81,6 +149,7 @@ export interface MotoRouteHistoryEntry {
 export interface MotoRoutesPersistedState {
   units: MotoUnit[];
   stops: MotoRouteStop[];
+  activities?: MotoDriverActivity[];
 }
 
 export function resolveStopPriority(stop: Pick<MotoRouteStop, 'priority' | 'urgent'>): MotoPriorityLevel {
@@ -100,7 +169,7 @@ export function priorityRank(level: MotoPriorityLevel): number {
  * Carga el estado actual de unidades y paradas de motociclistas desde Supabase (con respaldo localStorage).
  */
 export async function loadMotoRoutesState(): Promise<MotoRoutesPersistedState> {
-  let localState: MotoRoutesPersistedState = { units: [], stops: [] };
+  let localState: MotoRoutesPersistedState = { units: [], stops: [], activities: [] };
   if (typeof window !== 'undefined') {
     try {
       const raw = localStorage.getItem(MOTO_ROUTES_CONFIG_KEY);
@@ -109,6 +178,7 @@ export async function loadMotoRoutesState(): Promise<MotoRoutesPersistedState> {
         localState = {
           units: Array.isArray(parsed?.units) ? parsed.units : [],
           stops: Array.isArray(parsed?.stops) ? parsed.stops : [],
+          activities: Array.isArray(parsed?.activities) ? parsed.activities : [],
         };
       }
     } catch {}
@@ -126,11 +196,61 @@ export async function loadMotoRoutesState(): Promise<MotoRoutesPersistedState> {
       return {
         units: Array.isArray(val.units) ? val.units : localState.units,
         stops: Array.isArray(val.stops) ? val.stops : localState.stops,
+        activities: Array.isArray(val.activities) ? val.activities : localState.activities || [],
       };
     }
   } catch {}
 
   return localState;
+}
+
+/**
+ * Suscripción en tiempo real (Supabase Realtime + evento local) para sincronizar
+ * Cajero (POS) y Motociclista/Motorista (CRM) al instante entre PC y teléfonos.
+ */
+export function subscribeMotoRoutesRealtime(
+  onUpdate: (state?: MotoRoutesPersistedState) => void
+): () => void {
+  const onLocal = () => onUpdate();
+  if (typeof window !== 'undefined') {
+    window.addEventListener('nexway:moto-routes-updated', onLocal);
+  }
+
+  const channel = supabase
+    .channel(`moto_routes_sync_${Math.random().toString(36).slice(2, 8)}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'system_config',
+        filter: `key=eq.${MOTO_ROUTES_CONFIG_KEY}`,
+      },
+      (payload: any) => {
+        const val = payload?.new?.value;
+        if (val && typeof val === 'object') {
+          const normalized: MotoRoutesPersistedState = {
+            units: Array.isArray(val.units) ? val.units : [],
+            stops: Array.isArray(val.stops) ? val.stops : [],
+            activities: Array.isArray(val.activities) ? val.activities : [],
+          };
+          try {
+            localStorage.setItem(MOTO_ROUTES_CONFIG_KEY, JSON.stringify(normalized));
+          } catch {}
+          onUpdate(normalized);
+        } else {
+          onUpdate();
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('nexway:moto-routes-updated', onLocal);
+    }
+    supabase.removeChannel(channel);
+  };
 }
 
 /**
@@ -352,6 +472,7 @@ export async function enqueueInvoiceToMotoRoute(input: {
   await saveMotoRoutesState({
     units: nextUnits,
     stops: [...state.stops, newStop],
+    activities: state.activities || [],
   });
 
   return { ok: true, motoName: chosenUnit.name, stop: newStop };

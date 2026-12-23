@@ -60,7 +60,8 @@ import {
   UserPlus,
   Download,
   ClipboardCheck,
-  Send
+  Send,
+  Bike
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import {
@@ -126,11 +127,13 @@ import {
 } from '@/lib/offline-pos';
 import { smartFilterAndSort } from '@/lib/smart-search';
 import {
+  DRIVER_STATUS_META,
   enqueueInvoiceToMotoRoute,
   loadMotoRoutesState,
   type MotoPriorityLevel,
   type MotoUnit,
 } from '@/lib/moto-dispatch';
+import { CashierMotoSyncModal } from '@/components/CashierMotoSyncModal';
 import { FocoVentaKPI } from '@/components/FocoVentaKPI';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -2263,6 +2266,8 @@ export default function BillingPage() {
   const [motoRoutePriority, setMotoRoutePriority] = useState<MotoPriorityLevel>('NORMAL');
   const [motoRouteUnitId, setMotoRouteUnitId] = useState<string>('');
   const [availableMotoUnits, setAvailableMotoUnits] = useState<MotoUnit[]>([]);
+  const [isMotoSyncOpen, setIsMotoSyncOpen] = useState(false);
+  const [motoLiveBadgeCount, setMotoLiveBadgeCount] = useState(0);
 
   useEffect(() => {
     if (!isCheckoutOpen) return;
@@ -6862,6 +6867,23 @@ export default function BillingPage() {
                 title="Conteo rutinario de revisión en Sala de Ventas (conectado a Toma Física de Logística)"
               >
                 <ClipboardCheck size={14} /> Conteo Rutinario
+              </Button>
+            )}
+            {isTabVisible('rutas_moto') && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setIsMotoSyncOpen(true)}
+                className="rounded-full px-3.5 h-8 font-bold text-xs border-red-500/40 text-red-700 dark:text-red-300 bg-red-500/10 hover:bg-red-500/20 flex items-center gap-1.5 ml-1"
+                title="Sincronización en vivo con Motociclistas y Motoristas: trayectoria, estado y diligencias"
+              >
+                <Bike size={14} /> Rutas Motoristas
+                {motoLiveBadgeCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-red-600 text-white text-[9.5px] font-black">
+                    {motoLiveBadgeCount}
+                  </span>
+                )}
               </Button>
             )}
           </TabsList>
@@ -11912,7 +11934,8 @@ export default function BillingPage() {
                           <SelectContent>
                             {availableMotoUnits.map((u) => (
                               <SelectItem key={u.id} value={u.id} className="text-xs">
-                                🏍️ {u.name}
+                                {u.vehicleType === 'VEHICULO' ? '🚗' : '🏍️'} {u.name}
+                                {u.liveStatus ? ` · ${DRIVER_STATUS_META[u.liveStatus].short}` : ''}
                               </SelectItem>
                             ))}
                           </SelectContent>
@@ -13091,6 +13114,15 @@ export default function BillingPage() {
         onOpenChange={setIsEmailSimOpen}
         saleData={emailSimSaleData}
       />
+
+      {/* Modal en Vivo de Sincronización Caja ↔ Motociclistas / Motoristas */}
+      {isTabVisible('rutas_moto') && (
+        <CashierMotoSyncModal
+          open={isMotoSyncOpen}
+          onOpenChange={setIsMotoSyncOpen}
+          onLiveBadgeChange={setMotoLiveBadgeCount}
+        />
+      )}
     </div>
   );
 }

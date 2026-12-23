@@ -176,9 +176,10 @@ export default function MotoRouteHistoryView({
           zoomControl: true,
         });
 
-        L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
           maxZoom: 19,
-          attribution: '© OpenStreetMap © CARTO | Historial NexWay ERP',
+          subdomains: ['a', 'b', 'c'],
+          attribution: '© OpenStreetMap | Historial NexWay ERP',
         }).addTo(map);
 
         mapInstanceRef.current = map;
