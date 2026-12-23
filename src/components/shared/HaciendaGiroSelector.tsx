@@ -25,15 +25,37 @@ export function HaciendaGiroSelector({
 }: HaciendaGiroSelectorProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [manualCode, setManualCode] = useState('');
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return CAT_019_ACTIVIDADES.slice(0, 60);
-    return CAT_019_ACTIVIDADES.filter(
+  const normalizeText = (s: string) =>
+    s
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+  const { filtered, totalMatches } = useMemo(() => {
+    const q = normalizeText(query.trim());
+    if (!q) {
+      return {
+        filtered: CAT_019_ACTIVIDADES.slice(0, 100),
+        totalMatches: CAT_019_ACTIVIDADES.length,
+      };
+    }
+    const matches = CAT_019_ACTIVIDADES.filter(
       (a) =>
-        a.codigo.toLowerCase().includes(q) ||
-        a.descripcion.toLowerCase().includes(q)
-    ).slice(0, 60);
+        normalizeText(a.codigo).includes(q) ||
+        normalizeText(a.descripcion).includes(q)
+    );
+    // Priorizar coincidencias exactas o que inician con el código buscado
+    matches.sort((a, b) => {
+      const aExact = a.codigo === q ? 0 : a.codigo.startsWith(q) ? 1 : 2;
+      const bExact = b.codigo === q ? 0 : b.codigo.startsWith(q) ? 1 : 2;
+      return aExact - bExact;
+    });
+    return {
+      filtered: matches.slice(0, 100),
+      totalMatches: matches.length,
+    };
   }, [query]);
 
   const displayLabel = descActividad
@@ -63,7 +85,7 @@ export function HaciendaGiroSelector({
           <ChevronDown size={13} className="text-muted-foreground shrink-0 ml-1" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[380px] max-w-[92vw] p-0 bg-popover border-border shadow-xl rounded-xl" align="start">
+      <PopoverContent className="w-[400px] max-w-[92vw] p-0 bg-popover border-border shadow-xl rounded-xl" align="start">
         <div className="p-2.5 border-b border-border space-y-1.5">
           <div className="relative">
             <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -71,39 +93,51 @@ export function HaciendaGiroSelector({
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Ej: 47522, ferretería, pintura, taller, restaurante..."
+              placeholder="Ej: 47522, ferreteria, pintura, taller, restaurante..."
               className="h-8 pl-8 text-xs rounded-lg bg-background"
             />
           </div>
           <div className="text-[10px] text-muted-foreground flex justify-between">
-            <span>Catálogo Oficial MH El Salvador (CAT-019)</span>
-            <span>{filtered.length} resultados</span>
+            <span>Catálogo Oficial MH (CAT-019 · {CAT_019_ACTIVIDADES.length} giros)</span>
+            <span>{totalMatches} resultados</span>
           </div>
         </div>
         <ScrollArea className="h-64">
           <div className="p-1 space-y-0.5">
             {filtered.length === 0 ? (
-              <div className="p-4 text-center space-y-2">
-                <p className="text-xs text-muted-foreground">No encontrado en el catálogo rápido.</p>
+              <div className="p-4 text-center space-y-2.5">
+                <p className="text-xs text-muted-foreground">
+                  No encontrado en el catálogo CAT-019. Si Hacienda emitió un código nuevo, puedes ingresarlo exacto:
+                </p>
                 {query.trim() && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-[11px] font-bold rounded-lg"
-                    onClick={() => {
-                      onSelect('96092', query.trim());
-                      setOpen(false);
-                      setQuery('');
-                    }}
-                  >
-                    Usar giro personalizado: &quot;{query.trim()}&quot;
-                  </Button>
+                  <div className="space-y-2">
+                    <Input
+                      value={manualCode}
+                      onChange={(e) => setManualCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="Código MH exacto (5 dígitos, ej. 47523)"
+                      className="h-8 text-xs font-mono rounded-lg bg-background text-center"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={manualCode.trim().length < 4}
+                      className="h-7 w-full text-[11px] font-bold rounded-lg"
+                      onClick={() => {
+                        onSelect(manualCode.trim().padStart(5, '0'), query.trim());
+                        setOpen(false);
+                        setQuery('');
+                        setManualCode('');
+                      }}
+                    >
+                      Usar [{manualCode.trim() || 'código'}] {query.trim()}
+                    </Button>
+                  </div>
                 )}
               </div>
             ) : (
               filtered.map((item) => {
-                const isSelected = codActividad === item.codigo || descActividad === item.descripcion;
+                const isSelected = codActividad === item.codigo;
                 return (
                   <button
                     key={item.codigo}
