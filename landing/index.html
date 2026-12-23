@@ -1242,7 +1242,7 @@
             id="tenant-slug"
             type="text"
             autocomplete="organization"
-            placeholder="ej. technocolor"
+            placeholder="ej. miempresa"
             oninput="updateTenantPreview()"
             required
           />
@@ -1250,7 +1250,7 @@
         </div>
 
         <div id="tenant-preview" class="modal-note">
-          Ejemplo: escribe <strong>technocolor</strong> para acceder a tu panel.
+          Ingresa el código asignado a tu empresa (ej. <strong>miempresa</strong>) para ir a tu panel.
         </div>
 
         <div id="tenant-error" class="modal-error"></div>
@@ -1422,7 +1422,7 @@
       err.style.display = 'none';
 
       if (!slug) {
-        preview.innerHTML = 'Ejemplo: escribe <strong>technocolor</strong> para acceder a tu panel.';
+        preview.innerHTML = 'Ingresa el código asignado a tu empresa (ej. <strong>miempresa</strong>) para ir a tu panel.';
         return;
       }
       const match = CFG.tenants && CFG.tenants[slug];
