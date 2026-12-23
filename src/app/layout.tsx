@@ -13,6 +13,11 @@ export const metadata: Metadata = {
   title: 'NexWay ERP - Sistema de Planificación de Recursos Empresariales',
   description: 'NexWay Enterprise Resource Planning Solutions: Facturación, inventarios, compras, cartera y contabilidad integrados en una plataforma premium.',
   keywords: ['ERP', 'NexWay', 'Planificación de recursos', 'Ventas', 'Inventario', 'Compras', 'Facturación', 'Gestión empresarial'],
+  icons: {
+    icon: '/icon.svg',
+    shortcut: '/icon.svg',
+    apple: '/icon-192.png',
+  },
   robots: {
     index: true,
     follow: true,

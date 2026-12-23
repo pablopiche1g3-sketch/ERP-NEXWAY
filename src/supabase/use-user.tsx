@@ -313,7 +313,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
       try {
         const { data: profile, error } = await supabase
           .from('profiles')
-          .select('role, branch_id, station_id, permissions')
+          .select('*')
           .eq('id', currentUser.id)
           .single();
 
