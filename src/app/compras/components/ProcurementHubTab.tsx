@@ -9,12 +9,15 @@ import {
   ClipboardList,
   Download,
   FileCheck2,
+  FileSpreadsheet,
   Loader2,
   Lock,
   Mail,
   MessageCircle,
   PackageCheck,
+  Plus,
   RefreshCw,
+  Search,
   ShieldCheck,
   Store,
   Trash2,
@@ -58,6 +61,7 @@ import {
   deleteFormalPurchaseOrder,
   deleteRequisitionItem,
   downloadFormalPoPdf,
+  exportFormalPoExcel,
   loadFormalPurchaseOrders,
   loadRequisitionItems,
   markPurchaseOrderSent,
@@ -95,6 +99,137 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
   const [approvingLoading, setApprovingLoading] = useState(false);
 
   const [busyPoActionId, setBusyPoActionId] = useState<string | null>(null);
+
+  // Modal: Nueva OC Directa desde Circuito OC (con aprobación PIN opcional al instante)
+  const [showNewDirectPoModal, setShowNewDirectPoModal] = useState(false);
+  const [directPoSupplierId, setDirectPoSupplierId] = useState('');
+  const [directPoWarehouse, setDirectPoWarehouse] = useState('');
+  const [directPoScope, setDirectPoScope] = useState<'BODEGA' | 'SALA_VENTAS' | 'CONSOLIDADA'>('BODEGA');
+  const [directPoPaymentTerms, setDirectPoPaymentTerms] = useState('Crédito 30 días');
+  const [directPoNotes, setDirectPoNotes] = useState('');
+  const [directPoSearch, setDirectPoSearch] = useState('');
+  const [directPoCatalog, setDirectPoCatalog] = useState<Array<{ sku: string; name: string; cost: number; unit: string }>>([]);
+  const [directPoItems, setDirectPoItems] = useState<Array<{ sku: string; description: string; presentation: string; qty: number; cost: number }>>([]);
+  const [creatingDirectPo, setCreatingDirectPo] = useState(false);
+
+  const openNewDirectPoModal = async () => {
+    setDirectPoSupplierId(suppliers[0]?.id || '');
+    setDirectPoWarehouse(warehouses[0]?.name || 'Bodega Principal');
+    setDirectPoScope('BODEGA');
+    setDirectPoPaymentTerms('Crédito 30 días');
+    setDirectPoNotes('');
+    setDirectPoSearch('');
+    setDirectPoItems([]);
+    setShowNewDirectPoModal(true);
+    if (directPoCatalog.length === 0) {
+      const { data } = await supabase
+        .from('inventory')
+        .select('sku, name, cost, unit')
+        .order('name')
+        .limit(800);
+      setDirectPoCatalog(
+        (data || []).map((r: any) => ({
+          sku: String(r.sku || '').toUpperCase(),
+          name: String(r.name || r.sku || ''),
+          cost: Number(r.cost || 0),
+          unit: String(r.unit || 'Unidad'),
+        }))
+      );
+    }
+  };
+
+  const filteredDirectCatalog = useMemo(() => {
+    const q = directPoSearch.trim().toLowerCase();
+    return directPoCatalog
+      .filter((p) => !q || p.sku.toLowerCase().includes(q) || p.name.toLowerCase().includes(q))
+      .slice(0, 25);
+  }, [directPoCatalog, directPoSearch]);
+
+  const handleCreateDirectPo = async (openPinAfter: boolean) => {
+    const sup = suppliers.find((s) => s.id === directPoSupplierId);
+    if (!sup) {
+      toast({ variant: 'destructive', title: 'Selecciona un proveedor', description: 'Elige el proveedor de la Orden de Compra.' });
+      return;
+    }
+    if (directPoItems.length === 0) {
+      toast({ variant: 'destructive', title: 'Agrega productos', description: 'Agrega al menos 1 producto a la Orden de Compra.' });
+      return;
+    }
+    setCreatingDirectPo(true);
+    try {
+      const expDate = new Date();
+      expDate.setDate(expDate.getDate() + 5);
+      const res = await createFormalPurchaseOrder({
+        supplierId: sup.id,
+        supplierName: sup.name,
+        supplierNit: sup.nit || null,
+        supplierEmail: sup.email || null,
+        supplierPhone: sup.phone || null,
+        destinationWarehouse: directPoWarehouse || warehouses[0]?.name || 'Bodega Principal',
+        originScope: directPoScope,
+        paymentTerms: directPoPaymentTerms || 'Crédito 30 días',
+        expectedDate: expDate.toISOString().slice(0, 10),
+        includeIva: includePricesInPo,
+        notes: directPoNotes.trim() || undefined,
+        createdBy: user?.email || 'Compras',
+        sucursalId: branchId || (typeof window !== 'undefined' ? localStorage.getItem('active_branch_id') : null),
+        items: directPoItems.map((it) => {
+          const intQty = Math.max(1, Math.ceil(Number(it.qty || 1)));
+          return {
+            sku: it.sku,
+            description: it.description,
+            presentation: it.presentation || 'Unidad',
+            qty_bodega: directPoScope === 'SALA_VENTAS' ? 0 : intQty,
+            qty_sala: directPoScope === 'SALA_VENTAS' ? intQty : 0,
+            ordered_qty: intQty,
+            agreed_unit_cost: includePricesInPo ? Number(it.cost || 0) : 0,
+            requisition_item_ids: [],
+          };
+        }),
+      });
+      if (!res.ok || !res.po) {
+        toast({ variant: 'destructive', title: 'Error creando OC', description: res.error || 'Intenta nuevamente.' });
+        return;
+      }
+      setShowNewDirectPoModal(false);
+      toast({
+        title: `OC ${res.po.po_number} creada ✓`,
+        description: openPinAfter
+          ? 'Ingresa el PIN de seguridad para autorizarla de inmediato.'
+          : 'Guardada en Borrador para revisión y autorización con PIN.',
+      });
+      setActiveStepView('borradores');
+      if (openPinAfter) {
+        setApprovingPo(res.po);
+        setApprovalPin('');
+      }
+      await loadAll();
+    } finally {
+      setCreatingDirectPo(false);
+    }
+  };
+
+  const handleDownloadExcelBackup = async (po: FormalPurchaseOrder) => {
+    setBusyPoActionId(po.id);
+    try {
+      const branding = await loadPrintBranding('purchases');
+      const ok = await exportFormalPoExcel(po, branding);
+      if (!ok) {
+        toast({
+          variant: 'destructive',
+          title: 'No se pudo generar Excel',
+          description: 'Intenta nuevamente.',
+        });
+      } else {
+        toast({
+          title: `Excel descargado (${po.po_number}) ✓`,
+          description: 'Formato alineado al PDF con datos de empresa y autorización.',
+        });
+      }
+    } finally {
+      setBusyPoActionId(null);
+    }
+  };
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -647,6 +782,14 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
           <Button
             type="button"
             size="sm"
+            onClick={openNewDirectPoModal}
+            className="h-8 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black gap-1.5 shadow-sm"
+          >
+            <Plus size={13} /> Nueva OC Directa
+          </Button>
+          <Button
+            type="button"
+            size="sm"
             variant="outline"
             onClick={() => setShowSalaSheetModal(true)}
             className="h-8 rounded-xl text-xs font-bold gap-1.5 border-indigo-500/40 text-indigo-700 dark:text-indigo-300"
@@ -976,6 +1119,18 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
                             size="sm"
                             variant="outline"
                             disabled={isBusy}
+                            onClick={() => handleDownloadExcelBackup(po)}
+                            className="h-8 rounded-xl text-xs font-bold gap-1.5 border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                            title="Descargar Excel con formato y orden del PDF (empresa y aprobador)"
+                          >
+                            <FileSpreadsheet size={13} />
+                            Excel OC
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={isBusy}
                             onClick={() => handleDownloadPdfBackup(po)}
                             className="h-8 rounded-xl text-xs font-bold gap-1.5"
                             title="Descargar PDF oficial de respaldo"
@@ -1226,6 +1381,188 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
             >
               {approvingLoading ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
               Aprobar OC (De Rigor)
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL NUEVA OC DIRECTA DESDE CIRCUITO OC (CON PIN) */}
+      <Dialog open={showNewDirectPoModal} onOpenChange={setShowNewDirectPoModal}>
+        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black flex items-center gap-2">
+              <FileCheck2 size={18} className="text-teal-600" /> Nueva Orden de Compra Directa (De Rigor)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Inicia una OC directo desde Circuito OC, agrega productos y autorízala con PIN de Seguridad al instante.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-1 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Proveedor *</Label>
+                <select
+                  value={directPoSupplierId}
+                  onChange={(e) => setDirectPoSupplierId(e.target.value)}
+                  className="w-full mt-1 h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold"
+                >
+                  <option value="">Seleccionar proveedor...</option>
+                  {suppliers.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Bodega / Destino</Label>
+                <select
+                  value={directPoWarehouse}
+                  onChange={(e) => setDirectPoWarehouse(e.target.value)}
+                  className="w-full mt-1 h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold"
+                >
+                  {warehouses.map((w) => (
+                    <option key={w.id} value={w.name}>{w.name}</option>
+                  ))}
+                  {warehouses.length === 0 && <option value="Bodega Principal">Bodega Principal</option>}
+                </select>
+              </div>
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Área / Origen</Label>
+                <select
+                  value={directPoScope}
+                  onChange={(e) => setDirectPoScope(e.target.value as any)}
+                  className="w-full mt-1 h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold"
+                >
+                  <option value="BODEGA">BODEGA</option>
+                  <option value="SALA_VENTAS">SALA DE VENTAS</option>
+                  <option value="CONSOLIDADA">CONSOLIDADA</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Condición de Pago</Label>
+                <Input value={directPoPaymentTerms} onChange={(e) => setDirectPoPaymentTerms(e.target.value)} className="h-8 text-xs mt-1" />
+              </div>
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Observaciones (Opcional)</Label>
+                <Input value={directPoNotes} onChange={(e) => setDirectPoNotes(e.target.value)} placeholder="Ej. Entrega urgente en Matriz" className="h-8 text-xs mt-1" />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-[10px] font-bold uppercase text-muted-foreground">Buscar y Agregar Productos</Label>
+              <div className="relative">
+                <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={directPoSearch}
+                  onChange={(e) => setDirectPoSearch(e.target.value)}
+                  placeholder="Escribe SKU o nombre del producto..."
+                  className="pl-8 h-8 text-xs rounded-lg"
+                />
+              </div>
+              <div className="max-h-36 overflow-y-auto rounded-xl border border-border bg-background divide-y divide-border/50">
+                {filteredDirectCatalog.map((p) => (
+                  <button
+                    key={p.sku}
+                    type="button"
+                    onClick={() => {
+                      setDirectPoItems((prev) => {
+                        const exists = prev.find((x) => x.sku === p.sku);
+                        if (exists) {
+                          return prev.map((x) => (x.sku === p.sku ? { ...x, qty: x.qty + 1 } : x));
+                        }
+                        return [...prev, { sku: p.sku, description: p.name, presentation: p.unit || 'Unidad', qty: 1, cost: p.cost }];
+                      });
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-indigo-500/10 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="truncate">
+                      <strong className="font-mono text-indigo-600 dark:text-indigo-400 mr-1.5">{p.sku}</strong>
+                      {p.name}
+                    </span>
+                    <span className="text-[10px] font-bold text-teal-600 shrink-0">+ Agregar</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {directPoItems.length > 0 && (
+              <div className="rounded-xl border border-border overflow-hidden">
+                <div className="px-3 py-1.5 bg-muted/40 text-[10px] font-black uppercase text-muted-foreground">
+                  Productos en esta OC ({directPoItems.length})
+                </div>
+                <div className="divide-y divide-border/50 max-h-44 overflow-y-auto">
+                  {directPoItems.map((it) => (
+                    <div key={it.sku} className="p-2 flex items-center gap-2 text-xs">
+                      <div className="flex-1 min-w-0">
+                        <span className="font-mono font-bold text-indigo-600 mr-1.5">{it.sku}</span>
+                        <span className="font-semibold truncate">{it.description}</span>
+                      </div>
+                      <Input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={it.qty}
+                        onChange={(e) => {
+                          const v = Math.max(1, Math.ceil(Number(e.target.value) || 1));
+                          setDirectPoItems((prev) => prev.map((x) => (x.sku === it.sku ? { ...x, qty: v } : x)));
+                        }}
+                        className="w-16 h-7 text-xs font-mono text-center"
+                        title="Cantidad"
+                      />
+                      {includePricesInPo && (
+                        <Input
+                          type="number"
+                          min={0}
+                          step={0.01}
+                          value={it.cost}
+                          onChange={(e) => {
+                            const v = Math.max(0, Number(e.target.value) || 0);
+                            setDirectPoItems((prev) => prev.map((x) => (x.sku === it.sku ? { ...x, cost: v } : x)));
+                          }}
+                          className="w-20 h-7 text-xs font-mono text-right"
+                          title="Costo unitario referencial"
+                        />
+                      )}
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        onClick={() => setDirectPoItems((prev) => prev.filter((x) => x.sku !== it.sku))}
+                        className="h-7 w-7 text-rose-500"
+                      >
+                        <Trash2 size={13} />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setShowNewDirectPoModal(false)} className="rounded-xl">
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={creatingDirectPo || directPoItems.length === 0}
+              onClick={() => handleCreateDirectPo(false)}
+              className="rounded-xl font-bold"
+            >
+              Guardar Borrador
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={creatingDirectPo || directPoItems.length === 0}
+              onClick={() => handleCreateDirectPo(true)}
+              className="rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black gap-1.5"
+            >
+              {creatingDirectPo ? <Loader2 size={13} className="animate-spin" /> : <Lock size={13} />}
+              Crear y Aprobar con PIN
             </Button>
           </DialogFooter>
         </DialogContent>

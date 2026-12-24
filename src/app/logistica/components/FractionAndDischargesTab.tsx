@@ -63,6 +63,10 @@ import {
   loadCustomFractions,
   saveCustomFractions,
 } from '@/lib/product-fraction-rules';
+import {
+  loadExplicitInternalSupplySkus,
+  setSkuInternalSupply,
+} from '@/lib/internal-supplies';
 import VisualProductionMixer from './VisualProductionMixer';
 
 export interface SpecialDischargeRecord {
@@ -254,6 +258,29 @@ export default function FractionAndDischargesTab({
 
   // BOM de Envasado & Insumos Complementarios (Fijables por Producto)
   const [selectedPackageSku, setSelectedPackageSku] = useState<string>('none');
+  const [internalSupplySkus, setInternalSupplySkus] = useState<string[]>([]);
+  const [internalSkuPicker, setInternalSkuPicker] = useState<string>('');
+
+  useEffect(() => {
+    loadExplicitInternalSupplySkus().then(setInternalSupplySkus).catch(() => {});
+  }, []);
+
+  const handleToggleInternalSupply = async (skuRaw: string, nextVal: boolean) => {
+    const clean = String(skuRaw || '').trim().toUpperCase();
+    if (!clean) return;
+    const ok = await setSkuInternalSupply(clean, nextVal);
+    if (ok) {
+      setInternalSupplySkus((prev) =>
+        nextVal ? Array.from(new Set([...prev, clean])) : prev.filter((x) => x !== clean)
+      );
+      toast({
+        title: nextVal ? 'Marcado como Insumo Interno ✓' : 'Removido de Insumos Internos',
+        description: nextVal
+          ? `${clean} ya no generará alertas independientes en BMS, pero seguirá disponible en Kits/Combos.`
+          : `${clean} volverá a ser evaluado normalmente por el BMS.`,
+      });
+    }
+  };
   const [selectedCapSku, setSelectedCapSku] = useState<string>('none');
   const [selectedExtraSku, setSelectedExtraSku] = useState<string>('none');
 
@@ -1144,6 +1171,8 @@ export default function FractionAndDischargesTab({
           unit: newUnit,
           quantity: 0
         }, { onConflict: 'sku' });
+        await setSkuInternalSupply(newSku, true);
+        setInternalSupplySkus((prev) => Array.from(new Set([...prev, newSku.toUpperCase()])));
       } catch (dbErr) {
         console.warn('Warning creando hijo en Supabase:', dbErr);
       }
@@ -1830,6 +1859,76 @@ export default function FractionAndDischargesTab({
                 >
                   📋 Formulario Clásico / Presets
                 </button>
+              </div>
+            )}
+          </div>
+
+          {/* Barra rápida: Productos / Insumos Internos excluidos de alertas BMS (visibles en Kits/Combos) */}
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.04] p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-black text-foreground">
+                    Insumos Internos / Preparación (Excluidos de alertas BMS · Visibles en Kits)
+                  </div>
+                  <div className="text-[10.5px] text-muted-foreground">
+                    Los productos marcados aquí (y envases vinculados) no saldrán como producto independiente en el BMS, pero sí podrás usarlos en Combos/Kits.
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                <Select value={internalSkuPicker} onValueChange={setInternalSkuPicker}>
+                  <SelectTrigger className="h-8 text-xs w-full sm:w-64 rounded-lg bg-background">
+                    <SelectValue placeholder="Elegir insumo interno..." />
+                  </SelectTrigger>
+                  <SelectContent className="max-h-64">
+                    {products.slice(0, 300).map((p) => (
+                      <SelectItem key={p.sku} value={p.sku} className="text-xs">
+                        [{p.sku}] {p.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!internalSkuPicker}
+                  onClick={() => {
+                    if (internalSkuPicker) {
+                      handleToggleInternalSupply(internalSkuPicker, true);
+                      setInternalSkuPicker('');
+                    }
+                  }}
+                  className="h-8 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0"
+                >
+                  Marcar Interno
+                </Button>
+              </div>
+            </div>
+            {internalSupplySkus.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {internalSupplySkus.map((skuCode) => {
+                  const found = products.find((p) => p.sku.toUpperCase() === skuCode);
+                  return (
+                    <Badge
+                      key={skuCode}
+                      variant="outline"
+                      className="text-[10px] font-mono bg-background border-amber-500/40 text-amber-800 dark:text-amber-300 gap-1 pr-1"
+                    >
+                      {skuCode}
+                      {found ? ` · ${found.name.slice(0, 22)}` : ''}
+                      <button
+                        type="button"
+                        onClick={() => handleToggleInternalSupply(skuCode, false)}
+                        className="ml-1 hover:text-rose-600 font-bold"
+                        title="Quitar de insumos internos"
+                      >
+                        ×
+                      </button>
+                    </Badge>
+                  );
+                })}
               </div>
             )}
           </div>

@@ -150,6 +150,51 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
   const [customers, setCustomers] = useState<any[]>([]);
   const [customerSearch, setCustomerSearch] = useState('');
   const [selectedQuoteCustomer, setSelectedQuoteCustomer] = useState<any | null>(null);
+  const [quoteClientPricesMap, setQuoteClientPricesMap] = useState<Record<string, number>>({});
+  const [quotePriceListName, setQuotePriceListName] = useState<string | null>(null);
+
+  // Cargar lista de precios especiales del cliente seleccionado (vinculado a Directorio y Facturación)
+  useEffect(() => {
+    let active = true;
+    const loadSpecialPrices = async () => {
+      const listId = selectedQuoteCustomer?.price_list_id;
+      if (!listId) {
+        if (active) {
+          setQuoteClientPricesMap({});
+          setQuotePriceListName(null);
+        }
+        return;
+      }
+      try {
+        const [{ data: itemsData }, { data: listRow }] = await Promise.all([
+          supabase.from('price_list_items').select('sku, price').eq('price_list_id', listId),
+          supabase.from('price_lists').select('name').eq('id', listId).maybeSingle(),
+        ]);
+        if (!active) return;
+        const map: Record<string, number> = {};
+        (itemsData || []).forEach((it: any) => {
+          const k = String(it.sku || '').trim().toUpperCase();
+          if (k) map[k] = parseFloat(it.price) || 0;
+        });
+        setQuoteClientPricesMap(map);
+        setQuotePriceListName(listRow?.name || 'Lista Especial');
+        if (Object.keys(map).length > 0) {
+          setQuoteItems((prev) =>
+            prev.map((item) => {
+              const sp = map[String(item.sku || '').trim().toUpperCase()];
+              return sp !== undefined ? { ...item, price: sp } : item;
+            })
+          );
+        }
+      } catch (err) {
+        console.warn('Error cargando precios especiales en cotización:', err);
+      }
+    };
+    void loadSpecialPrices();
+    return () => {
+      active = false;
+    };
+  }, [selectedQuoteCustomer?.id, selectedQuoteCustomer?.price_list_id]);
   const [quoteCustomerDebt, setQuoteCustomerDebt] = useState<{ outstandingDebt: number; pendingInvoicesCount: number }>({
     outstandingDebt: 0,
     pendingInvoicesCount: 0,
@@ -355,6 +400,9 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
   };
 
   const addToQuote = (product: any) => {
+    const skuKey = String(product.sku || '').trim().toUpperCase();
+    const specialPrice = quoteClientPricesMap[skuKey];
+    const resolvedPrice = specialPrice !== undefined ? specialPrice : (product.price || 0);
     setQuoteItems(prev => {
       const existing = prev.find(item => item.id === product.id);
       if (existing) {
@@ -368,7 +416,7 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
           id: product.id,
           name: product.name,
           sku: product.sku,
-          price: product.price || 0,
+          price: resolvedPrice,
           quantity: 1,
           availableStock: product.isStandby ? null : (typeof product.stock === 'number' ? product.stock : null),
           isStandby: Boolean(product.isStandby),
@@ -380,8 +428,10 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
     setSearchTerm('');
     setInventory([]);
     toast({
-      title: product.isStandby ? 'Agregado (Bajo Pedido)' : 'Agregado',
-      description: product.isStandby
+      title: specialPrice !== undefined ? 'Agregado con Precio Especial ✓' : product.isStandby ? 'Agregado (Bajo Pedido)' : 'Agregado',
+      description: specialPrice !== undefined
+        ? `${product.name} aplicado con tarifa de "${quotePriceListName || 'Lista Especial'}" ($${resolvedPrice.toFixed(2)}).`
+        : product.isStandby
         ? `${product.name} añadido a cotización sin activar rotación de inventario.`
         : `${product.name} añadido a la pre-factura.`,
     });
@@ -1235,6 +1285,8 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                         customerName={selectedQuoteCustomer?.name || customerName || ''}
                         compact
                         onAddToCart={(it) => {
+                          const sp = quoteClientPricesMap[String(it.sku || '').trim().toUpperCase()];
+                          const unitPrice = sp !== undefined ? sp : it.price;
                           setQuoteItems((prev) => {
                             const existing = prev.find((x) => x.sku === it.sku);
                             if (existing) {
@@ -1248,13 +1300,18 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                                 id: it.sku,
                                 sku: it.sku,
                                 name: it.name,
-                                price: it.price,
+                                price: unitPrice,
                                 quantity: 1,
                               },
                             ];
                           });
                         }}
                       />
+                      {quotePriceListName && (
+                        <Badge className="h-8 px-2 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 text-[10px] font-black shrink-0">
+                          🏷️ {quotePriceListName}
+                        </Badge>
+                      )}
                       <Popover>
                         <PopoverTrigger asChild>
                           <Button

@@ -1276,3 +1276,124 @@ export async function downloadFormalPoPdf(
     return false;
   }
 }
+
+/**
+ * Genera y descarga un archivo Excel (.xlsx) con el mismo orden y estructura del PDF oficial de OC,
+ * incluyendo encabezado de empresa, datos del proveedor, tabla de ítems, totales y bloque de autorización PIN.
+ */
+export async function exportFormalPoExcel(
+  po: FormalPurchaseOrder,
+  branding: PrintBranding
+): Promise<boolean> {
+  try {
+    const XLSX = await import('xlsx');
+    const companyName = (branding?.companyName || (branding as any)?.legalName || 'EMPRESA').trim();
+    const legalName = ((branding as any)?.legalName || '').trim();
+    const hasPrices = Number(po.total || 0) > 0 || po.items.some((i) => Number(i.agreed_unit_cost || 0) > 0);
+
+    const rows: (string | number)[][] = [
+      [companyName.toUpperCase()],
+      ...(legalName && legalName.toUpperCase() !== companyName.toUpperCase() ? [[legalName]] : []),
+      [
+        `NIT: ${branding?.nit || '—'}   |   NRC: ${branding?.nrc || '—'}   |   Tel: ${branding?.phone || '—'}`,
+      ],
+      ...(branding?.address ? [[`Dirección: ${branding.address}`]] : []),
+      [],
+      ['ORDEN DE COMPRA OFICIAL', po.po_number, '', 'ESTADO:', po.status],
+      [
+        'Fecha Emisión:',
+        po.created_at ? new Date(po.created_at).toLocaleString('es-SV') : new Date().toLocaleDateString('es-SV'),
+        '',
+        'Entrega Esperada:',
+        po.expected_date || 'Según coordinación',
+      ],
+      ['Alcance / Origen:', po.origin_scope, '', 'Bodega / Destino:', po.destination_warehouse || 'Bodega Principal'],
+      ['Condición de Pago:', po.payment_terms || 'Crédito 30 días', '', 'Modalidad:', hasPrices ? 'Con costos referenciales' : 'Solo cantidades (Precio según DTE)'],
+      [],
+      ['PROVEEDOR', po.supplier_name || '—', '', 'NIT Proveedor:', po.supplier_nit || '—'],
+      ['Correo Proveedor:', po.supplier_email || '—', '', 'Teléfono / WhatsApp:', po.supplier_phone || '—'],
+      [],
+      ['#', 'SKU', 'Descripción', 'Presentación', 'Bodega', 'Sala', 'Pedido Total', 'Costo Unit. ($)', 'Subtotal ($)'],
+    ];
+
+    po.items.forEach((it, idx) => {
+      const qty = Math.max(1, Math.ceil(Number(it.ordered_qty || 1)));
+      const unitCost = Number(it.agreed_unit_cost || 0);
+      const sub = unitCost > 0 ? Number((qty * unitCost).toFixed(2)) : 0;
+      rows.push([
+        idx + 1,
+        it.sku,
+        it.description,
+        it.presentation || 'Unidad',
+        it.qty_bodega > 0 ? Math.ceil(it.qty_bodega) : 0,
+        it.qty_sala > 0 ? Math.ceil(it.qty_sala) : 0,
+        qty,
+        unitCost > 0 ? unitCost : 'Según DTE',
+        unitCost > 0 ? sub : '—',
+      ]);
+    });
+
+    rows.push([]);
+    if (hasPrices) {
+      rows.push(['', '', '', '', '', '', '', 'SUBTOTAL:', Number(po.subtotal || 0)]);
+      rows.push(['', '', '', '', '', '', '', 'IVA (13%):', Number(po.iva || 0)]);
+      rows.push(['', '', '', '', '', '', '', 'TOTAL OC ($):', Number(po.total || 0)]);
+    } else {
+      rows.push([
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        'TOTAL UNIDADES:',
+        po.items.reduce((s, it) => s + Math.max(1, Math.ceil(Number(it.ordered_qty || 1))), 0),
+        'Precio según DTE',
+      ]);
+    }
+
+    rows.push([]);
+    rows.push(['AUTORIZACIÓN Y TRAZABILIDAD DE RESPALDO']);
+    rows.push(['Elaborada por:', po.created_by || 'Compras', '', 'Autorizada con PIN por:', po.approved_by || 'Pendiente de autorización PIN']);
+    rows.push([
+      'Fecha Autorización PIN:',
+      po.approved_at ? new Date(po.approved_at).toLocaleString('es-SV') : '—',
+      '',
+      'Canal de Envío:',
+      po.sent_channel ? `${po.sent_channel} (${po.sent_at ? new Date(po.sent_at).toLocaleString('es-SV') : ''})` : 'Pendiente',
+    ]);
+    if (po.notes) {
+      rows.push(['Observaciones:', po.notes]);
+    }
+
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 5 },
+      { wch: 16 },
+      { wch: 38 },
+      { wch: 14 },
+      { wch: 9 },
+      { wch: 9 },
+      { wch: 13 },
+      { wch: 15 },
+      { wch: 15 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, po.po_number.slice(0, 31));
+
+    const safePart = (v: string) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 28);
+
+    const fileName = `${po.po_number}_${safePart(companyName) || 'EMPRESA'}_${safePart(po.supplier_name || 'PROVEEDOR')}.xlsx`;
+    XLSX.writeFile(wb, fileName);
+    return true;
+  } catch (err) {
+    console.error('Error exportando Excel de OC:', err);
+    return false;
+  }
+}

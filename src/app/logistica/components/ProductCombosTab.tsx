@@ -30,6 +30,7 @@ import {
   type ProductFractionOption,
   type ProductFractionRule,
 } from '@/lib/product-fraction-rules';
+import { loadInternalSupplySkuSet } from '@/lib/internal-supplies';
 
 export default function ProductCombosTab() {
   const { toast } = useToast();
@@ -39,6 +40,7 @@ export default function ProductCombosTab() {
   const [combos, setCombos] = useState<ProductCombo[]>([]);
   const [inventory, setInventory] = useState<Array<{ sku: string; name: string; price: number }>>([]);
   const [fractionRules, setFractionRules] = useState<Record<string, ProductFractionRule>>({});
+  const [internalSupplySkus, setInternalSupplySkus] = useState<Set<string>>(new Set());
   const [prodSearch, setProdSearch] = useState('');
 
   // Formulario de Combo
@@ -53,13 +55,15 @@ export default function ProductCombosTab() {
     const load = async () => {
       setLoading(true);
       try {
-        const [loadedCombos, invRes, loadedRules] = await Promise.all([
+        const [loadedCombos, invRes, loadedRules, loadedInternalSkus] = await Promise.all([
           loadProductCombos(),
           supabase.from('inventory').select('sku, name, price').order('name').limit(1000),
           loadProductFractionRules(),
+          loadInternalSupplySkuSet(),
         ]);
         setCombos(loadedCombos);
         setFractionRules(loadedRules || {});
+        setInternalSupplySkus(loadedInternalSkus);
         setInventory((invRes.data || []).map((i: any) => ({ sku: i.sku, name: i.name || i.sku, price: Number(i.price || 0) })));
       } finally {
         setLoading(false);
@@ -271,9 +275,14 @@ export default function ProductCombosTab() {
                       onClick={() => handleAddComponent(p)}
                       className="w-full text-left text-xs flex items-center justify-between gap-2"
                     >
-                      <span className="truncate">
-                        <strong className="font-mono text-indigo-600 dark:text-indigo-400 mr-1.5">{p.sku}</strong>
-                        {p.name}
+                      <span className="truncate flex items-center gap-1.5">
+                        <strong className="font-mono text-indigo-600 dark:text-indigo-400">{p.sku}</strong>
+                        <span className="truncate">{p.name}</span>
+                        {internalSupplySkus.has(String(p.sku || '').trim().toUpperCase()) && (
+                          <Badge variant="outline" className="text-[9px] px-1 py-0 border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 shrink-0">
+                            Insumo Interno
+                          </Badge>
+                        )}
                       </span>
                       <span className="font-mono font-bold text-emerald-600 shrink-0">+ ${p.price.toFixed(2)}</span>
                     </button>

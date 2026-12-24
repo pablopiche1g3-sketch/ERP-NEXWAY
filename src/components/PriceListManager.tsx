@@ -32,8 +32,10 @@ export function PriceListManager() {
   const [selectedListId, setSelectedListId] = useState<string>('');
   const [newListName, setNewListName] = useState('');
   const [priceListItems, setPriceListItems] = useState<any[]>([]);
+  const [linkedCustomersCount, setLinkedCustomersCount] = useState<number>(0);
   const [loadingListItems, setLoadingListItems] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [downloadingTemplate, setDownloadingTemplate] = useState(false);
   const [itemsSearchTerm, setItemsSearchTerm] = useState('');
   
   // Report monthly states
@@ -62,13 +64,20 @@ export function PriceListManager() {
     }
     try {
       setLoadingListItems(true);
-      const { data, error } = await supabase
-        .from('price_list_items')
-        .select('*')
-        .eq('price_list_id', listId)
-        .order('sku');
+      const [{ data, error }, { count: custCount }] = await Promise.all([
+        supabase
+          .from('price_list_items')
+          .select('*')
+          .eq('price_list_id', listId)
+          .order('sku'),
+        supabase
+          .from('customers')
+          .select('id', { count: 'exact', head: true })
+          .eq('price_list_id', listId),
+      ]);
       if (error) throw error;
       setPriceListItems(data || []);
+      setLinkedCustomersCount(Number(custCount || 0));
     } catch (err: any) {
       console.error(err);
       toast({ variant: 'destructive', title: 'Error', description: 'No se pudieron cargar los productos de la lista.' });
@@ -141,8 +150,17 @@ export function PriceListManager() {
 
         const itemsToInsert = data.map((row: any) => {
           const sku = (row.CODIGO || row.Codigo || row.codigo || row.SKU || row.sku || '').toString().trim().toUpperCase();
-          const description = (row.DESCRIPCION || row.Descripcion || row.descripcion || row.NAME || row.name || '');
-          const price = parseFloat(row.PRECIO || row.Precio || row.precio || row.PRICE || row.price || '0');
+          const description = (row.DESCRIPCION || row.Descripcion || row.descripcion || row.NOMBRE_REFERENCIA || row.NAME || row.name || '');
+          const rawPrice =
+            row.PRECIO_ESPECIAL ??
+            row['PRECIO ESPECIAL'] ??
+            row.PRECIO ??
+            row.Precio ??
+            row.precio ??
+            row.PRICE ??
+            row.price ??
+            '';
+          const price = parseFloat(String(rawPrice).replace(/[^0-9.-]/g, ''));
 
           return {
             price_list_id: selectedListId,
@@ -150,10 +168,10 @@ export function PriceListManager() {
             description,
             price
           };
-        }).filter(item => item.sku && !isNaN(item.price));
+        }).filter(item => item.sku && !isNaN(item.price) && item.price > 0);
 
         if (itemsToInsert.length === 0) {
-          throw new Error('No se encontraron filas con columnas CODIGO y PRECIO válidas.');
+          throw new Error('No se encontraron filas válidas. Usa las columnas CODIGO (o SKU) y PRECIO (o PRECIO_ESPECIAL) con monto > 0.');
         }
 
         const { error } = await supabase
@@ -173,6 +191,63 @@ export function PriceListManager() {
       }
     };
     reader.readAsBinaryString(file);
+  };
+
+  const handleDownloadTemplate = async () => {
+    setDownloadingTemplate(true);
+    try {
+      const { data: invData } = await supabase
+        .from('inventory')
+        .select('sku, name, price')
+        .order('name')
+        .limit(150);
+
+      const existingMap = new Map<string, number>();
+      priceListItems.forEach((it) => existingMap.set(String(it.sku || '').toUpperCase(), Number(it.price || 0)));
+
+      const rows =
+        (invData && invData.length > 0)
+          ? invData.map((p: any) => {
+              const skuUp = String(p.sku || '').toUpperCase();
+              const existingSpecial = existingMap.get(skuUp);
+              return {
+                CODIGO: skuUp,
+                DESCRIPCION: p.name || skuUp,
+                PRECIO_NORMAL_REF: Number(p.price || 0),
+                PRECIO_ESPECIAL: existingSpecial !== undefined ? existingSpecial : '',
+              };
+            })
+          : [
+              { CODIGO: 'SKU-001', DESCRIPCION: 'Producto ejemplo 1', PRECIO_NORMAL_REF: 10.0, PRECIO_ESPECIAL: 8.5 },
+              { CODIGO: 'SKU-002', DESCRIPCION: 'Producto ejemplo 2', PRECIO_NORMAL_REF: 25.0, PRECIO_ESPECIAL: 21.0 },
+            ];
+
+      const ws = XLSX.utils.json_to_sheet(rows);
+      ws['!cols'] = [{ wch: 16 }, { wch: 38 }, { wch: 18 }, { wch: 18 }];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Plantilla_Precios');
+      const listName = (priceLists.find((pl) => pl.id === selectedListId)?.name || 'Lista_Especial')
+        .replace(/[^a-zA-Z0-9]+/g, '_');
+      XLSX.writeFile(wb, `Plantilla_Precio_Especial_${listName}.xlsx`);
+      toast({
+        title: 'Plantilla Excel descargada ✓',
+        description: 'Completa la columna PRECIO_ESPECIAL (solo en los productos con tarifa especial) y vuelve a subir el archivo.',
+      });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error', description: err?.message || 'No se pudo generar la plantilla.' });
+    } finally {
+      setDownloadingTemplate(false);
+    }
+  };
+
+  const handleDeletePriceItem = async (itemId: string) => {
+    try {
+      const { error } = await supabase.from('price_list_items').delete().eq('id', itemId);
+      if (error) throw error;
+      setPriceListItems((prev) => prev.filter((x) => x.id !== itemId));
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error', description: err?.message || 'No se pudo quitar el ítem.' });
+    }
   };
 
   const handleDownloadMonthlyReport = async () => {
@@ -253,13 +328,13 @@ export function PriceListManager() {
       
       {/* Gestión lateral de Listas */}
       <div className="lg:col-span-4 space-y-4">
-        <Card className="bg-[#11111e] border-white/10 shadow-sm rounded-2xl overflow-hidden">
-          <CardHeader className="border-b border-white/10 p-5 bg-white/5">
-            <CardTitle className="text-sm font-bold flex items-center gap-2 text-white">
+        <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
+          <CardHeader className="border-b border-border p-5 bg-muted/30">
+            <CardTitle className="text-sm font-bold flex items-center gap-2 text-foreground">
               <Settings size={16} className="text-indigo-500" />
-              Listas de Precios
+              Listas de Precios Especiales
             </CardTitle>
-            <CardDescription className="text-xs">Crea listas de tarifas personalizadas</CardDescription>
+            <CardDescription className="text-xs">Vinculadas automáticamente a Directorio, Facturación y Cotizaciones</CardDescription>
           </CardHeader>
           <CardContent className="p-5 space-y-4">
             <form onSubmit={handleCreatePriceList} className="flex gap-2">
@@ -267,7 +342,7 @@ export function PriceListManager() {
                 placeholder="Nombre, ej. Distribuidor"
                 value={newListName}
                 onChange={e => setNewListName(e.target.value)}
-                className="h-10 bg-[#0c0c14] border border-white/10 rounded-xl text-xs font-bold"
+                className="h-10 bg-background border border-border rounded-xl text-xs font-bold"
               />
               <Button type="submit" size="sm" className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl">
                 Crear
@@ -275,12 +350,12 @@ export function PriceListManager() {
             </form>
 
             <div className="space-y-1.5">
-              <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Seleccionar Lista Activa</Label>
+              <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest">Seleccionar Lista Activa</Label>
               <Select value={selectedListId} onValueChange={setSelectedListId}>
-                <SelectTrigger className="h-10 bg-[#0c0c14] border border-white/10 rounded-xl text-xs font-bold text-white">
+                <SelectTrigger className="h-10 bg-background border border-border rounded-xl text-xs font-bold text-foreground">
                   <SelectValue placeholder="Seleccione una lista de precios..." />
                 </SelectTrigger>
-                <SelectContent className="dark:bg-[#09090b] dark:border-white/10 rounded-xl">
+                <SelectContent className="rounded-xl">
                   {priceLists.map(pl => (
                     <SelectItem key={pl.id} value={pl.id} className="text-xs">{pl.name}</SelectItem>
                   ))}
@@ -289,23 +364,28 @@ export function PriceListManager() {
             </div>
 
             {selectedListId && (
-              <Button 
-                variant="destructive" 
-                onClick={handleDeletePriceList} 
-                className="w-full text-xs font-bold py-2 rounded-xl"
-              >
-                <Trash2 size={13} className="mr-2" />
-                Eliminar Lista Completa
-              </Button>
+              <>
+                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">
+                  ✓ Vinculada a <strong>{linkedCustomersCount}</strong> cliente(s) · <strong>{priceListItems.length}</strong> producto(s) con tarifa especial.
+                </div>
+                <Button 
+                  variant="destructive" 
+                  onClick={handleDeletePriceList} 
+                  className="w-full text-xs font-bold py-2 rounded-xl"
+                >
+                  <Trash2 size={13} className="mr-2" />
+                  Eliminar Lista Completa
+                </Button>
+              </>
             )}
           </CardContent>
         </Card>
 
         {/* Generación de reporte mensual */}
         {selectedListId && (
-          <Card className="bg-[#11111e] border-white/10 shadow-sm rounded-2xl overflow-hidden">
-            <CardHeader className="border-b border-white/10 p-5 bg-white/5">
-              <CardTitle className="text-sm font-bold flex items-center gap-2 text-white">
+          <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
+            <CardHeader className="border-b border-border p-5 bg-muted/30">
+              <CardTitle className="text-sm font-bold flex items-center gap-2 text-foreground">
                 <Download size={16} className="text-emerald-500" />
                 Reporte de Ventas
               </CardTitle>
@@ -313,14 +393,14 @@ export function PriceListManager() {
             </CardHeader>
             <CardContent className="p-5 space-y-4">
               <div className="space-y-1.5">
-                <Label className="text-[10px] font-black uppercase text-slate-400">Seleccionar Mes</Label>
+                <Label className="text-[10px] font-black uppercase text-muted-foreground">Seleccionar Mes</Label>
                 <div className="relative">
-                  <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
+                  <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={14} />
                   <Input 
                     type="month" 
                     value={reportMonth} 
                     onChange={e => setReportMonth(e.target.value)} 
-                    className="h-10 pl-9 bg-[#0c0c14] border border-white/10 rounded-xl text-xs"
+                    className="h-10 pl-9 bg-background border border-border rounded-xl text-xs"
                   />
                 </div>
               </div>
@@ -341,18 +421,28 @@ export function PriceListManager() {
       <div className="lg:col-span-8 space-y-4">
         {selectedListId ? (
           <>
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
               <div className="relative flex-1">
-                <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+                <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" size={16} />
                 <Input 
                   placeholder="Buscar en esta lista por SKU o descripción..." 
                   value={itemsSearchTerm}
                   onChange={e => setItemsSearchTerm(e.target.value)}
-                  className="pl-11 h-11 bg-[#0c0c14] border border-white/10 rounded-xl text-xs"
+                  className="pl-11 h-10 bg-background border border-border rounded-xl text-xs"
                 />
               </div>
               
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={downloadingTemplate}
+                  onClick={handleDownloadTemplate}
+                  className="rounded-xl text-xs font-bold h-10 border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                >
+                  {downloadingTemplate ? <Loader2 size={14} className="animate-spin mr-1.5" /> : <Download size={14} className="mr-1.5" />}
+                  Plantilla Excel
+                </Button>
                 <input 
                   type="file" 
                   ref={fileInputRef} 
@@ -363,39 +453,50 @@ export function PriceListManager() {
                 <Button 
                   disabled={isUploading} 
                   onClick={() => fileInputRef.current?.click()} 
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs h-11"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs h-10"
                 >
-                  {isUploading ? <Loader2 size={14} className="animate-spin mr-2" /> : <Upload size={14} className="mr-2" />}
-                  Cargar Excel
+                  {isUploading ? <Loader2 size={14} className="animate-spin mr-1.5" /> : <Upload size={14} className="mr-1.5" />}
+                  Subir Excel
                 </Button>
               </div>
             </div>
 
-            <Card className="bg-[#11111e] border-white/10 shadow-sm rounded-2xl overflow-hidden">
+            <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
               <ScrollArea className="h-[500px]">
                 <Table>
-                  <TableHeader className="bg-white/5 border-b border-white/10">
+                  <TableHeader className="bg-muted/40 border-b border-border">
                     <TableRow>
-                      <TableHead className="text-[10px] font-black uppercase text-white px-6">SKU / CÓDIGO</TableHead>
-                      <TableHead className="text-[10px] font-black uppercase text-white">Descripción / Nombre</TableHead>
-                      <TableHead className="text-[10px] font-black uppercase text-right text-white px-6">Precio Especial</TableHead>
+                      <TableHead className="text-[10px] font-black uppercase text-foreground px-5">SKU / CÓDIGO</TableHead>
+                      <TableHead className="text-[10px] font-black uppercase text-foreground">Descripción / Nombre</TableHead>
+                      <TableHead className="text-[10px] font-black uppercase text-right text-foreground">Precio Especial</TableHead>
+                      <TableHead className="w-12" />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {loadingListItems ? (
-                      <TableRow><TableCell colSpan={3} className="text-center py-20"><Loader2 className="animate-spin mx-auto" /></TableCell></TableRow>
+                      <TableRow><TableCell colSpan={4} className="text-center py-20"><Loader2 className="animate-spin mx-auto" /></TableCell></TableRow>
                     ) : filteredItems.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={3} className="text-center py-20 text-slate-400">
-                          No se encontraron productos en esta lista de precios. Sube un archivo Excel con columnas `CODIGO`, `DESCRIPCION`, `PRECIO` para comenzar.
+                        <TableCell colSpan={4} className="text-center py-16 text-muted-foreground text-xs">
+                          No hay productos en esta lista todavía. Haz clic en <strong>Plantilla Excel</strong>, llena la columna <code>PRECIO_ESPECIAL</code> y súbela aquí.
                         </TableCell>
                       </TableRow>
                     ) : (
                       filteredItems.map((item) => (
-                        <TableRow key={item.id} className="hover:bg-white/5 border-b border-white/5">
-                          <TableCell className="font-mono text-xs font-bold px-6 py-4">{item.sku}</TableCell>
-                          <TableCell className="text-xs text-slate-500">{item.description || 'S/D'}</TableCell>
-                          <TableCell className="text-right font-black text-indigo-400 text-xs px-6">${Number(item.price).toFixed(2)}</TableCell>
+                        <TableRow key={item.id} className="hover:bg-muted/30 border-b border-border/50">
+                          <TableCell className="font-mono text-xs font-bold px-5 py-3">{item.sku}</TableCell>
+                          <TableCell className="text-xs text-muted-foreground">{item.description || 'S/D'}</TableCell>
+                          <TableCell className="text-right font-mono font-black text-indigo-600 dark:text-indigo-400 text-xs">${Number(item.price).toFixed(2)}</TableCell>
+                          <TableCell className="text-center">
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePriceItem(item.id)}
+                              className="text-muted-foreground hover:text-rose-600 p-1"
+                              title="Quitar producto de la lista"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </TableCell>
                         </TableRow>
                       ))
                     )}
@@ -405,10 +506,10 @@ export function PriceListManager() {
             </Card>
           </>
         ) : (
-          <Card className="bg-[#11111e] border-white/10 rounded-2xl p-12 text-center text-slate-400">
-            <ClipboardList size={48} className="mx-auto mb-4 text-slate-700" />
-            <h3 className="font-bold text-slate-350">Ninguna lista seleccionada</h3>
-            <p className="text-xs mt-1">Crea o selecciona una lista de precios en el panel lateral para administrar sus productos.</p>
+          <Card className="bg-card border-border rounded-2xl p-12 text-center text-muted-foreground">
+            <ClipboardList size={48} className="mx-auto mb-4 opacity-40" />
+            <h3 className="font-bold text-foreground">Ninguna lista seleccionada</h3>
+            <p className="text-xs mt-1">Crea o selecciona una lista de precios en el panel lateral para descargar la plantilla y subir sus tarifas especiales.</p>
           </Card>
         )}
       </div>

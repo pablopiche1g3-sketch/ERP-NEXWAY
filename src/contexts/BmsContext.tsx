@@ -9,6 +9,7 @@ import {
 } from '@/lib/company-visibility';
 import { loadLinkableSupplySkus, loadProductFractionRules } from '@/lib/product-fraction-rules';
 import { loadStandbyExcludedSkuSet } from '@/lib/standby-catalog';
+import { loadInternalSupplySkuSet } from '@/lib/internal-supplies';
 
 export const logNexbotEvent = async (modulo: string, tipo_evento: string, payload: any, descripcion: string) => {
   try {
@@ -514,14 +515,21 @@ export function BmsProvider({ children }: { children: ReactNode }) {
           catNorm.includes('formula') ||
           catNorm.includes('mezcla') ||
           catNorm.includes('fraccionado') ||
+          catNorm.includes('insumo') ||
+          catNorm.includes('envase') ||
+          catNorm.includes('interno') ||
           typeNorm.includes('produccion') ||
           typeNorm.includes('fabricado') ||
-          typeNorm.includes('formula')
+          typeNorm.includes('formula') ||
+          typeNorm.includes('interno')
         ) return true;
         return false;
       };
 
-      const standbyExcludedSkus = await loadStandbyExcludedSkuSet().catch(() => new Set<string>());
+      const [standbyExcludedSkus, internalSupplySkus] = await Promise.all([
+        loadStandbyExcludedSkuSet().catch(() => new Set<string>()),
+        loadInternalSupplySkuSet().catch(() => new Set<string>()),
+      ]);
 
       const criticalProductsList: CriticalProductItem[] = [];
       const outOfStockProductsList: CriticalProductItem[] = [];
@@ -529,7 +537,7 @@ export function BmsProvider({ children }: { children: ReactNode }) {
       allInventory.forEach((prod: any) => {
         if (!prod?.sku || prod.is_service || isManufacturedSku(prod)) return;
         const skuUpper = String(prod.sku).trim().toUpperCase();
-        if (standbyExcludedSkus.has(skuUpper)) return;
+        if (standbyExcludedSkus.has(skuUpper) || internalSupplySkus.has(skuUpper)) return;
 
         const currentStock = skuStockMap[skuUpper] ?? 0;
         const byWh = skuByWhMap[skuUpper] || {};

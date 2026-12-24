@@ -1458,6 +1458,7 @@ export default function BillingPage() {
   const [isComboModalOpen, setIsComboModalOpen] = useState(false);
   const [selectedComboId, setSelectedComboId] = useState<string>('');
   const [comboCheckedSkus, setComboCheckedSkus] = useState<Record<string, boolean>>({});
+  const [comboAddMode, setComboAddMode] = useState<'block' | 'split'>('block');
   const [showCreditDetails, setShowCreditDetails] = useState(false);
 
   // Solicitud rápida unificada de traslado a Bodega (crea Traslado + alerta Mi Buzón en tiempo real)
@@ -1759,6 +1760,43 @@ export default function BillingPage() {
       return;
     }
     const nowId = Date.now();
+    const allSelected = chosen.length === selectedComboObj.items.length;
+
+    if (comboAddMode === 'block') {
+      const sumChosen = chosen.reduce((s, it) => s + Number(it.quantity || 1) * Number(it.unitPrice || 0), 0);
+      const blockPrice =
+        allSelected && Number(selectedComboObj.comboPrice || 0) > 0
+          ? Number(selectedComboObj.comboPrice)
+          : sumChosen;
+      const comboCode = (selectedComboObj.code || `COMBO-${String(selectedComboObj.id).slice(0, 6)}`).toUpperCase();
+      const singleBlockItem: any = {
+        id: `combo_block_${nowId}_${comboCode}`,
+        sku: comboCode,
+        name: selectedComboObj.name,
+        baseName: selectedComboObj.name,
+        price: Number(blockPrice.toFixed(2)),
+        quantity: 1,
+        isComboBlock: true,
+        comboComponents: chosen.map((it) => ({
+          sku: it.sku,
+          name: it.name,
+          quantity: Number(it.quantity || 1),
+          unitPrice: Number(it.unitPrice || 0),
+          fractionText: it.fractionText,
+          fractionFactor: it.fractionFactor,
+          fixedSupplies: it.fixedSupplies,
+          suppliesCost: it.suppliesCost,
+        })),
+      };
+      setCart(prev => [...prev, singleBlockItem]);
+      setIsComboModalOpen(false);
+      toast({
+        title: `Combo "${selectedComboObj.name}" agregado como 1 bloque ✓`,
+        description: `Se facturará como 1 línea única y descontará sus ${chosen.length} componente(s) del inventario.`,
+      });
+      return;
+    }
+
     const newCartItems = chosen.map((it, idx) => ({
       id: it.fractionText
         ? `combo_${nowId}_${idx}_${it.sku}__frac__${it.fractionText}`
@@ -3674,14 +3712,20 @@ export default function BillingPage() {
           if (data) {
             const map: Record<string, number> = {};
             data.forEach((item: any) => {
-              map[item.sku] = parseFloat(item.price) || 0;
+              const val = parseFloat(item.price) || 0;
+              if (item.sku) {
+                map[item.sku] = val;
+                map[String(item.sku).trim().toUpperCase()] = val;
+              }
             });
             setClientPricesMap(map);
             
             // Re-evaluar precios de ítems actuales en el carrito
             setCart(prev => prev.map(item => {
-              if (map[item.sku] !== undefined) {
-                return { ...item, price: map[item.sku] };
+              const skuUp = String(item.sku || '').trim().toUpperCase();
+              const matchedPrice = map[item.sku] !== undefined ? map[item.sku] : map[skuUp];
+              if (matchedPrice !== undefined) {
+                return { ...item, price: matchedPrice };
               }
               return item;
             }));
@@ -4691,7 +4735,15 @@ export default function BillingPage() {
         }
       } else {
         try {
-          const skusInCart = cart.map(i => i.sku);
+          const skusInCart = Array.from(
+            new Set(
+              cart.flatMap((i: any) =>
+                i.isComboBlock && Array.isArray(i.comboComponents)
+                  ? i.comboComponents.map((c: any) => c.sku).filter(Boolean)
+                  : [i.sku]
+              )
+            )
+          );
           const { data: dbStocks, error: stockCheckErr } = await supabase
             .from('inventory_stock')
             .select('*')
@@ -4706,6 +4758,24 @@ export default function BillingPage() {
           });
 
           for (const item of cart) {
+            if ((item as any).isComboBlock && Array.isArray((item as any).comboComponents)) {
+              for (const comp of (item as any).comboComponents) {
+                const cPhysical = stockMap[comp.sku] || 0;
+                const cPending = pendingIncomingQty[comp.sku] || 0;
+                const cAvailable = cPhysical + cPending;
+                const cFactor = Number(comp.fractionFactor) || 1;
+                const cReq = Number(((Number(item.quantity) || 0) * (Number(comp.quantity) || 1) * cFactor).toFixed(4));
+                if (cAvailable < cReq) {
+                  toast({
+                    variant: "destructive",
+                    title: "Stock Insuficiente en Combo",
+                    description: `El componente "${comp.name}" del combo "${item.name}" no tiene suficiente existencia en "${deductWh.name}". Disponible: ${cPhysical}, Requerido: ${cReq}.`
+                  });
+                  return;
+                }
+              }
+              continue;
+            }
             const physical = stockMap[item.sku] || 0;
             const pendingIncoming = pendingIncomingQty[item.sku] || 0;
             const available = physical + pendingIncoming;
@@ -4833,7 +4903,15 @@ export default function BillingPage() {
     }
 
     try {
-      const skusInCart = cart.map(i => i.sku);
+      const skusInCart = Array.from(
+        new Set(
+          cart.flatMap((i: any) =>
+            i.isComboBlock && Array.isArray(i.comboComponents)
+              ? i.comboComponents.map((c: any) => c.sku).filter(Boolean)
+              : [i.sku]
+          )
+        )
+      );
       const { data: dbStocks, error: stockCheckErr } = await supabase
         .from('inventory_stock')
         .select('*')
@@ -4848,6 +4926,31 @@ export default function BillingPage() {
       });
 
       for (const item of cart) {
+        if ((item as any).isComboBlock && Array.isArray((item as any).comboComponents)) {
+          for (const comp of (item as any).comboComponents) {
+            const cPhysical = stockMap[comp.sku] || 0;
+            const cPending = pendingIncomingQty[comp.sku] || 0;
+            const cAvailable = cPhysical + cPending;
+            const cFactor = Number(comp.fractionFactor) || 1;
+            const cReq = Number(((Number(item.quantity) || 0) * (Number(comp.quantity) || 1) * cFactor).toFixed(4));
+            if (cAvailable < cReq) {
+              logNexbotEvent(
+                'inventory',
+                'BLOQUEO_STOCK',
+                { sku: comp.sku, name: comp.name, combo: item.name, available: cAvailable, requested: cReq },
+                `El sistema bloqueó una venta del combo "${item.name}" porque el componente "${comp.name}" (SKU: ${comp.sku}) solo tiene ${cAvailable} disponibles y requiere ${cReq}.`
+              );
+              toast({
+                variant: "destructive",
+                title: "Stock Insuficiente en Combo (Bloqueado)",
+                description: `Componente "${comp.name}" del combo "${item.name}" sin existencia suficiente. Disponible: ${cPhysical}, Requerido: ${cReq}.`
+              });
+              setIsProcessing(false);
+              return;
+            }
+          }
+          continue;
+        }
         const physical = stockMap[item.sku] || 0;
         const pendingIncoming = pendingIncomingQty[item.sku] || 0;
         const available = physical + pendingIncoming;
@@ -5186,15 +5289,40 @@ export default function BillingPage() {
         insertedSale = newSale;
       }
 
-      // 2. Insert items into public.sales_items
-      const itemsToInsert = cart.map(item => ({
-        sale_id: insertedSale.id,
-        sku: item.sku,
-        quantity: Number(item.quantity) || 0,
-        price: item.price,
-        subtotal: (Number(item.quantity) || 0) * item.price,
-        price_list_id: (selectedCustomer && clientPricesMap[item.sku] !== undefined) ? selectedCustomer.price_list_id : null
-      }));
+      // 2. Asegurar que los códigos de Combo Bloque existan en inventory (evita error de FK en sales_items)
+      const comboBlocksInCart = cart.filter((it: any) => it.isComboBlock && it.sku);
+      if (comboBlocksInCart.length > 0) {
+        for (const cb of comboBlocksInCart) {
+          const { error: cbErr } = await supabase
+            .from('inventory')
+            .upsert(
+              { sku: cb.sku, name: cb.name, category: 'Combos', cost: 0, price: Number(cb.price || 0), is_service: true },
+              { onConflict: 'sku' }
+            );
+          if (cbErr) {
+            await supabase
+              .from('inventory')
+              .upsert(
+                { sku: cb.sku, name: cb.name, category: 'Combos', cost: 0, price: Number(cb.price || 0) },
+                { onConflict: 'sku' }
+              );
+          }
+        }
+      }
+
+      // 2.1 Insert items into public.sales_items
+      const itemsToInsert = cart.map(item => {
+        const skuUp = String(item.sku || '').trim().toUpperCase();
+        const hasSpecial = selectedCustomer && (clientPricesMap[item.sku] !== undefined || clientPricesMap[skuUp] !== undefined);
+        return {
+          sale_id: insertedSale.id,
+          sku: item.sku,
+          quantity: Number(item.quantity) || 0,
+          price: item.price,
+          subtotal: (Number(item.quantity) || 0) * item.price,
+          price_list_id: hasSpecial ? selectedCustomer.price_list_id : null
+        };
+      });
 
       const { error: itemsErr } = await supabase
         .from('sales_items')
@@ -5224,13 +5352,23 @@ export default function BillingPage() {
         const stockUpdatesMap = new Map<string, { action: string; sku: string; warehouse_id: string; quantity: number }>();
         const kardexInserts: any[] = [];
 
-        // Precargar existencias en bodega de los envases vinculados que no estuvieran en stockMap
+        // Precargar existencias en bodega de los envases vinculados y componentes de combo que no estuvieran en stockMap
         const supplySkusNeeded = new Set<string>();
         for (const item of cart) {
           const sup = (item as any).fixedSupplies;
           if (sup?.packageSku && runningStock[sup.packageSku] === undefined) supplySkusNeeded.add(sup.packageSku);
           if (sup?.capSku && runningStock[sup.capSku] === undefined) supplySkusNeeded.add(sup.capSku);
           if (sup?.extraSku && runningStock[sup.extraSku] === undefined) supplySkusNeeded.add(sup.extraSku);
+          const comboComps = (item as any).comboComponents;
+          if (Array.isArray(comboComps)) {
+            comboComps.forEach((comp: any) => {
+              if (comp?.sku && runningStock[comp.sku] === undefined) supplySkusNeeded.add(comp.sku);
+              const cSup = comp?.fixedSupplies;
+              if (cSup?.packageSku && runningStock[cSup.packageSku] === undefined) supplySkusNeeded.add(cSup.packageSku);
+              if (cSup?.capSku && runningStock[cSup.capSku] === undefined) supplySkusNeeded.add(cSup.capSku);
+              if (cSup?.extraSku && runningStock[cSup.extraSku] === undefined) supplySkusNeeded.add(cSup.extraSku);
+            });
+          }
         }
         if (supplySkusNeeded.size > 0) {
           const { data: supStockRows } = await supabase
@@ -5266,8 +5404,28 @@ export default function BillingPage() {
         };
 
         for (const item of cart) {
-          const fracFactor = Number((item as any).fractionFactor) || 1;
           const unitsSold = Number(item.quantity) || 0;
+          const comboComps = (item as any).comboComponents;
+
+          if ((item as any).isComboBlock && Array.isArray(comboComps) && comboComps.length > 0) {
+            for (const comp of comboComps) {
+              const compUnits = Number((unitsSold * (Number(comp.quantity) || 1)).toFixed(4));
+              const compFactor = Number(comp.fractionFactor) || 1;
+              const compQty = Number((compUnits * compFactor).toFixed(4));
+              if (comp.sku && compQty > 0) {
+                applyDeduction(comp.sku, compQty, 'FACTURA_COMBO', Number(comp.unitPrice || 0));
+              }
+              const cSup = comp.fixedSupplies;
+              if (cSup && compUnits > 0 && compFactor !== 1) {
+                if (cSup.packageSku) applyDeduction(cSup.packageSku, compUnits, 'ENVASE_FRACCION', Number(cSup.packageCost || 0));
+                if (cSup.capSku) applyDeduction(cSup.capSku, compUnits, 'ENVASE_FRACCION', Number(cSup.capCost || 0));
+                if (cSup.extraSku) applyDeduction(cSup.extraSku, compUnits, 'ENVASE_FRACCION', Number(cSup.extraCost || 0));
+              }
+            }
+            continue;
+          }
+
+          const fracFactor = Number((item as any).fractionFactor) || 1;
           const qty = Number((unitsSold * fracFactor).toFixed(4));
 
           applyDeduction(item.sku, qty, 'FACTURA', item.price);
@@ -7607,7 +7765,22 @@ export default function BillingPage() {
                           <TableRow key={item.id} className="hover:bg-muted/30 border-b border-border/50 transition-colors">
                             <TableCell className="text-center text-xs font-mono text-muted-foreground">{idx + 1}</TableCell>
                             <TableCell className="text-xs font-mono text-muted-foreground whitespace-nowrap">{item.sku}</TableCell>
-                            <TableCell className="font-semibold text-xs text-foreground py-2.5">{item.name}</TableCell>
+                            <TableCell className="font-semibold text-xs text-foreground py-2.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span>{item.name}</span>
+                                {(item as any).isComboBlock && (
+                                  <Badge className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 text-[9px] font-black px-1.5 py-0">
+                                    COMBO BLOQUE
+                                  </Badge>
+                                )}
+                              </div>
+                              {(item as any).isComboBlock && Array.isArray((item as any).comboComponents) && (
+                                <div className="text-[10px] font-normal text-muted-foreground mt-0.5">
+                                  Descuenta en inventario:{' '}
+                                  {(item as any).comboComponents.map((c: any) => `${c.quantity}× ${c.name}`).join(' + ')}
+                                </div>
+                              )}
+                            </TableCell>
                             <TableCell className="text-center">
                               {getFractionOptionsForSku(item.sku || '').length > 1 ? (
                                 <Select
@@ -8032,10 +8205,10 @@ export default function BillingPage() {
               <DialogContent className="sm:max-w-lg rounded-2xl">
                 <DialogHeader>
                   <DialogTitle className="text-sm font-black flex items-center gap-2">
-                    Agregar Combo de Productos (Desglose / Parcial)
+                    Agregar Combo de Productos (Bloque Único o Parcial)
                   </DialogTitle>
                   <DialogDescription className="text-xs">
-                    Elige un combo y marca o desmarca los componentes para facturarlo completo o parcial.
+                    Por defecto se factura como <strong>1 solo bloque</strong> con el nombre del combo (y descuenta cada componente en inventario).
                   </DialogDescription>
                 </DialogHeader>
                 {productCombos.length === 0 ? (
@@ -8060,10 +8233,33 @@ export default function BillingPage() {
                     </div>
                     {selectedComboObj && (
                       <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2">
-                        <div className="flex items-center justify-between text-xs font-bold border-b border-border pb-2">
-                          <span>{selectedComboObj.name}</span>
-                          <span className="font-mono text-emerald-600 dark:text-emerald-400">
-                            Total seleccionado: $
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+                          <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-[11px] font-bold">
+                            <button
+                              type="button"
+                              onClick={() => setComboAddMode('block')}
+                              className={`px-2.5 py-1 rounded-md transition-colors ${
+                                comboAddMode === 'block'
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'text-muted-foreground hover:text-foreground'
+                              }`}
+                            >
+                              1 Bloque (Combo)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setComboAddMode('split')}
+                              className={`px-2.5 py-1 rounded-md transition-colors ${
+                                comboAddMode === 'split'
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'text-muted-foreground hover:text-foreground'
+                              }`}
+                            >
+                              Desglosar ítems
+                            </button>
+                          </div>
+                          <span className="font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                            Total: $
                             {selectedComboObj.items
                               .filter(it => comboCheckedSkus[it.sku] !== false)
                               .reduce((s, it) => s + it.quantity * it.unitPrice, 0)
@@ -8117,7 +8313,7 @@ export default function BillingPage() {
                       onClick={handleAddSelectedComboToCart}
                       className="h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
                     >
-                      Agregar Desglosado al Carrito
+                      {comboAddMode === 'block' ? 'Agregar Combo como 1 Bloque' : 'Agregar Desglosado al Carrito'}
                     </Button>
                   )}
                 </DialogFooter>

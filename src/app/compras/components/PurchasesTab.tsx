@@ -83,6 +83,8 @@ interface PurchaseItem {
   quantity: number;
   cost: number;
   salePrice?: number;
+  targetWarehouseId?: string;
+  targetWarehouseName?: string;
 }
 
 type PaymentMethod = 'Efectivo' | 'Transferencia' | 'Credito';
@@ -345,8 +347,25 @@ export default function PurchasesTab({
   // Estados para datos cargados desde Supabase
   const [inventory, setInventory] = useState<any[]>([]);
   const [warehouses, setWarehouses] = useState<any[]>([]);
+  const [allWarehouses, setAllWarehouses] = useState<
+    Array<{ id: string; name: string; branch_id?: string | null; branchName: string; areaType: 'SALA' | 'BODEGA'; displayLabel: string }>
+  >([]);
   const [suppliers, setSuppliers] = useState<any[]>([]);
   const [loadingData, setLoadingData] = useState(true);
+
+  // Modal rápido: Crear Producto Nuevo con asignación inmediata de Bodega/Sala
+  const [isQuickNewProductOpen, setIsQuickNewProductOpen] = useState(false);
+  const [savingQuickNewProd, setSavingQuickNewProd] = useState(false);
+  const [quickNewProd, setQuickNewProd] = useState({
+    sku: '',
+    name: '',
+    category: 'General',
+    unit: 'Unidad',
+    cost: '',
+    price: '',
+    quantity: '1',
+    targetWarehouseId: '',
+  });
 
   // Estados para productos DTE no creados
   const [uncreatedDteProducts, setUncreatedDteProducts] = useState<any[]>([]);
@@ -406,8 +425,10 @@ export default function PurchasesTab({
         whQuery = whQuery.eq('branch_id', activeBranchId);
       }
 
-      const [whRes, supRes, invRes, mapRes, gmailDteRes] = await Promise.all([
+      const [whRes, allWhRes, branchesRes, supRes, invRes, mapRes, gmailDteRes] = await Promise.all([
         whQuery,
+        supabase.from('warehouses').select('id, name, branch_id').order('name'),
+        supabase.from('branches').select('id, name').order('name'),
         supabase
           .from('suppliers')
           .select('id, name, nit, nrc, giro, email, phone, address, apply_retention, apply_perception')
@@ -423,6 +444,23 @@ export default function PurchasesTab({
 
       const whData = whRes.data || [];
       setWarehouses(whData);
+
+      const branchMap = new Map<string, string>();
+      (branchesRes.data || []).forEach((b: any) => branchMap.set(b.id, b.name || 'Sucursal'));
+      const enrichedAllWh = (allWhRes.data || whData).map((w: any) => {
+        const bName = (w.branch_id && branchMap.get(w.branch_id)) || 'General';
+        const isSala = /sala|tienda|venta|mostrador/i.test(String(w.name || ''));
+        const areaType: 'SALA' | 'BODEGA' = isSala ? 'SALA' : 'BODEGA';
+        return {
+          id: w.id,
+          name: w.name,
+          branch_id: w.branch_id || null,
+          branchName: bName,
+          areaType,
+          displayLabel: `${bName} · ${w.name} (${isSala ? 'Sala' : 'Bodega'})`,
+        };
+      });
+      setAllWarehouses(enrichedAllWh);
 
       setSuppliers((supRes.data || []).map((s: any) => ({
         id: s.id,
@@ -1671,25 +1709,43 @@ export default function PurchasesTab({
 
       if (itemsErr) throw itemsErr;
 
-      // 3. Update stock if status === 'CERRADA' (consulta directa solo para los SKUs de esta compra)
+      // 3. Update stock if status === 'CERRADA' (soporta asignación por bodega/sala en cada línea)
       if (status === 'CERRADA') {
-        const skusInOrder = Array.from(new Set(purchaseItems.map(i => i.sku)));
+        const resolveItemWh = (item: PurchaseItem) =>
+          allWarehouses.find((w) => w.id === item.targetWarehouseId) ||
+          warehouses.find((w) => w.id === item.targetWarehouseId) ||
+          selectedWh;
+
+        const skusInOrder = Array.from(new Set(purchaseItems.map((i) => i.sku)));
+        const whIdsInOrder = Array.from(new Set(purchaseItems.map((i) => resolveItemWh(i).id)));
+
         const { data: existingStockRows } = await supabase
           .from('inventory_stock')
-          .select('sku, quantity')
-          .eq('warehouse_id', selectedWh.id)
+          .select('sku, warehouse_id, quantity')
+          .in('warehouse_id', whIdsInOrder)
           .in('sku', skusInOrder);
 
-        const stockBySkuMap = new Map<string, number>();
+        const stockByKeyMap = new Map<string, number>();
         (existingStockRows || []).forEach((r: any) => {
-          stockBySkuMap.set(r.sku, parseFloat(r.quantity) || 0);
+          stockByKeyMap.set(`${r.sku}::${r.warehouse_id}`, parseFloat(r.quantity) || 0);
         });
 
-        const stockUpserts = purchaseItems.map(item => ({
-          sku: item.sku,
-          warehouse_id: selectedWh.id,
-          quantity: (stockBySkuMap.get(item.sku) || 0) + item.quantity
-        }));
+        const runningBalanceMap = new Map<string, number>(stockByKeyMap);
+        const aggregatedUpserts = new Map<string, { sku: string; warehouse_id: string; quantity: number }>();
+
+        purchaseItems.forEach((item) => {
+          const wh = resolveItemWh(item);
+          const key = `${item.sku}::${wh.id}`;
+          const nextQty = (runningBalanceMap.get(key) || 0) + Number(item.quantity || 0);
+          runningBalanceMap.set(key, nextQty);
+          aggregatedUpserts.set(key, {
+            sku: item.sku,
+            warehouse_id: wh.id,
+            quantity: nextQty,
+          });
+        });
+
+        const stockUpserts = Array.from(aggregatedUpserts.values());
 
         const { error: stockErr } = await supabase
           .from('inventory_stock')
@@ -1753,16 +1809,20 @@ export default function PurchasesTab({
 
         // 3.2 Registrar entrada en tabla kardex (para trazabilidad y Kardex Valorizado FIFO)
         try {
-          const kardexRows = purchaseItems.map(item => ({
-            sku: item.sku,
-            movement_type: 'COMPRA',
-            location: selectedWh.name,
-            document_ref: docNumber.trim() || `COMPRA-${String(purchaseIdToUse).slice(0, 8).toUpperCase()}`,
-            qty_in: Number(item.quantity || 0),
-            qty_out: 0,
-            balance: (stockBySkuMap.get(item.sku) || 0) + Number(item.quantity || 0),
-            unit_cost: Number(item.cost || 0),
-          }));
+          const kardexRows = purchaseItems.map((item) => {
+            const wh = resolveItemWh(item);
+            const key = `${item.sku}::${wh.id}`;
+            return {
+              sku: item.sku,
+              movement_type: 'COMPRA',
+              location: wh.name,
+              document_ref: docNumber.trim() || `COMPRA-${String(purchaseIdToUse).slice(0, 8).toUpperCase()}`,
+              qty_in: Number(item.quantity || 0),
+              qty_out: 0,
+              balance: runningBalanceMap.get(key) || Number(item.quantity || 0),
+              unit_cost: Number(item.cost || 0),
+            };
+          });
           if (kardexRows.length > 0) {
             await supabase.from('kardex').insert(kardexRows);
           }
@@ -3156,6 +3216,64 @@ export default function PurchasesTab({
                   )}
                 </div>
 
+                {/* Barra de Asignación Rápida de Bodega/Sala y Alta de Producto Nuevo */}
+                <div className="px-4 py-2 bg-indigo-500/5 border-b border-indigo-500/20 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                      🏬 Asignación Rápida (Bodega / Sala por Sucursal):
+                    </span>
+                    {allWarehouses.slice(0, 5).map((wh) => (
+                      <button
+                        key={wh.id}
+                        type="button"
+                        disabled={purchaseItems.length === 0}
+                        onClick={() => {
+                          setPurchaseItems((prev) =>
+                            prev.map((it) => ({
+                              ...it,
+                              targetWarehouseId: wh.id,
+                              targetWarehouseName: wh.name,
+                            }))
+                          );
+                          toast({
+                            title: `Destino asignado: ${wh.name}`,
+                            description: `Todos los productos de esta compra entrarán a ${wh.displayLabel}.`,
+                          });
+                        }}
+                        className="px-2 py-0.5 rounded-full bg-background border border-indigo-500/35 hover:bg-indigo-600 hover:text-white text-[10.5px] font-bold transition-colors disabled:opacity-40"
+                        title={`Asignar todos los ítems a ${wh.displayLabel}`}
+                      >
+                        Todo → {wh.name} ({wh.areaType === 'SALA' ? 'Sala' : 'Bod.'})
+                      </button>
+                    ))}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const defWh =
+                        allWarehouses.find((w) => w.name === warehouse) ||
+                        allWarehouses[0] ||
+                        warehouses[0];
+                      setQuickNewProd({
+                        sku: '',
+                        name: '',
+                        category: 'General',
+                        unit: 'Unidad',
+                        cost: '',
+                        price: '',
+                        quantity: '1',
+                        targetWarehouseId: defWh?.id || '',
+                      });
+                      setIsQuickNewProductOpen(true);
+                    }}
+                    className="h-7 px-2.5 rounded-lg border-teal-500/40 text-teal-700 dark:text-teal-300 text-[11px] font-bold gap-1"
+                  >
+                    <Plus size={12} /> Producto Nuevo + Destino
+                  </Button>
+                </div>
+
                 {purchaseItems.length > 0 && (
                   <div className="px-4 py-2 bg-emerald-500/5 border-b border-emerald-500/20 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
@@ -3191,9 +3309,10 @@ export default function PurchasesTab({
                   <Table>
                     <TableHeader className="sticky top-0 bg-muted/95 dark:bg-[#161430] z-10">
                       <TableRow className="border-b border-border dark:border-white/10 hover:bg-transparent">
-                        <TableHead className="text-[10px] font-bold uppercase h-9 px-4 w-[120px]">SKU</TableHead>
+                        <TableHead className="text-[10px] font-bold uppercase h-9 px-4 w-[110px]">SKU</TableHead>
                         <TableHead className="text-[10px] font-bold uppercase h-9">Producto</TableHead>
-                        <TableHead className="text-[10px] font-bold uppercase h-9 text-center w-[85px]">Cant.</TableHead>
+                        <TableHead className="text-[10px] font-bold uppercase h-9 w-[175px] text-indigo-600 dark:text-indigo-400">Destino (Bod./Sala)</TableHead>
+                        <TableHead className="text-[10px] font-bold uppercase h-9 text-center w-[80px]">Cant.</TableHead>
                         <TableHead className="text-[10px] font-bold uppercase h-9 text-right w-[115px]">Costo s/IVA</TableHead>
                         <TableHead className="text-[10px] font-bold uppercase h-9 text-right w-[100px]">c/IVA (13%)</TableHead>
                         <TableHead className="text-[10px] font-bold uppercase h-9 text-right w-[125px] text-emerald-600 dark:text-emerald-400">PVP Público</TableHead>
@@ -3204,14 +3323,48 @@ export default function PurchasesTab({
                     <TableBody>
                       {purchaseItems.length === 0 ? (
                         <TableRow className="hover:bg-transparent">
-                          <TableCell colSpan={8} className="text-center py-20 text-muted-foreground text-xs">
+                          <TableCell colSpan={9} className="text-center py-20 text-muted-foreground text-xs">
                             Importa un archivo <strong>DTE JSON</strong> arriba a la izquierda o busca un producto para comenzar.
                           </TableCell>
                         </TableRow>
-                      ) : purchaseItems.map((item) => (
+                      ) : purchaseItems.map((item) => {
+                        const defaultWhId =
+                          allWarehouses.find((w) => w.name === warehouse)?.id ||
+                          warehouses.find((w) => w.name === warehouse)?.id ||
+                          allWarehouses[0]?.id ||
+                          '';
+                        const rowWhId = item.targetWarehouseId || defaultWhId;
+                        return (
                         <TableRow key={item.sku} className="border-b border-border/60 dark:border-white/5 hover:bg-muted/30 dark:hover:bg-white/5">
                           <TableCell className="px-4 font-mono font-bold text-xs text-indigo-600 dark:text-indigo-300">{item.sku}</TableCell>
                           <TableCell className="font-semibold text-xs text-foreground">{item.name}</TableCell>
+                          <TableCell>
+                            <select
+                              value={rowWhId}
+                              onChange={(e) => {
+                                const chosen = allWarehouses.find((w) => w.id === e.target.value);
+                                setPurchaseItems((prev) =>
+                                  prev.map((it) =>
+                                    it.sku === item.sku
+                                      ? {
+                                          ...it,
+                                          targetWarehouseId: chosen?.id || e.target.value,
+                                          targetWarehouseName: chosen?.name || warehouse,
+                                        }
+                                      : it
+                                  )
+                                );
+                              }}
+                              className="h-7 w-full rounded-md border border-indigo-500/30 bg-background px-1.5 text-[11px] font-semibold text-foreground"
+                              title="Bodega o Sala de Ventas destino para este producto"
+                            >
+                              {allWarehouses.map((w) => (
+                                <option key={w.id} value={w.id}>
+                                  {w.displayLabel}
+                                </option>
+                              ))}
+                            </select>
+                          </TableCell>
                           <TableCell className="text-center">
                             <Input
                               type="number"
@@ -3278,7 +3431,8 @@ export default function PurchasesTab({
                             </button>
                           </TableCell>
                         </TableRow>
-                      ))}
+                        );
+                      })}
                     </TableBody>
                   </Table>
                 </div>
@@ -4469,6 +4623,190 @@ export default function PurchasesTab({
               className="rounded-xl h-9 text-xs font-bold"
             >
               Cerrar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL RÁPIDO: CREAR PRODUCTO NUEVO Y ASIGNAR BODEGA / SALA DE DESTINO */}
+      <Dialog open={isQuickNewProductOpen} onOpenChange={setIsQuickNewProductOpen}>
+        <DialogContent className="max-w-lg rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black flex items-center gap-2">
+              <Plus size={16} className="text-teal-600" /> Crear Producto Nuevo y Asignar Destino
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Da de alta el producto en el catálogo, elige si entra a Bodega o Sala de Ventas por sucursal y agrégalo directo a esta compra.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-1 text-xs">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">SKU / Código *</Label>
+                <Input
+                  value={quickNewProd.sku}
+                  onChange={(e) => setQuickNewProd((p) => ({ ...p, sku: e.target.value.toUpperCase() }))}
+                  placeholder="Ej. PINT-001"
+                  className="h-9 mt-1 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Unidad</Label>
+                <Input
+                  value={quickNewProd.unit}
+                  onChange={(e) => setQuickNewProd((p) => ({ ...p, unit: e.target.value }))}
+                  placeholder="Unidad / Galón"
+                  className="h-9 mt-1 text-xs"
+                />
+              </div>
+            </div>
+            <div>
+              <Label className="text-[10px] font-bold uppercase text-muted-foreground">Nombre del Producto *</Label>
+              <Input
+                value={quickNewProd.name}
+                onChange={(e) => setQuickNewProd((p) => ({ ...p, name: e.target.value }))}
+                placeholder="Descripción completa del producto..."
+                className="h-9 mt-1 text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Cantidad *</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  value={quickNewProd.quantity}
+                  onChange={(e) => setQuickNewProd((p) => ({ ...p, quantity: e.target.value }))}
+                  className="h-9 mt-1 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Costo s/IVA ($)</Label>
+                <Input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={quickNewProd.cost}
+                  onChange={(e) => setQuickNewProd((p) => ({ ...p, cost: e.target.value }))}
+                  className="h-9 mt-1 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">PVP Público ($)</Label>
+                <Input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={quickNewProd.price}
+                  onChange={(e) => setQuickNewProd((p) => ({ ...p, price: e.target.value }))}
+                  className="h-9 mt-1 font-mono text-xs"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Categoría</Label>
+                <Input
+                  value={quickNewProd.category}
+                  onChange={(e) => setQuickNewProd((p) => ({ ...p, category: e.target.value }))}
+                  className="h-9 mt-1 text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Destino (Bodega / Sala) *</Label>
+                <select
+                  value={quickNewProd.targetWarehouseId}
+                  onChange={(e) => setQuickNewProd((p) => ({ ...p, targetWarehouseId: e.target.value }))}
+                  className="w-full h-9 mt-1 rounded-lg border border-border bg-background px-2 text-xs font-semibold"
+                >
+                  {allWarehouses.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.displayLabel}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setIsQuickNewProductOpen(false)} className="rounded-xl">
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={savingQuickNewProd}
+              onClick={async () => {
+                const cleanSku = quickNewProd.sku.trim().toUpperCase();
+                const cleanName = quickNewProd.name.trim();
+                const qty = Math.max(1, Number(quickNewProd.quantity) || 1);
+                const costVal = Math.max(0, parseFloat(quickNewProd.cost) || 0);
+                const priceVal = Math.max(0, parseFloat(quickNewProd.price) || 0);
+                if (!cleanSku || !cleanName) {
+                  toast({ variant: 'destructive', title: 'Datos requeridos', description: 'Ingresa SKU y Nombre del producto.' });
+                  return;
+                }
+                setSavingQuickNewProd(true);
+                try {
+                  let { error } = await supabase.from('inventory').upsert(
+                    {
+                      sku: cleanSku,
+                      name: cleanName,
+                      category: quickNewProd.category.trim() || 'General',
+                      unit: quickNewProd.unit.trim() || 'Unidad',
+                      cost: costVal,
+                      price: priceVal,
+                    },
+                    { onConflict: 'sku' }
+                  );
+                  if (error && (error.code === 'PGRST204' || /column|schema cache/i.test(error.message || ''))) {
+                    const fallbackRes = await supabase.from('inventory').upsert(
+                      {
+                        sku: cleanSku,
+                        name: cleanName,
+                        category: quickNewProd.category.trim() || 'General',
+                        cost: costVal,
+                        price: priceVal,
+                      },
+                      { onConflict: 'sku' }
+                    );
+                    error = fallbackRes.error;
+                  }
+                  if (error) throw error;
+
+                  const whObj = allWarehouses.find((w) => w.id === quickNewProd.targetWarehouseId);
+                  setInventory((prev) => [
+                    { sku: cleanSku, name: cleanName, category: quickNewProd.category || 'General', price: priceVal, bodegas: {} },
+                    ...prev.filter((p) => p.sku !== cleanSku),
+                  ]);
+                  setPurchaseItems((prev) => [
+                    ...prev.filter((p) => p.sku !== cleanSku),
+                    {
+                      id: `new_${Date.now()}_${cleanSku}`,
+                      sku: cleanSku,
+                      name: cleanName,
+                      quantity: qty,
+                      cost: costVal,
+                      salePrice: priceVal > 0 ? priceVal : undefined,
+                      targetWarehouseId: whObj?.id,
+                      targetWarehouseName: whObj?.name,
+                    },
+                  ]);
+                  toast({
+                    title: 'Producto creado y asignado ✓',
+                    description: `[${cleanSku}] ${cleanName} → ${whObj?.displayLabel || warehouse}.`,
+                  });
+                  setIsQuickNewProductOpen(false);
+                } catch (err: any) {
+                  toast({ variant: 'destructive', title: 'Error al crear producto', description: err?.message || 'No se pudo guardar.' });
+                } finally {
+                  setSavingQuickNewProd(false);
+                }
+              }}
+              className="rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-black gap-1.5"
+            >
+              {savingQuickNewProd ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+              Crear y Agregar a Compra
             </Button>
           </DialogFooter>
         </DialogContent>
