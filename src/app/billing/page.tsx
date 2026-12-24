@@ -85,7 +85,12 @@ import {
   resolveCatalogItemNames,
   sanitizeVisibleEmail,
 } from '@/lib/session-operator';
-import { callQuoteActionApi, verifyRolePinClient } from '@/lib/quotes-crm-unified';
+import {
+  callQuoteActionApi,
+  fetchCommercialPromotionsAndSettings,
+  verifyRolePinClient,
+  type CommercialPromotion,
+} from '@/lib/quotes-crm-unified';
 import {
   loadProductFractionRules,
   ProductFractionRule,
@@ -408,8 +413,8 @@ export default function BillingPage() {
         supabase
           .from('quotations')
           .select('*')
-          .in('status', ['PENDIENTE', 'EN_ESPERA'])
-          .order('created_at', { ascending: false }),
+          .order('created_at', { ascending: false })
+          .limit(120),
         supabase
           .from('system_config')
           .select('value')
@@ -429,15 +434,25 @@ export default function BillingPage() {
         sellerMetaRow?.value && typeof sellerMetaRow.value === 'object' ? sellerMetaRow.value : {};
       const combinedSellerMeta = { ...localSellerMeta, ...remoteSellerMeta };
 
-      const normalizedQuotes = (quotesData || []).map((q: any) => ({
-        ...q,
-        quote_number: q.quote_number || `PRE-${String(q.id).slice(0, 6).toUpperCase()}`,
-        sellerEmail: combinedSellerMeta[q.id]?.sellerEmail || '',
-        sellerName: combinedSellerMeta[q.id]?.sellerName || '',
-        paymentMethod: combinedSellerMeta[q.id]?.paymentMethod || 'Efectivo',
-        creditDays: combinedSellerMeta[q.id]?.creditDays || 30,
-        isPreFacturaSale: false
-      }));
+      // Cola exclusiva de Caja POS: solo LISTA_PARA_CAJA (o registros legados PENDIENTE/EN_ESPERA sin estado_comercial)
+      const normalizedQuotes = (quotesData || [])
+        .filter((q: any) => {
+          const estadoCom = String(q.estado_comercial || '').toUpperCase();
+          const st = String(q.status || '').toUpperCase();
+          if (estadoCom) {
+            return estadoCom === 'LISTA_PARA_CAJA';
+          }
+          return st === 'PENDIENTE' || st === 'EN_ESPERA';
+        })
+        .map((q: any) => ({
+          ...q,
+          quote_number: q.quote_number || `PRE-${String(q.id).slice(0, 6).toUpperCase()}`,
+          sellerEmail: combinedSellerMeta[q.id]?.sellerEmail || '',
+          sellerName: combinedSellerMeta[q.id]?.sellerName || q.vendedor_nombre || '',
+          paymentMethod: combinedSellerMeta[q.id]?.paymentMethod || q.payment_method || 'Efectivo',
+          creditDays: combinedSellerMeta[q.id]?.creditDays || q.credit_days || 30,
+          isPreFacturaSale: false
+        }));
 
       // También incluir cualquier pre-factura legacy que hubiera quedado en sales (PENDIENTE_COBRO)
       let legacyPreFacturas: any[] = [];
@@ -748,12 +763,18 @@ export default function BillingPage() {
     }
     if (quote.sellerEmail) {
       setSelectedSellerEmail(quote.sellerEmail);
+    } else if (quote.vendedor_nombre && appUsersList?.length > 0) {
+      const matchedSeller = appUsersList.find(
+        (u: any) => String(u.full_name || '').trim().toLowerCase() === String(quote.vendedor_nombre).trim().toLowerCase()
+      );
+      if (matchedSeller?.email) setSelectedSellerEmail(matchedSeller.email);
     }
     const validMethods = ['Efectivo', 'Tarjeta', 'Transferencia', 'Cheque', 'Credito', 'Mixto'];
-    const qMethod = validMethods.includes(quote.paymentMethod) ? quote.paymentMethod : 'Efectivo';
+    const rawMethod = quote.paymentMethod || quote.payment_method;
+    const qMethod = validMethods.includes(rawMethod) ? rawMethod : 'Efectivo';
     setPaymentMethod(qMethod as any);
-    if (quote.creditDays) {
-      setPosCreditDays(String(quote.creditDays));
+    if (quote.creditDays || quote.credit_days) {
+      setPosCreditDays(String(quote.creditDays || quote.credit_days));
     }
     if (quote.isPreFacturaSale) {
       setSelectedPendingSaleId(quote.id);
@@ -1429,6 +1450,7 @@ export default function BillingPage() {
   const [creditSearchTerm, setCreditSearchTerm] = useState('');
   const [productCombos, setProductCombos] = useState<ProductCombo[]>([]);
   const [crmPromotions, setCrmPromotions] = useState<CrmPromotion[]>([]);
+  const [commercialPromos, setCommercialPromos] = useState<CommercialPromotion[]>([]);
   const [isPromoModalOpen, setIsPromoModalOpen] = useState(false);
   const [appliedPromoIds, setAppliedPromoIds] = useState<string[]>([]);
   const [isComboModalOpen, setIsComboModalOpen] = useState(false);
@@ -1633,6 +1655,9 @@ export default function BillingPage() {
       .catch(() => {});
     loadCrmPromotions()
       .then(list => setCrmPromotions(list.filter(p => p.active)))
+      .catch(() => {});
+    fetchCommercialPromotionsAndSettings()
+      .then(res => setCommercialPromos((res.promotions || []).filter(p => p.activa && (!p.fecha_fin || new Date(p.fecha_fin).getTime() >= Date.now()))))
       .catch(() => {});
   }, []);
 
@@ -7140,6 +7165,9 @@ export default function BillingPage() {
                     variant="outline"
                     onClick={() => {
                       loadCrmPromotions().then(list => setCrmPromotions(list.filter(p => p.active))).catch(() => {});
+                      fetchCommercialPromotionsAndSettings()
+                        .then(res => setCommercialPromos((res.promotions || []).filter(p => p.activa && (!p.fecha_fin || new Date(p.fecha_fin).getTime() >= Date.now()))))
+                        .catch(() => {});
                       setIsPromoModalOpen(true);
                     }}
                     className={`h-7 px-2.5 rounded-lg text-[10.5px] font-bold transition-all ${
@@ -7149,7 +7177,7 @@ export default function BillingPage() {
                     }`}
                     title="Ver promociones CRM disponibles para esta venta"
                   >
-                    Promociones{matchedPromotions.length > 0 ? ` (${matchedPromotions.length})` : ''}
+                    Promociones{matchedPromotions.length + commercialPromos.length > 0 ? ` (${matchedPromotions.length + commercialPromos.length})` : ''}
                   </Button>
                   <Button
                     type="button"
@@ -7918,6 +7946,51 @@ export default function BillingPage() {
                       {cart.length === 0
                         ? 'Agrega productos al carrito para verificar si califican a una promoción.'
                         : 'Esta venta aún no cumple condiciones de las promociones activas.'}
+                    </div>
+                  )}
+                  {commercialPromos.length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-border">
+                      <div className="text-[10px] font-black uppercase text-indigo-600 dark:text-indigo-400">
+                        Promociones Comerciales Unificadas ({commercialPromos.length})
+                      </div>
+                      {commercialPromos.map(cp => {
+                        const already = appliedPromoIds.includes(cp.id);
+                        return (
+                          <div key={cp.id} className="p-2.5 rounded-xl border border-indigo-500/30 bg-indigo-500/5 flex items-center justify-between gap-2 text-[11px]">
+                            <div>
+                              <div className="font-bold text-foreground">{cp.nombre}</div>
+                              <div className="text-muted-foreground">
+                                {cp.tipo} · Hasta -{cp.descuento_max_pct}%
+                                {cp.fecha_fin ? ` · Vence ${String(cp.fecha_fin).slice(0, 10)}` : ''}
+                              </div>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={already || cart.length === 0 || Number(cp.descuento_max_pct || 0) <= 0}
+                              onClick={() => {
+                                const pct = Number(cp.descuento_max_pct || 0);
+                                const factor = Math.max(0, 1 - pct / 100);
+                                setCart(prev =>
+                                  prev.map(it => ({
+                                    ...it,
+                                    originalPrice: (it as any).originalPrice || it.price,
+                                    price: Number((((it as any).originalPrice || it.price) * factor).toFixed(4)),
+                                  }))
+                                );
+                                setAppliedPromoIds(prev => [...prev, cp.id]);
+                                toast({
+                                  title: `Promoción aplicada (-${pct}%)`,
+                                  description: `"${cp.nombre}" aplicada al carrito actual.`,
+                                });
+                              }}
+                              className="h-7 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold shrink-0"
+                            >
+                              {already ? 'Aplicada ✓' : `Aplicar -${cp.descuento_max_pct}%`}
+                            </Button>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                   {crmPromotions.length > 0 && (
@@ -12891,12 +12964,32 @@ export default function BillingPage() {
                             <span className="font-mono text-xs font-black px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
                               {q.quote_number}
                             </span>
+                            {Number(q.version_num || 1) > 1 && (
+                              <Badge variant="outline" className="text-[9.5px] font-mono font-black">
+                                v{q.version_num}
+                              </Badge>
+                            )}
                             <h4 className="text-sm font-bold text-slate-800 dark:text-slate-200 truncate">
                               {q.customer_name || 'Cliente Consumidor Final'}
                             </h4>
                             {q.sellerName && (
                               <Badge variant="outline" className="text-[10px] font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border-indigo-500/30 gap-1">
                                 <UserCheck size={10} /> {q.sellerName}
+                              </Badge>
+                            )}
+                            {(q.is_factory_quote || Number(q.descuento_total_pct || 0) > 0) && (
+                              <Badge variant="outline" className="text-[9.5px] font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/30">
+                                {q.is_factory_quote ? 'Fábrica' : 'Promo'} -{Number(q.descuento_total_pct || 12)}%
+                              </Badge>
+                            )}
+                            {q.fecha_vigencia && new Date(q.fecha_vigencia).getTime() < Date.now() && (
+                              <Badge className="text-[9.5px] font-black bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/40">
+                                VENCIDA ({String(q.fecha_vigencia).slice(0, 10)})
+                              </Badge>
+                            )}
+                            {q.override_approved_by && (
+                              <Badge variant="outline" className="text-[9.5px] font-bold gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
+                                <ShieldCheck size={10} /> PIN: {q.override_approved_by}
                               </Badge>
                             )}
                             {q.paymentMethod && (

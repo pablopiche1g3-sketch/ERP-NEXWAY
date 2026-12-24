@@ -114,6 +114,8 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
   const [activePromoDiscountPct, setActivePromoDiscountPct] = useState<number>(0);
   const [editingVersionQuote, setEditingVersionQuote] = useState<any | null>(null);
   const [sellerPinInput, setSellerPinInput] = useState('');
+  const [rowSendTarget, setRowSendTarget] = useState<any | null>(null);
+  const [rowLostTarget, setRowLostTarget] = useState<any | null>(null);
 
   // Vendedor / Asesor + Forma de Pago (mismo patrón que Facturación)
   const [appUsersList, setAppUsersList] = useState<Array<{ id: string; email: string; full_name: string }>>([]);
@@ -199,9 +201,8 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
         supabase
           .from('quotations')
           .select('*')
-          .in('status', ['PENDIENTE', 'EN_ESPERA'])
           .order('created_at', { ascending: false })
-          .limit(50),
+          .limit(150),
         supabase
           .from('system_config')
           .select('value')
@@ -752,7 +753,7 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
     }
   };
 
-  const handleSavePreInvoice = async (shouldPrint: boolean) => {
+  const handleSavePreInvoice = async (shouldPrint: boolean, mode: 'CAJA' | 'COTIZAR' = 'CAJA') => {
     if (quoteItems.length === 0) {
       toast({ variant: 'destructive', title: 'Pre-Factura Vacía', description: 'Debe agregar al menos un producto.' });
       return;
@@ -761,6 +762,11 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
     try {
       setIsSaving(true);
       const matchedSeller = appUsersList.find((u) => u.email === selectedSellerEmail);
+      const targetEstado = editingVersionQuote
+        ? 'NEGOCIACION'
+        : mode === 'CAJA'
+        ? 'LISTA_PARA_CAJA'
+        : 'BORRADOR';
       let inserted: any = null;
 
       // 1. Intentar guardado transaccional con validación de margen, PIN y versionado en servidor
@@ -777,7 +783,7 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
           subtotal: Number(subtotal.toFixed(2)),
           iva: Number(iva.toFixed(2)),
           total: Number(total.toFixed(2)),
-          estado_comercial: editingVersionQuote ? 'NEGOCIACION' : 'LISTA_PARA_CAJA',
+          estado_comercial: targetEstado,
           promo_id: selectedPromoId,
           is_factory_quote: isFactoryQuoteMode,
           descuento_total_pct: activePromoDiscountPct,
@@ -891,8 +897,14 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
         printHtmlDocument(html, `Cotizacion ${refCode}`);
       } else {
         toast({
-          title: `Pre-Factura ${refCode} Enviada a Caja 📋`,
-          description: 'Ya aparece en Facturación → botón "Cotizaciones / Pre-Facturas". El inventario no fue alterado.'
+          title:
+            mode === 'CAJA' && !editingVersionQuote
+              ? `Pre-Factura ${refCode} Enviada a Caja 📋`
+              : `Cotización ${refCode} Guardada (${targetEstado})`,
+          description:
+            mode === 'CAJA' && !editingVersionQuote
+              ? 'Ya aparece en Facturación → botón "Cargar Cotización". El inventario no fue alterado.'
+              : 'Disponible en "Mis cotizaciones abiertas" para enviar por WhatsApp/Correo o pasar a Caja cuando confirme el cliente.'
         });
         setQuoteItems([]);
         setCustomerName('');
@@ -1094,6 +1106,10 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                       description: `La versión anterior de ${q.quote_number || String(q.id).slice(0, 6)} se conserva intacta en historial.`,
                     });
                   }}
+                  externalSendTarget={rowSendTarget}
+                  externalLostTarget={rowLostTarget}
+                  onClearExternalSend={() => setRowSendTarget(null)}
+                  onClearExternalLost={() => setRowLostTarget(null)}
                   toast={toast}
                 />
                 {editingVersionQuote && (
@@ -1742,7 +1758,7 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                   <div className="space-y-2 pt-3 border-t border-border">
                     <Button
                       type="button"
-                      onClick={() => handleSavePreInvoice(false)}
+                      onClick={() => handleSavePreInvoice(false, 'CAJA')}
                       disabled={quoteItems.length === 0 || isSaving}
                       className="w-full h-11 rounded-xl text-xs font-black tracking-wide gap-2 shadow-sm"
                     >
@@ -1750,11 +1766,21 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                       {isSaving ? 'GUARDANDO PRE-FACTURA...' : 'GUARDAR Y ENVIAR A CAJA'}
                     </Button>
 
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => handleSavePreInvoice(false, 'COTIZAR')}
+                      disabled={quoteItems.length === 0 || isSaving}
+                      className="w-full h-9 rounded-xl text-xs font-bold gap-1.5 border-indigo-500/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10"
+                    >
+                      <FileText size={13} /> Solo Guardar Cotización (No enviar a Caja aún)
+                    </Button>
+
                     <div className="grid grid-cols-2 gap-2">
                       <Button
                         type="button"
                         variant="outline"
-                        onClick={() => handleSavePreInvoice(true)}
+                        onClick={() => handleSavePreInvoice(true, 'CAJA')}
                         disabled={quoteItems.length === 0 || isSaving}
                         className="h-9 rounded-xl text-xs font-bold gap-1.5"
                       >
@@ -1851,17 +1877,49 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                       .map(q => {
                       const refCode = q.quote_number || `PRE-${String(q.id).slice(0, 6).toUpperCase()}`;
                       const itemsArr = Array.isArray(q.items) ? q.items : [];
-                      const sellerInfo = quoteSellerMeta[q.id];
+                      const rawMeta = quoteSellerMeta[q.id];
+                      const sellerInfo = {
+                        sellerEmail: rawMeta?.sellerEmail || '',
+                        sellerName: rawMeta?.sellerName || q.vendedor_nombre || '',
+                        paymentMethod: rawMeta?.paymentMethod || q.payment_method || 'Efectivo',
+                        creditDays: rawMeta?.creditDays || q.credit_days || 30,
+                      };
+                      const estado = String(
+                        q.estado_comercial || (q.status === 'PENDIENTE' ? 'LISTA_PARA_CAJA' : q.status || 'BORRADOR')
+                      ).toUpperCase();
+                      const isClosed = estado === 'FACTURADA' || estado === 'PERDIDA' || estado === 'VENCIDA';
+                      const isExpired = Boolean(
+                        !isClosed && q.fecha_vigencia && new Date(q.fecha_vigencia).getTime() < Date.now()
+                      );
                       return (
                         <div
                           key={q.id}
                           className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 hover:bg-muted/30 transition-colors"
                         >
                           <div className="space-y-0.5 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="font-mono font-bold text-[11px] px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
                                 {refCode}
                               </span>
+                              {Number(q.version_num || 1) > 1 && (
+                                <Badge variant="outline" className="text-[9px] font-mono font-black">
+                                  v{q.version_num}
+                                </Badge>
+                              )}
+                              <Badge
+                                variant="outline"
+                                className={`text-[9px] font-black uppercase ${
+                                  estado === 'FACTURADA'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                                    : estado === 'PERDIDA'
+                                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40'
+                                    : estado === 'LISTA_PARA_CAJA'
+                                    ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/40'
+                                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40'
+                                }`}
+                              >
+                                {estado.replace(/_/g, ' ')}
+                              </Badge>
                               <span className="font-bold text-xs text-foreground">
                                 {q.customer_name || 'Cliente Consumidor Final'}
                               </span>
@@ -1884,30 +1942,89 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                                     : sellerInfo.paymentMethod}
                                 </Badge>
                               )}
+                              {(q.is_factory_quote || Number(q.descuento_total_pct || 0) > 0) && (
+                                <Badge variant="outline" className="text-[9px] font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/30">
+                                  {q.is_factory_quote ? 'Fábrica' : 'Promo'} -{Number(q.descuento_total_pct || 12)}%
+                                </Badge>
+                              )}
+                              {isExpired && (
+                                <Badge className="text-[9px] bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/40">
+                                  VENCIDA
+                                </Badge>
+                              )}
+                              {q.override_approved_by && (
+                                <Badge variant="outline" className="text-[9px] font-bold gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
+                                  <ShieldCheck size={9} /> PIN: {q.override_approved_by}
+                                </Badge>
+                              )}
                               <span className="text-[10px] text-muted-foreground font-medium">
                                 {itemsArr.length} {itemsArr.length === 1 ? 'producto' : 'productos'}
                               </span>
                             </div>
                             <p className="text-[10px] text-muted-foreground">
                               {new Date(q.created_at).toLocaleString()}
+                              {q.fecha_vigencia ? ` · Vigencia: ${String(q.fecha_vigencia).slice(0, 10)}` : ''}
+                              {q.motivo_perdida ? ` · Motivo: ${q.motivo_perdida}` : ''}
                               {itemsArr.length > 0 ? ` · ${itemsArr.slice(0, 2).map((i: any) => `${i.quantity}x ${i.name}`).join(', ')}${itemsArr.length > 2 ? '...' : ''}` : ''}
                             </p>
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="font-mono font-black text-sm text-foreground mr-2">
+                          <div className="flex flex-wrap items-center gap-1 shrink-0">
+                            <span className="font-mono font-black text-sm text-foreground mr-1.5">
                               ${Number(q.total || 0).toFixed(2)}
                             </span>
+                            {!isClosed && (
+                              <>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => setRowSendTarget(q)}
+                                  className="h-8 px-2 text-[11px] font-bold rounded-lg gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+                                  title="Enviar o recordar por WhatsApp / Correo"
+                                >
+                                  <Send size={11} /> Enviar
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setEditingVersionQuote(q);
+                                    setCustomerName(q.customer_name || '');
+                                    setQuoteItems(Array.isArray(q.items) ? q.items : []);
+                                    toast({
+                                      title: `Editando versión v${Number(q.version_num || 1) + 1}`,
+                                      description: `La versión anterior de ${refCode} se conserva intacta.`,
+                                    });
+                                  }}
+                                  className="h-8 px-2 text-[11px] font-bold rounded-lg"
+                                  title="Crear nueva versión (contraoferta)"
+                                >
+                                  v{Number(q.version_num || 1) + 1}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setRowLostTarget(q)}
+                                  className="h-8 px-2 text-[11px] font-bold rounded-lg text-rose-600 hover:bg-rose-500/10"
+                                  title="Marcar cotización como perdida"
+                                >
+                                  Perdida
+                                </Button>
+                              </>
+                            )}
                             <Button
                               type="button"
                               size="sm"
                               variant="outline"
                               onClick={() => handlePrintSavedQuote(q)}
-                              className="h-8 px-2.5 text-xs font-semibold rounded-lg gap-1.5"
+                              className="h-8 px-2.5 text-xs font-semibold rounded-lg gap-1"
                               title="Imprimir cotización / pre-factura"
                             >
-                              <Printer size={13} /> Imprimir
+                              <Printer size={13} />
                             </Button>
-                            {onLoadQuoteToCart && (
+                            {!isClosed && onLoadQuoteToCart && (
                               <Button
                                 type="button"
                                 size="sm"

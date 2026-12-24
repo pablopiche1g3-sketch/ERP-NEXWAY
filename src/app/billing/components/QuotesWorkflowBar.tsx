@@ -54,6 +54,10 @@ interface QuotesWorkflowBarProps {
   onSelectPromo: (promo: CommercialPromotion | null, factoryMode: boolean) => void;
   onRefreshQuotes: () => Promise<void> | void;
   onCreateNewVersion: (quote: any) => void;
+  externalSendTarget?: any | null;
+  externalLostTarget?: any | null;
+  onClearExternalSend?: () => void;
+  onClearExternalLost?: () => void;
   toast: (opts: any) => void;
 }
 
@@ -71,6 +75,10 @@ export function QuotesWorkflowBar({
   onSelectPromo,
   onRefreshQuotes,
   onCreateNewVersion,
+  externalSendTarget,
+  externalLostTarget,
+  onClearExternalSend,
+  onClearExternalLost,
   toast,
 }: QuotesWorkflowBarProps) {
   const [lostTarget, setLostTarget] = useState<any | null>(null);
@@ -82,6 +90,17 @@ export function QuotesWorkflowBar({
   const [followupDays, setFollowupDays] = useState<number>(Math.max(1, Math.round((settings.default_followup_hours || 48) / 24)));
   const [sellerPin, setSellerPin] = useState('');
   const [sending, setSending] = useState(false);
+
+  const activeSendTarget = externalSendTarget || sendTarget;
+  const activeLostTarget = externalLostTarget || lostTarget;
+  const closeSendModal = () => {
+    setSendTarget(null);
+    onClearExternalSend?.();
+  };
+  const closeLostModal = () => {
+    setLostTarget(null);
+    onClearExternalLost?.();
+  };
 
   const todayEndMs = useMemo(() => {
     const d = new Date();
@@ -148,21 +167,21 @@ export function QuotesWorkflowBar({
     );
 
   const handleDispatchQuote = async (channel: 'WHATSAPP' | 'EMAIL', isReminder = false) => {
-    if (!sendTarget) return;
+    if (!activeSendTarget) return;
     setSending(true);
     try {
-      const cust = findCustomerForQuote(sendTarget);
-      const quoteNum = sendTarget.quote_number || `COT-${String(sendTarget.id).slice(0, 6).toUpperCase()}`;
+      const cust = findCustomerForQuote(activeSendTarget);
+      const quoteNum = activeSendTarget.quote_number || `COT-${String(activeSendTarget.id).slice(0, 6).toUpperCase()}`;
       const nextFollowupIso = new Date(Date.now() + followupDays * 86400000).toISOString();
 
       if (channel === 'WHATSAPP') {
         openQuoteWhatsapp({
           phone: cust?.phone || cust?.contact_phone || '',
-          customerName: sendTarget.customer_name || 'Cliente',
+          customerName: activeSendTarget.customer_name || 'Cliente',
           quoteNumber: quoteNum,
-          total: Number(sendTarget.total || 0),
-          validityDate: sendTarget.fecha_vigencia,
-          itemsSummary: (sendTarget.items || [])
+          total: Number(activeSendTarget.total || 0),
+          validityDate: activeSendTarget.fecha_vigencia,
+          itemsSummary: (activeSendTarget.items || [])
             .slice(0, 3)
             .map((i: any) => `${i.quantity}x ${i.name || i.sku}`)
             .join(', '),
@@ -185,9 +204,9 @@ export function QuotesWorkflowBar({
           docType: 'COTIZACION',
           docTypeLabel: `Cotización ${quoteNum}`,
           correlative: quoteNum,
-          customerName: sendTarget.customer_name || 'Cliente',
-          total: Number(sendTarget.total || 0),
-          items: (sendTarget.items || []).map((i: any) => ({
+          customerName: activeSendTarget.customer_name || 'Cliente',
+          total: Number(activeSendTarget.total || 0),
+          items: (activeSendTarget.items || []).map((i: any) => ({
             sku: i.sku || 'ITEM',
             name: i.name || i.sku || 'Producto',
             quantity: Number(i.quantity || 1),
@@ -198,7 +217,7 @@ export function QuotesWorkflowBar({
 
       await callQuoteActionApi({
         action: 'SEND',
-        quoteId: sendTarget.id,
+        quoteId: activeSendTarget.id,
         channel,
         isReminder,
         proxima_accion_fecha: nextFollowupIso,
@@ -209,7 +228,7 @@ export function QuotesWorkflowBar({
         title: channel === 'WHATSAPP' ? 'WhatsApp abierto y seguimiento programado ✓' : 'Cotización enviada por correo ✓',
         description: `Recordatorio automático agendado para +${followupDays} día(s).`,
       });
-      setSendTarget(null);
+      closeSendModal();
       setSellerPin('');
       await onRefreshQuotes();
     } catch (err: any) {
@@ -220,17 +239,17 @@ export function QuotesWorkflowBar({
   };
 
   const handleConfirmLost = async () => {
-    if (!lostTarget) return;
+    if (!activeLostTarget) return;
     setSavingLost(true);
     try {
       await callQuoteActionApi({
         action: 'MARK_LOST',
-        quoteId: lostTarget.id,
+        quoteId: activeLostTarget.id,
         motivo_perdida: lostReason,
         motivo_perdida_nota: lostNote.trim() || undefined,
       });
       toast({ title: 'Cotización marcada como Perdida', description: `Motivo: ${LOSS_REASON_LABELS[lostReason]}` });
-      setLostTarget(null);
+      closeLostModal();
       setLostNote('');
       await onRefreshQuotes();
     } catch (err: any) {
@@ -386,14 +405,14 @@ export function QuotesWorkflowBar({
       )}
 
       {/* Modal Envío / Recordatorio 1 Clic (WhatsApp / Correo) */}
-      <Dialog open={Boolean(sendTarget)} onOpenChange={(o) => !o && setSendTarget(null)}>
+      <Dialog open={Boolean(activeSendTarget)} onOpenChange={(o) => !o && closeSendModal()}>
         <DialogContent className="max-w-md rounded-2xl">
           <DialogHeader>
             <DialogTitle className="text-base font-black flex items-center gap-2">
               <Send size={15} className="text-emerald-500" /> Enviar / Recordar Cotización
             </DialogTitle>
             <DialogDescription className="text-xs">
-              {sendTarget?.customer_name} · ${Number(sendTarget?.total || 0).toFixed(2)} — al enviar se programa automáticamente tu próximo seguimiento.
+              {activeSendTarget?.customer_name} · ${Number(activeSendTarget?.total || 0).toFixed(2)} — al enviar se programa automáticamente tu próximo seguimiento.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 text-xs">
@@ -444,7 +463,7 @@ export function QuotesWorkflowBar({
       </Dialog>
 
       {/* Modal Cierre Rápido de Pérdida (1 toque) */}
-      <Dialog open={Boolean(lostTarget)} onOpenChange={(o) => !o && setLostTarget(null)}>
+      <Dialog open={Boolean(activeLostTarget)} onOpenChange={(o) => !o && closeLostModal()}>
         <DialogContent className="max-w-md rounded-2xl">
           <DialogHeader>
             <DialogTitle className="text-base font-black flex items-center gap-2">
@@ -479,7 +498,7 @@ export function QuotesWorkflowBar({
             />
           </div>
           <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setLostTarget(null)}>Cancelar</Button>
+            <Button variant="outline" size="sm" onClick={closeLostModal}>Cancelar</Button>
             <Button size="sm" disabled={savingLost} onClick={handleConfirmLost} className="bg-rose-600 hover:bg-rose-700 text-white font-bold gap-1">
               <CheckCircle2 size={13} /> Confirmar Pérdida
             </Button>
