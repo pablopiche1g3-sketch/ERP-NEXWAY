@@ -68,6 +68,7 @@ import {
   type CommercialSettings,
 } from '@/lib/quotes-crm-unified';
 import { QuotesWorkflowBar, type QuickQuoteFilter } from './QuotesWorkflowBar';
+import { CustomerQuickDrawer } from './CustomerQuickDrawer';
 
 interface QuoteItem {
   id: string;
@@ -1228,6 +1229,32 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                           );
                         })()}
                       </div>
+                      <CustomerQuickDrawer
+                        customer={selectedQuoteCustomer}
+                        customerId={selectedQuoteCustomer?.id || null}
+                        customerName={selectedQuoteCustomer?.name || customerName || ''}
+                        compact
+                        onAddToCart={(it) => {
+                          setQuoteItems((prev) => {
+                            const existing = prev.find((x) => x.sku === it.sku);
+                            if (existing) {
+                              return prev.map((x) =>
+                                x.sku === it.sku ? { ...x, quantity: x.quantity + 1 } : x
+                              );
+                            }
+                            return [
+                              ...prev,
+                              {
+                                id: it.sku,
+                                sku: it.sku,
+                                name: it.name,
+                                price: it.price,
+                                quantity: 1,
+                              },
+                            ];
+                          });
+                        }}
+                      />
                       <Popover>
                         <PopoverTrigger asChild>
                           <Button

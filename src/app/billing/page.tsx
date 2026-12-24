@@ -168,6 +168,8 @@ import { es } from 'date-fns/locale';
 import { ModeToggle } from '@/components/mode-toggle';
 import { sendDocumentEmailClient } from '@/lib/mail/client-mail';
 import { CustomerHistoryDialog } from './components/CustomerHistoryDialog';
+import { CustomerQuickDrawer } from './components/CustomerQuickDrawer';
+import { SalesDaysSummaryModal } from './components/SalesDaysSummaryModal';
 import QuickCustomerEditDialog from './components/QuickCustomerEditDialog';
 import { DteEmailSimulationModal, type DteEmailSalePayload } from '@/components/DteEmailSimulationModal';
 import {
@@ -7179,6 +7181,11 @@ export default function BillingPage() {
                   >
                     Promociones{matchedPromotions.length + commercialPromos.length > 0 ? ` (${matchedPromotions.length + commercialPromos.length})` : ''}
                   </Button>
+                  <SalesDaysSummaryModal
+                    warehouseId={activeWarehouse?.id || null}
+                    warehouseName={activeWarehouse?.name || activeStation?.warehouse_name || null}
+                    branchId={activeBranchId || null}
+                  />
                   <Button
                     type="button"
                     size="sm"
@@ -7389,6 +7396,12 @@ export default function BillingPage() {
                     </span>
                   </Button>
 
+                  <CustomerQuickDrawer
+                    customer={selectedCustomer}
+                    customerId={selectedCustomer?.id || null}
+                    customerName={selectedCustomer?.name || customerName || ''}
+                    onAddToCart={handleAddToCartFromHistory}
+                  />
                   <CustomerHistoryDialog
                     customerId={selectedCustomer?.id || null}
                     customerName={selectedCustomer?.name || customerName || ''}
@@ -8857,7 +8870,14 @@ export default function BillingPage() {
                              {adjustmentForm.customerName && (
                                <div className="flex items-center">
                                  <span className="text-[10px] text-slate-500 font-medium px-1">Cliente: {adjustmentForm.customerName}</span>
-                                 <CustomerHistoryDialog 
+                                 <CustomerQuickDrawer
+                                    customerId={adjustmentForm.customerId}
+                                    customerName={adjustmentForm.customerName}
+                                    compact
+                                    buttonLabel="Ficha"
+                                    onAddToCart={handleAddToCartFromHistory}
+                                  />
+                  <CustomerHistoryDialog 
                                    customerId={adjustmentForm.customerId} 
                                    customerName={adjustmentForm.customerName} 
                                    onAddToCart={handleAddToCartFromHistory}

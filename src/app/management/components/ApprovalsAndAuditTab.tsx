@@ -77,6 +77,9 @@ export default function ApprovalsAndAuditTab() {
   const [auditEvents, setAuditEvents] = useState<ErpAuditEvent[]>([]);
   const [auditSearch, setAuditSearch] = useState('');
   const [auditModuleFilter, setAuditModuleFilter] = useState<string>('ALL');
+  const [auditBranchFilter, setAuditBranchFilter] = useState<string>('ALL');
+  const [auditWarehouseFilter, setAuditWarehouseFilter] = useState<string>('ALL');
+  const [auditUserFilter, setAuditUserFilter] = useState<string>('ALL');
 
   const loadAll = async () => {
     setLoading(true);
@@ -164,6 +167,8 @@ export default function ApprovalsAndAuditTab() {
           summary: `Cierre diario · Fondo $${Number(c.cash_float || 0).toFixed(2)} · Físico $${Number(c.physical_cash_found || 0).toFixed(2)} · Dif: ${diff >= 0 ? '+' : '-'}$${Math.abs(diff).toFixed(2)}`,
           userEmail: c.closed_by || 'Cajero',
           severity: Math.abs(diff) > 1 ? 'WARNING' : 'INFO',
+          branchName: c.station_name || c.branch_name || null,
+          warehouseName: c.warehouse_name || null,
         });
       }
 
@@ -175,8 +180,9 @@ export default function ApprovalsAndAuditTab() {
           action: 'VENTA_ANULADA',
           entity: s.correlative || String(s.id).slice(0, 8),
           summary: `Documento anulado de ${s.customer_name || 'Cliente'} por $${Number(s.total || 0).toFixed(2)}`,
-          userEmail: s.user_email || 'Operador POS',
+          userEmail: s.user_email || s.seller_email || 'Operador POS',
           severity: 'CRITICAL',
+          branchName: s.station_name || s.branch_id || null,
         });
       }
 
@@ -292,25 +298,66 @@ export default function ApprovalsAndAuditTab() {
   const totalPendingApprovals =
     pendingCxp.length + pendingTransfers.length + pendingNcAlerts.length;
 
+  const auditBranches = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          auditEvents
+            .map((e) => String(e.branchName || e.metadata?.branchName || '').trim())
+            .filter(Boolean)
+        )
+      ).sort(),
+    [auditEvents]
+  );
+
+  const auditWarehouses = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          auditEvents
+            .map((e) => String(e.warehouseName || e.metadata?.warehouseName || '').trim())
+            .filter(Boolean)
+        )
+      ).sort(),
+    [auditEvents]
+  );
+
+  const auditUsers = useMemo(
+    () =>
+      Array.from(
+        new Set(auditEvents.map((e) => String(e.userEmail || '').trim()).filter(Boolean))
+      ).sort(),
+    [auditEvents]
+  );
+
   const filteredAudit = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
     return auditEvents.filter((ev) => {
       if (auditModuleFilter !== 'ALL' && ev.module !== auditModuleFilter) return false;
+      const bName = String(ev.branchName || ev.metadata?.branchName || '').trim();
+      const wName = String(ev.warehouseName || ev.metadata?.warehouseName || '').trim();
+      if (auditBranchFilter !== 'ALL' && bName !== auditBranchFilter) return false;
+      if (auditWarehouseFilter !== 'ALL' && wName !== auditWarehouseFilter) return false;
+      if (auditUserFilter !== 'ALL' && String(ev.userEmail || '').trim() !== auditUserFilter) return false;
       if (!q) return true;
       return (
         ev.summary.toLowerCase().includes(q) ||
         ev.entity.toLowerCase().includes(q) ||
         ev.action.toLowerCase().includes(q) ||
-        ev.userEmail.toLowerCase().includes(q)
+        ev.userEmail.toLowerCase().includes(q) ||
+        bName.toLowerCase().includes(q) ||
+        wName.toLowerCase().includes(q)
       );
     });
-  }, [auditEvents, auditSearch, auditModuleFilter]);
+  }, [auditEvents, auditSearch, auditModuleFilter, auditBranchFilter, auditWarehouseFilter, auditUserFilter]);
 
   const handleExportAuditExcel = () => {
     try {
       const rows = filteredAudit.map((ev) => ({
         Fecha: new Date(ev.timestamp).toLocaleString('es-SV'),
         Módulo: ev.module,
+        Sucursal_Sala: ev.branchName || ev.metadata?.branchName || '',
+        Bodega: ev.warehouseName || ev.metadata?.warehouseName || '',
         Acción: ev.action,
         Entidad: ev.entity,
         Descripción: ev.summary,
@@ -632,6 +679,39 @@ export default function ApprovalsAndAuditTab() {
                   ))}
                 </SelectContent>
               </Select>
+              <Select value={auditBranchFilter} onValueChange={setAuditBranchFilter}>
+                <SelectTrigger className="h-8 w-36 text-xs font-bold rounded-xl">
+                  <SelectValue placeholder="Sucursal / Sala" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">Todas salas</SelectItem>
+                  {auditBranches.map((b) => (
+                    <SelectItem key={b} value={b}>{b}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={auditWarehouseFilter} onValueChange={setAuditWarehouseFilter}>
+                <SelectTrigger className="h-8 w-36 text-xs font-bold rounded-xl">
+                  <SelectValue placeholder="Bodega" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">Todas bodegas</SelectItem>
+                  {auditWarehouses.map((w) => (
+                    <SelectItem key={w} value={w}>{w}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={auditUserFilter} onValueChange={setAuditUserFilter}>
+                <SelectTrigger className="h-8 w-40 text-xs font-bold rounded-xl">
+                  <SelectValue placeholder="Usuario" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">Todos usuarios</SelectItem>
+                  {auditUsers.map((u) => (
+                    <SelectItem key={u} value={u}>{u}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
               <Button
                 type="button"
                 size="sm"
@@ -672,6 +752,13 @@ export default function ApprovalsAndAuditTab() {
                         <Badge variant="outline" className="text-[9.5px] font-black">
                           {ev.module}
                         </Badge>
+                        {(ev.branchName || ev.warehouseName || ev.metadata?.warehouseName) && (
+                          <div className="text-[9.5px] text-muted-foreground mt-1 leading-tight">
+                            {[ev.branchName, ev.warehouseName || ev.metadata?.warehouseName]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell className="font-mono text-[10.5px] font-bold align-top whitespace-nowrap">
                         <span

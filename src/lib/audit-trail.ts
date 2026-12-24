@@ -21,6 +21,10 @@ export interface ErpAuditEvent {
   summary: string;
   userEmail: string;
   severity: AuditSeverity;
+  branchId?: string | null;
+  branchName?: string | null;
+  warehouseId?: string | null;
+  warehouseName?: string | null;
   metadata?: Record<string, any>;
 }
 
@@ -81,6 +85,10 @@ export async function logAuditEvent(input: {
   summary: string;
   userEmail?: string;
   severity?: AuditSeverity;
+  branchId?: string | null;
+  branchName?: string | null;
+  warehouseId?: string | null;
+  warehouseName?: string | null;
   metadata?: Record<string, any>;
 }): Promise<ErpAuditEvent> {
   const entry: ErpAuditEvent = {
@@ -92,6 +100,10 @@ export async function logAuditEvent(input: {
     summary: input.summary,
     userEmail: input.userEmail || 'Sistema',
     severity: input.severity || 'INFO',
+    branchId: input.branchId || null,
+    branchName: input.branchName || null,
+    warehouseId: input.warehouseId || null,
+    warehouseName: input.warehouseName || null,
     metadata: input.metadata,
   };
 

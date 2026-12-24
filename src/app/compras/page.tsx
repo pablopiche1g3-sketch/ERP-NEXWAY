@@ -162,7 +162,10 @@ function ComprasContent() {
 
         {showOrdenes && (
           <TabsContent value="circuito" className="m-0 outline-none w-full">
-            <ProcurementHubTab onReceiveFormalPo={handleReceiveFormalPoToPurchase} />
+            <ProcurementHubTab
+              onReceiveFormalPo={handleReceiveFormalPoToPurchase}
+              onSwitchTab={(tab) => setActiveTab(tab)}
+            />
           </TabsContent>
         )}
         {showRegistro && (

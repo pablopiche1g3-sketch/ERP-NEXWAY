@@ -66,9 +66,10 @@ import {
 
 interface ProcurementHubTabProps {
   onReceiveFormalPo: (po: FormalPurchaseOrder) => void;
+  onSwitchTab?: (tab: 'registro' | 'gmail') => void;
 }
 
-export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubTabProps) {
+export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: ProcurementHubTabProps) {
   const { user, branchId } = useUser();
   const { toast } = useToast();
 
@@ -220,7 +221,8 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
       bodega: RequisitionItemRecord[];
       sala: RequisitionItemRecord[];
     },
-    scope: 'CONSOLIDADA' | 'BODEGA' | 'SALA_VENTAS'
+    scope: 'CONSOLIDADA' | 'BODEGA' | 'SALA_VENTAS',
+    openPinAfter = false
   ) => {
     if (busyPoActionId) return;
     const selectedLines =
@@ -305,11 +307,17 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
 
     toast({
       title: `OC ${res.po.po_number} creada en BORRADOR`,
-      description: includePricesInPo
+      description: openPinAfter
+        ? 'Ingresa tu PIN para autorizarla de inmediato y pasar al envío PDF.'
+        : includePricesInPo
         ? 'Revisa cantidades y costos referenciales, luego aprueba con PIN para enviarla.'
         : 'OC generada por productos y cantidades (precio según factura del proveedor). Aprueba con PIN para enviarla.',
     });
     setActiveStepView('borradores');
+    if (openPinAfter) {
+      setApprovingPo(res.po);
+      setApprovalPin('');
+    }
     await loadAll();
     } finally {
       setBusyPoActionId(null);
@@ -606,7 +614,7 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-black">
-            🛡️ OC CON RESPALDO PDF DE PEDIDO Y RECEPCIÓN
+            🛡️ OC CON RESPALDO PDF · EXPRÉS: PEDIDO → PIN → PDF → FACTURA (DIRECTA / DTE)
           </Badge>
           <button
             type="button"
@@ -692,11 +700,30 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                         <Button
                           type="button"
                           size="sm"
+                          disabled={busyPoActionId === `gen-${group.supplierName}`}
+                          onClick={() =>
+                            handleGeneratePoForSupplier(
+                              group,
+                              hasBoth ? 'CONSOLIDADA' : group.bodega.length > 0 ? 'BODEGA' : 'SALA_VENTAS',
+                              true
+                            )
+                          }
+                          className="h-9 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black gap-1.5 shadow-sm"
+                          title="Genera la OC y abre de inmediato el PIN para aprobar sin pasos extra"
+                        >
+                          <Lock size={13} />
+                          Emitir + PIN (1 clic)
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busyPoActionId === `gen-${group.supplierName}`}
                           onClick={() => handleGeneratePoForSupplier(group, hasBoth ? 'CONSOLIDADA' : group.bodega.length > 0 ? 'BODEGA' : 'SALA_VENTAS')}
-                          className="h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black gap-1.5"
+                          className="h-9 rounded-xl border-indigo-500/40 text-indigo-700 dark:text-indigo-300 text-xs font-bold gap-1.5"
                         >
                           <FileCheck2 size={14} />
-                          {hasBoth ? 'Consolidar en 1 OC (Bodega + Sala)' : 'Generar Orden de Compra (1 clic)'}
+                          {hasBoth ? 'Borrador Consolidado' : 'Solo Borrador OC'}
                         </Button>
                         {hasBoth && (
                           <>
@@ -978,14 +1005,35 @@ export default function ProcurementHubTab({ onReceiveFormalPo }: ProcurementHubT
                       )}
 
                       {(po.status === 'APROBADA' || po.status === 'ENVIADA' || po.status === 'RECIBIDA_PARCIAL') && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => onReceiveFormalPo(po)}
-                          className="h-8 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black gap-1.5"
-                        >
-                          Recibir y Cruzar (Físico + DTE) <ArrowRight size={13} />
-                        </Button>
+                        <>
+                          <Badge
+                            variant="outline"
+                            className="h-8 px-2.5 rounded-xl border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-black"
+                          >
+                            ⏳ Esperando Factura
+                          </Badge>
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => onReceiveFormalPo(po)}
+                            className="h-8 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black gap-1.5"
+                            title="Cargar esta OC en Recepción para ingresar factura directa o cruzar físico"
+                          >
+                            Factura Directa / Recepción <ArrowRight size={13} />
+                          </Button>
+                          {onSwitchTab && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => onSwitchTab('gmail')}
+                              className="h-8 rounded-xl border-sky-500/40 text-sky-700 dark:text-sky-300 text-xs font-bold gap-1.5"
+                              title="Ir a la Bandeja DTE para importar la factura electrónica recibida por correo"
+                            >
+                              <Mail size={13} /> Bandeja DTE (Correo)
+                            </Button>
+                          )}
+                        </>
                       )}
                       <EntityThreadButton
                         compact

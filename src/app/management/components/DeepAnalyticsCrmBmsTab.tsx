@@ -66,6 +66,7 @@ import {
   computeStockReorderPredictions,
 } from '@/lib/erp-neural-engine';
 import { loadStandbyExcludedSkuSet } from '@/lib/standby-catalog';
+import { MultiStoreDistributionCard } from './MultiStoreDistributionCard';
 
 type AnalyticsPeriod = 'today' | 'week' | 'month' | 'quarter' | 'all';
 type SubTabId = 'panorama' | 'crm' | 'bms' | 'neural' | 'team' | 'products';
@@ -1588,6 +1589,15 @@ export default function DeepAnalyticsCrmBmsTab() {
           {/* ══════════ 4. MOTOR PREDICTIVO (RED NEURONAL LIGERA) ══════════ */}
           {subTab === 'neural' && (
             <div className="space-y-5">
+              {/* Distribución Inteligente Multi-Tienda (Matriz + Tiendas) */}
+              <MultiStoreDistributionCard
+                warehouses={warehouses}
+                inventory={rotationInventory}
+                rawStockRows={rawStockRows}
+                sales={sales}
+                saleItems={saleItems}
+              />
+
               {/* Explicación visual de la arquitectura neuronal */}
               <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-600/15 via-violet-500/10 to-emerald-500/10 border border-indigo-500/30 flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="flex items-start gap-3">

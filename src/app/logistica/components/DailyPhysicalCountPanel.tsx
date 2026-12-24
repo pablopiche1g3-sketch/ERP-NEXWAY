@@ -25,6 +25,8 @@ import {
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { verifySecurityPin } from '@/lib/credit-authorization';
+import { logAuditEvent } from '@/lib/audit-trail';
+import { addRequisitionItem } from '@/lib/procurement-flow';
 import {
   loadPhysicalCountHistory,
   loadTodayMovedSkus,
@@ -345,6 +347,31 @@ export default function DailyPhysicalCountPanel({
 
       await loadCountSheet(whId);
       if (saved.adjustedSkusCount > 0) {
+        const diffSummary = countedOnly
+          .filter((r) => Math.abs(r.difference) > 0.0001)
+          .slice(0, 12)
+          .map((r) => `${r.sku}: ${r.systemStock}→${Number(r.counted)} (${r.difference > 0 ? `+${r.difference}` : r.difference})`)
+          .join(', ');
+        const isSalaVentas = Boolean(restrictedWarehouseId) || /sala|tienda|venta|mostrador|sucursal/i.test(whName);
+        await logAuditEvent({
+          module: isSalaVentas ? 'FACTURACION' : 'INVENTARIO',
+          action: 'AJUSTE_CONTEO_DIARIO',
+          entity: `${saved.code} · ${whName}`,
+          summary: `Ajuste físico en ${whName} (${saved.adjustedSkusCount} SKU(s) ajustados · ${saved.surplusCount} sobrantes, ${saved.shortageCount} faltantes).${diffSummary ? ` Detalle: ${diffSummary}` : ''}${meta.approvedBy ? ` · Autorizó: ${meta.approvedBy}` : ''}${sessionNotes ? ` · Nota: ${sessionNotes}` : ''}`,
+          userEmail: userEmail || 'Operador',
+          severity: saved.shortageCount > 0 ? 'WARNING' : 'INFO',
+          warehouseId: whId === 'ALL' ? null : whId,
+          warehouseName: whName,
+          branchName: isSalaVentas ? whName : null,
+          metadata: {
+            code: saved.code,
+            scope,
+            surplusCount: saved.surplusCount,
+            shortageCount: saved.shortageCount,
+            adjustedSkusCount: saved.adjustedSkusCount,
+            approvedBy: meta.approvedBy || null,
+          },
+        }).catch(() => {});
         onStockAdjusted?.();
       }
       setViewMode('history');
@@ -949,7 +976,7 @@ export default function DailyPhysicalCountPanel({
                           </div>
                         </TableCell>
                         {!isBlindCountMode && (
-                          <TableCell className="text-right font-mono text-xs font-black py-2">
+                          <TableCell className="text-right font-mono text-xs font-black py-2 whitespace-nowrap">
                             {!hasCount ? (
                               <span className="text-muted-foreground/40">—</span>
                             ) : Math.abs(row.difference) < 0.0001 ? (
@@ -957,7 +984,41 @@ export default function DailyPhysicalCountPanel({
                             ) : row.difference > 0 ? (
                               <span className="text-blue-600 dark:text-blue-400">+{row.difference}</span>
                             ) : (
-                              <span className="text-rose-600 dark:text-rose-400">{row.difference}</span>
+                              <div className="inline-flex items-center gap-1.5">
+                                <span className="text-rose-600 dark:text-rose-400">{row.difference}</span>
+                                <button
+                                  type="button"
+                                  title="Mandar faltante a hoja de Abastecimiento / OC"
+                                  onClick={async () => {
+                                    const qtyReq = Math.max(1, Math.ceil(Math.abs(row.difference)));
+                                    const whObj = warehouses.find((w: any) => w.id === (restrictedWarehouseId || selectedWhId));
+                                    const isSalaArea =
+                                      Boolean(restrictedWarehouseId) ||
+                                      /sala|tienda|venta|mostrador|sucursal/i.test(whObj?.name || defaultWarehouseName || '');
+                                    const res = await addRequisitionItem({
+                                      originArea: isSalaArea ? 'SALA_VENTAS' : 'BODEGA',
+                                      warehouseId: whObj?.id || null,
+                                      supplierName: 'SIN PROVEEDOR ASIGNADO',
+                                      productSku: row.sku,
+                                      productName: row.name,
+                                      currentStock: Number(row.counted || 0),
+                                      requestedQty: qtyReq,
+                                      priority: 'URGENTE',
+                                      note: `Faltante detectado en Conteo Diario (${whObj?.name || 'Bodega'}): sistema ${row.systemStock} vs físico ${row.counted}`,
+                                      requestedBy: userEmail || 'Operador',
+                                    });
+                                    if (res.ok) {
+                                      toast({
+                                        title: 'Enviado a Abastecimiento / OC ✓',
+                                        description: `${row.name} (${qtyReq} u.) agregado a Hoja ${isSalaArea ? 'Sala de Ventas' : 'Bodega'}.`,
+                                      });
+                                    }
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-[9.5px] font-bold"
+                                >
+                                  Pedir
+                                </button>
+                              </div>
                             )}
                           </TableCell>
                         )}
