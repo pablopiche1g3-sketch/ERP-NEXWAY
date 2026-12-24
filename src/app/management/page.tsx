@@ -2962,7 +2962,7 @@ CREATE TABLE IF NOT EXISTS public.system_config (
 INSERT INTO public.system_config (key, value)
 VALUES
   ('module_config', '{"orders": true, "transfers": true, "quotations": true, "quedan": true, "institutional": true, "management": true}'::jsonb),
-  ('cash_config', '{"cashFloat": 100.00, "catchAllEmail": "pablopiche1g3@gmail.com"}'::jsonb),
+  ('cash_config', '{"cashFloat": 100.00, "catchAllEmail": ""}'::jsonb),
   ('pos_stations', '[]'::jsonb)
 ON CONFLICT (key) DO NOTHING;
 
@@ -3098,7 +3098,7 @@ CREATE TABLE IF NOT EXISTS public.internal_orders (id uuid DEFAULT uuid_generate
 CREATE TABLE IF NOT EXISTS public.supplier_orders (id uuid DEFAULT uuid_generate_v4() PRIMARY KEY, code text, supplier_name text NOT NULL, destination_warehouse text NOT NULL, requested_by text NOT NULL, items jsonb NOT NULL, total numeric(10,2) DEFAULT 0.00, supplier_email text, from_email text, authorized_by text, digitized_by text, supplier_phone text, status text NOT NULL DEFAULT 'PENDIENTE', created_at timestamptz DEFAULT timezone('utc'::text, now()) NOT NULL);
 ALTER TABLE public.internal_orders ADD COLUMN IF NOT EXISTS code text; ALTER TABLE public.supplier_orders ADD COLUMN IF NOT EXISTS code text; ALTER TABLE public.supplier_orders ADD COLUMN IF NOT EXISTS total numeric(10,2) DEFAULT 0.00; ALTER TABLE public.supplier_orders ADD COLUMN IF NOT EXISTS supplier_email text; ALTER TABLE public.supplier_orders ADD COLUMN IF NOT EXISTS from_email text; ALTER TABLE public.supplier_orders ADD COLUMN IF NOT EXISTS authorized_by text; ALTER TABLE public.supplier_orders ADD COLUMN IF NOT EXISTS digitized_by text; ALTER TABLE public.supplier_orders ADD COLUMN IF NOT EXISTS supplier_phone text;
 CREATE TABLE IF NOT EXISTS public.system_config (key text PRIMARY KEY, value jsonb NOT NULL);
-INSERT INTO public.system_config (key, value) VALUES ('module_config', '{"orders": true, "transfers": true, "quotations": true, "quedan": true, "institutional": true, "management": true}'::jsonb), ('cash_config', '{"cashFloat": 100.00, "catchAllEmail": "pablopiche1g3@gmail.com"}'::jsonb), ('pos_stations', '[]'::jsonb) ON CONFLICT (key) DO NOTHING;
+INSERT INTO public.system_config (key, value) VALUES ('module_config', '{"orders": true, "transfers": true, "quotations": true, "quedan": true, "institutional": true, "management": true}'::jsonb), ('cash_config', '{"cashFloat": 100.00, "catchAllEmail": ""}'::jsonb), ('pos_stations', '[]'::jsonb) ON CONFLICT (key) DO NOTHING;
 CREATE TABLE IF NOT EXISTS public.transfers (id uuid DEFAULT uuid_generate_v4() PRIMARY KEY, type text NOT NULL, source text NOT NULL, destination text NOT NULL, authorized_by text NOT NULL, items jsonb NOT NULL, status text NOT NULL DEFAULT 'COMPLETADO', created_at timestamptz DEFAULT timezone('utc'::text, now()) NOT NULL);
 CREATE TABLE IF NOT EXISTS public.quedan (id uuid DEFAULT uuid_generate_v4() PRIMARY KEY, supplier text NOT NULL, due_date date NOT NULL, invoices jsonb NOT NULL, total_amount numeric(10,2) NOT NULL DEFAULT 0.00, status text NOT NULL DEFAULT 'PENDIENTE', created_at timestamptz DEFAULT timezone('utc'::text, now()) NOT NULL);
 CREATE TABLE IF NOT EXISTS public.institutional_projects (id uuid DEFAULT uuid_generate_v4() PRIMARY KEY, name text NOT NULL, purchase_order text, total_budget numeric(10,2) NOT NULL DEFAULT 0.00, customer_name text, items jsonb NOT NULL DEFAULT '[]'::jsonb, status text NOT NULL DEFAULT 'EN CURSO', documents jsonb NOT NULL DEFAULT '[]'::jsonb, created_at timestamptz DEFAULT timezone('utc'::text, now()) NOT NULL);

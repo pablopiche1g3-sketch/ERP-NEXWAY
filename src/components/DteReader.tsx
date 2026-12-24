@@ -212,32 +212,45 @@ export function DteReader() {
 
     for (const f of seleccionadas) {
       try {
-        // 1. Buscar proveedor (por NIT o Nombre)
-        const proveedor = suppliers.find(s => 
-          (s.nit && s.nit === f.nitEmisor) || 
-          (s.name && s.name.toLowerCase() === f.nombreEmisor.toLowerCase())
+        // 1. Buscar proveedor (por NIT normalizado o Nombre)
+        const normNit = (v?: string | null) => String(v || '').replace(/[^0-9a-zA-Z]/g, '').toLowerCase();
+        const emisorNormNit = normNit(f.nitEmisor);
+        const emisorNormName = String(f.nombreEmisor || '').trim().toLowerCase();
+        const proveedor = suppliers.find(s =>
+          (emisorNormNit && normNit(s.nit) === emisorNormNit) ||
+          (emisorNormName && String(s.name || '').trim().toLowerCase() === emisorNormName)
         );
         const supplier_id = proveedor ? proveedor.id : null;
+        const resolvedSupplierName = proveedor?.name || String(f.nombreEmisor || '').trim() || null;
 
         // 2. Crear registro de compra
         const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
         const randPart = Math.floor(1000 + Math.random() * 9000);
         const pedidoId = `DTE-${datePart}-${randPart}`;
 
-        const { data: insertedPurch, error: purchErr } = await supabase
+        const insertPayload: any = {
+          order_id: pedidoId,
+          supplier_id: supplier_id,
+          supplier_name: resolvedSupplierName,
+          entered_by: enteredBy,
+          warehouse_id: selectedWh?.id,
+          total: f.totalPagar,
+          status: 'CERRADA', // Se asume ingreso directo a stock
+          dte_control: f.numControl,
+          dte_codigo_generacion: f.codGeneracion
+        };
+        let { data: insertedPurch, error: purchErr } = await supabase
           .from('purchases')
-          .insert({
-            order_id: pedidoId,
-            supplier_id: supplier_id,
-            entered_by: enteredBy,
-            warehouse_id: selectedWh?.id,
-            total: f.totalPagar,
-            status: 'CERRADA', // Se asume ingreso directo a stock
-            dte_control: f.numControl,
-            dte_codigo_generacion: f.codGeneracion
-          })
+          .insert(insertPayload)
           .select()
           .single();
+
+        if (purchErr && (purchErr.code === 'PGRST204' || String(purchErr.message || '').includes('supplier_name'))) {
+          delete insertPayload.supplier_name;
+          const retry = await supabase.from('purchases').insert(insertPayload).select().single();
+          insertedPurch = retry.data;
+          purchErr = retry.error;
+        }
 
         if (purchErr) throw purchErr;
 

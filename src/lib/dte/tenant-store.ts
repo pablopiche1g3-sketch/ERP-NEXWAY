@@ -1,4 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { verifyHashedOrLegacyPin } from '@/lib/security/pin-hash';
 import {
   DEFAULT_HACIENDA_SANDBOX_URL,
   HACIENDA_SANDBOX_CONFIG_KEY,
@@ -319,44 +320,48 @@ export async function verifyInternalAuthPinServer(
   const registry: any[] = Array.isArray(cfgMap.get('app_users_registry'))
     ? cfgMap.get('app_users_registry')
     : [];
-  const masterPin = (cfgMap.get('credit_override_settings')?.managerPin || '2026').toString().trim();
+  const masterPin = (
+    cfgMap.get('credit_override_settings')?.managerPinHash ||
+    cfgMap.get('credit_override_settings')?.managerPin ||
+    '2026'
+  ).toString().trim();
 
-  // 1. Verificar PIN personal del usuario que solicita (si envió su correo)
+  // 1. Verificar PIN personal del usuario que solicita (con hash scrypt + migración segura)
   if (userEmail) {
     const cleanEmail = userEmail.trim().toLowerCase();
     const prof = profiles.find((p: any) => (p.email || '').toLowerCase() === cleanEmail);
-    const profPin = (prof?.permissions?.pin_code || '').toString().trim();
-    if (profPin && profPin === cleanPin) {
+    const profPin = (prof?.permissions?.pin_hash || prof?.permissions?.pin_code || '').toString().trim();
+    if (profPin && verifyHashedOrLegacyPin(cleanPin, profPin).match) {
       return { ok: true, authorizedBy: prof?.full_name || cleanEmail };
     }
     const reg = registry.find((r: any) => (r.email || '').toLowerCase() === cleanEmail);
-    const regPin = (reg?.pin_code || '').toString().trim();
-    if (regPin && regPin === cleanPin) {
+    const regPin = (reg?.pin_hash || reg?.pin_code || '').toString().trim();
+    if (regPin && verifyHashedOrLegacyPin(cleanPin, regPin).match) {
       return { ok: true, authorizedBy: reg?.full_name || cleanEmail };
     }
   }
 
   // 2. Verificar PIN de cualquier Administrador / Gerencia / Encargado activo
-  const privilegedRoles = ['admin', 'administrador', 'gerencia', 'gerente', 'encargado'];
+  const privilegedRoles = ['admin', 'administrador', 'gerencia', 'gerente', 'encargado', 'supervisor'];
   for (const p of profiles) {
     const isActive = (p.status || 'Activo').toString().toLowerCase() !== 'inactivo';
     const roleLower = (p.role || '').toString().toLowerCase();
-    const pPin = (p.permissions?.pin_code || '').toString().trim();
-    if (isActive && privilegedRoles.some((r) => roleLower.includes(r)) && pPin && pPin === cleanPin) {
+    const pPin = (p.permissions?.pin_hash || p.permissions?.pin_code || '').toString().trim();
+    if (isActive && privilegedRoles.some((r) => roleLower.includes(r)) && pPin && verifyHashedOrLegacyPin(cleanPin, pPin).match) {
       return { ok: true, authorizedBy: p.full_name || p.email || 'Administrador' };
     }
   }
   for (const r of registry) {
     const isActive = (r.status || 'Activo').toString().toLowerCase() !== 'inactivo';
     const roleLower = (r.role || '').toString().toLowerCase();
-    const rPin = (r.pin_code || '').toString().trim();
-    if (isActive && privilegedRoles.some((pr) => roleLower.includes(pr)) && rPin && rPin === cleanPin) {
+    const rPin = (r.pin_hash || r.pin_code || '').toString().trim();
+    if (isActive && privilegedRoles.some((pr) => roleLower.includes(pr)) && rPin && verifyHashedOrLegacyPin(cleanPin, rPin).match) {
       return { ok: true, authorizedBy: r.full_name || r.email || 'Administrador' };
     }
   }
 
-  // 3. Verificar PIN maestro configurado
-  if (masterPin && cleanPin === masterPin) {
+  // 3. Verificar PIN maestro configurado (hash scrypt o legado)
+  if (masterPin && verifyHashedOrLegacyPin(cleanPin, masterPin).match) {
     return { ok: true, authorizedBy: 'PIN Maestro Administrativo' };
   }
 

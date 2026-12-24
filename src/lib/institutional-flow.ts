@@ -2,7 +2,29 @@ import { supabase } from '@/supabase/client';
 import { postDoubleEntryJournal } from '@/lib/accounting-journal';
 
 export const INSTITUTIONAL_REMISSIONS_KEY = 'erp_institutional_remissions';
+export const INSTITUTIONAL_INVOICE_META_KEY = 'erp_institutional_invoice_meta';
 export const INSTITUTIONAL_UPDATED_EVENT = 'nexway:institutional-updated';
+
+export type InstitutionalRemissionStatus =
+  | 'EMITIDA'
+  | 'EN_TRANSITO'
+  | 'ENTREGA_PARCIAL'
+  | 'ENTREGADA_COMPLETA'
+  | 'CON_DEVOLUCION'
+  | 'FACTURADA';
+
+export interface InstitutionalInvoiceMeta {
+  docNumber: string;
+  docType: 'CF' | 'CCF';
+  paymentMethod: string;
+  creditDays?: number;
+  ivaRetention1?: number;
+  customerNit?: string;
+  customerNrc?: string;
+  customerAddress?: string;
+  remissionId?: string;
+  remissionCorrelative?: string;
+}
 
 export interface InstitutionalProjectItem {
   id: string;
@@ -26,6 +48,18 @@ export interface InstitutionalRemissionItem {
   qty: number;
   unitPrice: number;
   note?: string;
+  /** Cantidad realmente recibida/aceptada en el sitio de entrega */
+  deliveredQty?: number;
+  /** Faltante no entregado por proveedor o transporte */
+  shortageQty?: number;
+  /** Unidades devueltas o rechazadas en el sitio */
+  returnedQty?: number;
+  /** Unidades enviadas de más / dobles */
+  duplicateOrExcessQty?: number;
+  /** Proveedor involucrado (cuando entrega directo en sitio) */
+  supplierName?: string;
+  /** Observación específica de la incidencia en campo */
+  incidenceNote?: string;
 }
 
 export interface InstitutionalRemissionDeliveryRow {
@@ -47,12 +81,19 @@ export interface InstitutionalRemissionRecord {
   customerName: string;
   correlative: string;
   date: string;
+  scheduledDeliveryDate?: string;
   destination: string;
   driverName?: string;
   vehiclePlate?: string;
   notes?: string;
-  status: 'EMITIDA' | 'FACTURADA';
+  status: InstitutionalRemissionStatus;
   invoicedDocNumber?: string;
+  parentRemissionId?: string;
+  parentCorrelative?: string;
+  deliverySequence?: number;
+  siteReceiverName?: string;
+  siteCheckedAt?: string;
+  fieldObservations?: string;
   items: InstitutionalRemissionItem[];
   deliverySummary?: InstitutionalRemissionDeliveryRow[];
   total: number;
@@ -316,8 +357,44 @@ export async function parseTenderExcelFile(
  */
 export function buildRemissionSummaryText(rem: InstitutionalRemissionRecord): string {
   const parts: string[] = [];
+  if (rem.parentCorrelative) {
+    parts.push(
+      `SEGUIMIENTO DE ENTREGA #${rem.deliverySequence || 2}: Complemento de saldo pendiente de la Nota de Remisión ${rem.parentCorrelative}.`
+    );
+  }
   if (rem.notes && rem.notes.trim()) {
     parts.push(`OBSERVACIONES: ${rem.notes.trim()}`);
+  }
+  if (rem.siteReceiverName || rem.fieldObservations) {
+    const checkHeader = [
+      rem.siteReceiverName ? `Recibió en sitio: ${rem.siteReceiverName}` : '',
+      rem.siteCheckedAt ? `Verificado: ${new Date(rem.siteCheckedAt).toLocaleString('es-SV')}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const obsLine = rem.fieldObservations ? `Notas de campo: ${rem.fieldObservations}` : '';
+    parts.push(['ACTA DE RECEPCIÓN EN SITIO:', checkHeader, obsLine].filter(Boolean).join('\n'));
+  }
+  const incidenceLines = (rem.items || [])
+    .filter(
+      (it) =>
+        Number(it.shortageQty || 0) > 0 ||
+        Number(it.returnedQty || 0) > 0 ||
+        Number(it.duplicateOrExcessQty || 0) > 0 ||
+        Boolean(it.incidenceNote?.trim())
+    )
+    .map((it) => {
+      const flags: string[] = [];
+      if (typeof it.deliveredQty === 'number') flags.push(`Recibido: ${it.deliveredQty}/${it.qty}`);
+      if (Number(it.shortageQty || 0) > 0) flags.push(`Faltante: ${it.shortageQty}`);
+      if (Number(it.returnedQty || 0) > 0) flags.push(`Devuelto: ${it.returnedQty}`);
+      if (Number(it.duplicateOrExcessQty || 0) > 0) flags.push(`Doble/Sobrante: +${it.duplicateOrExcessQty}`);
+      if (it.supplierName) flags.push(`Prov.: ${it.supplierName}`);
+      if (it.incidenceNote?.trim()) flags.push(`Obs.: ${it.incidenceNote.trim()}`);
+      return `• [${it.sku}] ${it.description} — ${flags.join(' | ')}`;
+    });
+  if (incidenceLines.length > 0) {
+    parts.push(`INCIDENCIAS / DIFERENCIAS REGISTRADAS EN SITIO:\n${incidenceLines.join('\n')}`);
   }
   const summary = Array.isArray(rem.deliverySummary) ? rem.deliverySummary : [];
   if (summary.length > 0) {
@@ -474,6 +551,43 @@ export async function saveInstitutionalRemissions(list: InstitutionalRemissionRe
     console.error('Error guardando erp_institutional_remissions:', error);
   }
   notifyInstitutionalUpdated();
+}
+
+export async function loadInstitutionalInvoiceMeta(): Promise<Record<string, InstitutionalInvoiceMeta>> {
+  let localMap: Record<string, InstitutionalInvoiceMeta> = {};
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(INSTITUTIONAL_INVOICE_META_KEY);
+      if (raw) localMap = JSON.parse(raw) || {};
+    } catch {}
+  }
+  try {
+    const { data } = await supabase
+      .from('system_config')
+      .select('value')
+      .eq('key', INSTITUTIONAL_INVOICE_META_KEY)
+      .maybeSingle();
+    if (data?.value && typeof data.value === 'object') {
+      return { ...localMap, ...(data.value as Record<string, InstitutionalInvoiceMeta>) };
+    }
+  } catch {}
+  return localMap;
+}
+
+export async function saveInstitutionalInvoiceMeta(
+  saleKey: string,
+  meta: InstitutionalInvoiceMeta
+): Promise<void> {
+  const current = await loadInstitutionalInvoiceMeta();
+  const next = { ...current, [saleKey]: meta };
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(INSTITUTIONAL_INVOICE_META_KEY, JSON.stringify(next));
+    } catch {}
+  }
+  await supabase
+    .from('system_config')
+    .upsert({ key: INSTITUTIONAL_INVOICE_META_KEY, value: next }, { onConflict: 'key' });
 }
 
 /**

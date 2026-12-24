@@ -69,9 +69,9 @@ export function useNexbotAuditor(enabled = false) {
         supabase.from('sales').select('id, correlative, created_at').eq('status', 'PENDIENTE_COBRO').order('created_at', { ascending: true }).limit(25),
         supabase.from('journal').select('id, lines').order('created_at', { ascending: false }).limit(40),
         supabase.from('inventory_stock').select('sku, quantity').lt('quantity', 0).limit(10),
-        supabase.from('purchase_orders').select('id, correlative, created_at').eq('status', 'PENDIENTE').limit(10),
+        supabase.from('supplier_orders').select('id, code, created_at').eq('status', 'PENDIENTE').limit(10),
         supabase.from('sales').select('id, customer_name, created_at').eq('payment_method', 'Credito').eq('status', 'PENDIENTE').limit(20),
-        supabase.from('transfers').select('id').eq('status', 'PENDIENTE').limit(10),
+        supabase.from('traslados_circuito').select('id').in('estado', ['PENDIENTE', 'EN_TRANSITO']).limit(10),
         supabase.from('system_config').select('value').eq('key', 'company_profile').maybeSingle()
       ]);
 

@@ -31,6 +31,7 @@ import { useToast } from '@/hooks/use-toast';
 import {
   fetchSystemAppUsers,
   filterUsersAuthorizedForModule,
+  getSafeOperatorLabel,
   isPlatformOwnerHiddenEmail,
   type SystemUserOption,
 } from '@/lib/session-operator';
@@ -329,7 +330,7 @@ export default function CashRemittancesTab() {
         periodLabel: `Comprobante de Remesa ${rem.code}`,
         fromDate,
         toDate,
-        generatedBy: user?.email || undefined,
+        generatedBy: getSafeOperatorLabel(user?.email, 'Tesorería / Administración'),
         closings: linkedClosings.map((c) => ({
           ...c,
           remittanceCode: rem.code,

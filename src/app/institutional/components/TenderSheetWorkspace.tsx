@@ -2,7 +2,9 @@
 
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
+  ClipboardCheck,
   Download,
   FileSpreadsheet,
   FileText,
@@ -59,11 +61,14 @@ import {
   notifyInstitutionalUpdated,
   parseTenderExcelFile,
   postInstitutionalSaleJournal,
+  saveInstitutionalInvoiceMeta,
   saveInstitutionalRemissions,
   verifyInternalSecurityPin,
   type InstitutionalProjectItem,
   type InstitutionalProjectRecord,
+  type InstitutionalRemissionItem,
   type InstitutionalRemissionRecord,
+  type InstitutionalRemissionStatus,
 } from '@/lib/institutional-flow';
 
 interface BuilderSelectionItem {
@@ -118,6 +123,14 @@ export default function TenderSheetWorkspace({
   const [remPlate, setRemPlate] = useState('');
   const [remNotes, setRemNotes] = useState('');
   const [savingRemission, setSavingRemission] = useState(false);
+
+  // Modal de Recepción en Sitio / Incidencias (faltantes, devoluciones, dobles, 2ª Nota de Remisión)
+  const [siteCheckRem, setSiteCheckRem] = useState<InstitutionalRemissionRecord | null>(null);
+  const [siteReceiverInput, setSiteReceiverInput] = useState('');
+  const [siteFieldObsInput, setSiteFieldObsInput] = useState('');
+  const [siteCheckRows, setSiteCheckRows] = useState<InstitutionalRemissionItem[]>([]);
+  const [savingSiteCheck, setSavingSiteCheck] = useState(false);
+  const [generatingFollowupId, setGeneratingFollowupId] = useState<string | null>(null);
 
   // Modal de Cierre / Reapertura de Proyecto protegido con PIN interno
   const [pinModalOpen, setPinModalOpen] = useState(false);
@@ -542,11 +555,15 @@ export default function TenderSheetWorkspace({
         branding,
         correlativo: rem.correlative,
         estado: rem.status,
-        tipo: 'NOTA DE REMISIÓN INSTITUCIONAL',
+        tipo: rem.parentCorrelative
+          ? `NOTA DE REMISIÓN #${rem.deliverySequence || 2} (SALDO DE ${rem.parentCorrelative})`
+          : 'NOTA DE REMISIÓN INSTITUCIONAL',
         origenNombre: branding.companyName || 'Casa Matriz',
         destinoNombre: `${rem.customerName} — ${rem.destination}`,
         solicitadoPor: rem.purchaseOrder ? `OC: ${rem.purchaseOrder}` : rem.projectName,
         despachadoPor: 'Despacho Institucional',
+        recibidoPor: rem.siteReceiverName,
+        recibidoAt: rem.siteCheckedAt,
         transportista: rem.driverName,
         vehiculoPlaca: rem.vehiclePlate,
         observaciones: buildRemissionSummaryText(rem),
@@ -651,6 +668,25 @@ export default function TenderSheetWorkspace({
         .single();
 
       if (saleErr) throw saleErr;
+
+      // 0. Guardar metadatos fiscales para reimpresión exacta desde la pestaña Facturas
+      if (createdSale?.id) {
+        const linkedRem = invoiceSourceRemissionId
+          ? remissions.find((r) => r.id === invoiceSourceRemissionId)
+          : undefined;
+        await saveInstitutionalInvoiceMeta(createdSale.id, {
+          docNumber: invoiceDocNumber.trim(),
+          docType: invoiceDocType,
+          paymentMethod: invoicePaymentMethod,
+          creditDays: invoicePaymentMethod === 'Credito' ? Number(invoiceCreditDays || 30) : undefined,
+          ivaRetention1: retention1,
+          customerNit: invoiceCustomerNit.trim() || undefined,
+          customerNrc: invoiceCustomerNrc.trim() || undefined,
+          customerAddress: invoiceCustomerAddress.trim() || undefined,
+          remissionId: linkedRem?.id,
+          remissionCorrelative: linkedRem?.correlative,
+        }).catch(() => {});
+      }
 
       // 1. Actualizar columna Facturado en la hoja viva del proyecto
       const addInvById = new Map<string, number>();
@@ -781,6 +817,213 @@ export default function TenderSheetWorkspace({
       toast({ variant: 'destructive', title: 'Error emitiendo factura', description: err?.message });
     } finally {
       setEmittingInvoice(false);
+    }
+  };
+
+  const openSiteCheckModal = (rem: InstitutionalRemissionRecord) => {
+    setSiteCheckRem(rem);
+    setSiteReceiverInput(rem.siteReceiverName || '');
+    setSiteFieldObsInput(rem.fieldObservations || '');
+    setSiteCheckRows(
+      (rem.items || []).map((it) => ({
+        ...it,
+        deliveredQty: typeof it.deliveredQty === 'number' ? it.deliveredQty : Number(it.qty || 0),
+        shortageQty: Number(it.shortageQty || 0),
+        returnedQty: Number(it.returnedQty || 0),
+        duplicateOrExcessQty: Number(it.duplicateOrExcessQty || 0),
+        supplierName: it.supplierName || '',
+        incidenceNote: it.incidenceNote || '',
+      }))
+    );
+  };
+
+  const handleSaveSiteCheck = async () => {
+    if (!siteCheckRem || !activeProject) return;
+    setSavingSiteCheck(true);
+    try {
+      const normalizedRows = siteCheckRows.map((row) => {
+        const dispatched = Math.max(0, Number(row.qty || 0));
+        const delivered = Math.max(0, Number(row.deliveredQty ?? dispatched));
+        const returned = Math.max(0, Number(row.returnedQty || 0));
+        const duplicate = Math.max(0, Number(row.duplicateOrExcessQty || 0));
+        const shortage = Math.max(0, Number((dispatched - delivered).toFixed(4)));
+        return {
+          ...row,
+          deliveredQty: delivered,
+          shortageQty: shortage,
+          returnedQty: returned,
+          duplicateOrExcessQty: duplicate,
+          supplierName: row.supplierName?.trim() || undefined,
+          incidenceNote: row.incidenceNote?.trim() || undefined,
+        };
+      });
+
+      const hasReturns = normalizedRows.some((r) => Number(r.returnedQty || 0) > 0);
+      const hasShortage = normalizedRows.some((r) => Number(r.shortageQty || 0) > 0);
+      const nextStatus: InstitutionalRemissionStatus = hasReturns
+        ? 'CON_DEVOLUCION'
+        : hasShortage
+        ? 'ENTREGA_PARCIAL'
+        : 'ENTREGADA_COMPLETA';
+
+      // Ajustar remittedQty en la hoja del proyecto contra lo previamente contabilizado en esta remisión
+      const deltaById = new Map<string, number>();
+      normalizedRows.forEach((row) => {
+        const prevItem = siteCheckRem.items.find((x) => x.itemId === row.itemId);
+        const prevCounted =
+          typeof prevItem?.deliveredQty === 'number'
+            ? Math.max(0, prevItem.deliveredQty - Number(prevItem.returnedQty || 0))
+            : Number(prevItem?.qty || row.qty || 0);
+        const newAccepted = Math.max(0, Number(row.deliveredQty || 0) - Number(row.returnedQty || 0));
+        const delta = Number((newAccepted - prevCounted).toFixed(4));
+        if (Math.abs(delta) > 0.0001) {
+          deltaById.set(row.itemId, (deltaById.get(row.itemId) || 0) + delta);
+        }
+      });
+
+      const updatedRem: InstitutionalRemissionRecord = {
+        ...siteCheckRem,
+        status: nextStatus,
+        siteReceiverName: siteReceiverInput.trim() || undefined,
+        siteCheckedAt: new Date().toISOString(),
+        fieldObservations: siteFieldObsInput.trim() || undefined,
+        items: normalizedRows,
+      };
+
+      const nextRems = remissions.map((r) => (r.id === updatedRem.id ? updatedRem : r));
+      await saveInstitutionalRemissions(nextRems);
+
+      if (deltaById.size > 0) {
+        const nextProjectItems = projectItems.map((it) => {
+          const delta = deltaById.get(it.id) || 0;
+          if (!delta) return it;
+          return {
+            ...it,
+            remittedQty: Math.max(0, Number((Number(it.remittedQty || 0) + delta).toFixed(4))),
+          };
+        });
+        await persistProjectItems(nextProjectItems);
+      }
+
+      setSiteCheckRem(null);
+      toast({
+        title: `Entrega verificada (${nextStatus.replace(/_/g, ' ')})`,
+        description:
+          hasShortage || hasReturns
+            ? 'El saldo faltante/devuelto quedó liberado. Puedes generar la 2ª Nota de Remisión en 1 clic.'
+            : 'Recepción completa confirmada en sitio.',
+      });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error guardando recepción', description: err?.message });
+    } finally {
+      setSavingSiteCheck(false);
+    }
+  };
+
+  const handleGenerateFollowupRemission = async (parentRem: InstitutionalRemissionRecord) => {
+    if (!activeProject) return;
+    const pendingLines = (parentRem.items || [])
+      .map((it) => {
+        const dispatched = Number(it.qty || 0);
+        const accepted =
+          typeof it.deliveredQty === 'number'
+            ? Math.max(0, Number(it.deliveredQty) - Number(it.returnedQty || 0))
+            : dispatched;
+        const missing = Math.max(0, Number((dispatched - accepted).toFixed(4)));
+        return { it, missing };
+      })
+      .filter((x) => x.missing > 0);
+
+    if (pendingLines.length === 0) {
+      toast({
+        title: 'Sin saldo pendiente en esta remisión',
+        description: 'Primero registra faltantes o devoluciones en "Entrega / Incidencias".',
+      });
+      return;
+    }
+
+    setGeneratingFollowupId(parentRem.id);
+    try {
+      const nextSeq = (parentRem.deliverySequence || 1) + 1;
+      const correlative = `NR-${new Date().getFullYear()}-${String(remissions.length + 1).padStart(4, '0')}`;
+      const todayIso = new Date().toISOString().split('T')[0];
+      const totalAmt = Number(
+        pendingLines.reduce((s, x) => s + x.missing * Number(x.it.unitPrice || 0), 0).toFixed(2)
+      );
+
+      const deliverySummary = pendingLines.map(({ it, missing }) => {
+        const orig = projectItems.find((p) => p.id === it.itemId);
+        const awarded = Number(orig?.awardedQty || it.qty);
+        const prevDelivered = Number(orig?.remittedQty || 0);
+        const pendingAfter = Math.max(0, Number((awarded - prevDelivered - missing).toFixed(4)));
+        return {
+          sku: it.sku,
+          description: it.description,
+          unit: it.unit,
+          awardedQty: awarded,
+          previousDeliveredQty: prevDelivered,
+          deliveredNowQty: missing,
+          pendingAfterQty: pendingAfter,
+          note: it.incidenceNote || `Reposición saldo ${parentRem.correlative}`,
+        };
+      });
+
+      const followupRem: InstitutionalRemissionRecord = {
+        id: `rem-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        projectId: activeProject.id,
+        projectName: activeProject.name,
+        purchaseOrder: activeProject.purchaseOrder,
+        customerName: parentRem.customerName,
+        correlative,
+        date: todayIso,
+        destination: parentRem.destination,
+        driverName: parentRem.driverName,
+        vehiclePlate: parentRem.vehiclePlate,
+        parentRemissionId: parentRem.id,
+        parentCorrelative: parentRem.correlative,
+        deliverySequence: nextSeq,
+        notes: `Complemento Entrega #${nextSeq} por diferencia/devolución de ${parentRem.correlative}.${parentRem.fieldObservations ? ` Ref: ${parentRem.fieldObservations}` : ''}`,
+        status: 'EMITIDA',
+        items: pendingLines.map(({ it, missing }) => ({
+          itemId: it.itemId,
+          sku: it.sku,
+          description: it.description,
+          unit: it.unit,
+          qty: missing,
+          unitPrice: it.unitPrice,
+          note: it.incidenceNote,
+          supplierName: it.supplierName,
+        })),
+        deliverySummary,
+        total: totalAmt,
+        createdAt: new Date().toISOString(),
+      };
+
+      const addById = new Map<string, number>();
+      pendingLines.forEach(({ it, missing }) =>
+        addById.set(it.itemId, (addById.get(it.itemId) || 0) + missing)
+      );
+      const updatedItems = projectItems.map((it) => {
+        const add = addById.get(it.id) || 0;
+        if (add <= 0) return it;
+        return {
+          ...it,
+          remittedQty: Number((Number(it.remittedQty || 0) + add).toFixed(4)),
+        };
+      });
+
+      await saveInstitutionalRemissions([followupRem, ...remissions]);
+      await persistProjectItems(updatedItems);
+      await handleReprintRemission(followupRem);
+
+      toast({
+        title: `🚚 2ª Nota de Remisión ${correlative} generada`,
+        description: `Incluye ${pendingLines.length} ítem(s) de saldo pendiente de ${parentRem.correlative}.`,
+      });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error generando 2ª remisión', description: err?.message });
+    } finally {
+      setGeneratingFollowupId(null);
     }
   };
 
@@ -1497,62 +1740,131 @@ export default function TenderSheetWorkspace({
             </span>
           </div>
           <div className="divide-y divide-border/60">
-            {projectRemissions.map((rem) => (
-              <div key={rem.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <span className="font-mono font-black text-amber-600 dark:text-amber-400">{rem.correlative}</span>
-                  <span className="text-muted-foreground">{rem.date}</span>
-                  <span className="font-semibold text-foreground truncate">{rem.destination}</span>
-                  <Badge variant="outline" className="text-[9.5px] font-mono">
-                    {rem.items.length} ítem(s) · ${rem.total.toFixed(2)}
-                  </Badge>
-                  <Badge
-                    variant="outline"
-                    className={`text-[9.5px] font-black ${
-                      rem.status === 'FACTURADA'
-                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                        : 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                    }`}
-                  >
-                    {rem.status === 'FACTURADA' ? `FACTURADA (${rem.invoicedDocNumber || 'OK'})` : 'REMISIONADA'}
-                  </Badge>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleReprintRemission(rem)}
-                    className="h-7 px-2.5 rounded-lg text-[10.5px] font-bold gap-1"
-                  >
-                    <Printer size={11} /> DTE-04
-                  </Button>
-                  {rem.status !== 'FACTURADA' && (
+            {projectRemissions.map((rem) => {
+              const totalPendingDiff = (rem.items || []).reduce((acc, it) => {
+                const dispatched = Number(it.qty || 0);
+                const accepted =
+                  typeof it.deliveredQty === 'number'
+                    ? Math.max(0, Number(it.deliveredQty) - Number(it.returnedQty || 0))
+                    : dispatched;
+                return acc + Math.max(0, dispatched - accepted);
+              }, 0);
+              const totalDuplicates = (rem.items || []).reduce(
+                (acc, it) => acc + Number(it.duplicateOrExcessQty || 0),
+                0
+              );
+              return (
+                <div key={rem.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="font-mono font-black text-amber-600 dark:text-amber-400">{rem.correlative}</span>
+                    {rem.parentCorrelative && (
+                      <Badge variant="outline" className="text-[9px] font-bold border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300">
+                        Entrega #{rem.deliverySequence || 2} (de {rem.parentCorrelative})
+                      </Badge>
+                    )}
+                    <span className="text-muted-foreground">{rem.date}</span>
+                    <span className="font-semibold text-foreground truncate">{rem.destination}</span>
+                    <Badge variant="outline" className="text-[9.5px] font-mono">
+                      {rem.items.length} ítem(s) · ${rem.total.toFixed(2)}
+                    </Badge>
+                    <Badge
+                      variant="outline"
+                      className={`text-[9.5px] font-black ${
+                        rem.status === 'FACTURADA' || rem.status === 'ENTREGADA_COMPLETA'
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                          : rem.status === 'CON_DEVOLUCION' || rem.status === 'ENTREGA_PARCIAL'
+                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                          : 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {rem.status === 'FACTURADA'
+                        ? `FACTURADA (${rem.invoicedDocNumber || 'OK'})`
+                        : rem.status === 'ENTREGADA_COMPLETA'
+                        ? 'ENTREGADA 100%'
+                        : rem.status === 'ENTREGA_PARCIAL'
+                        ? `PARCIAL (Faltan ${totalPendingDiff})`
+                        : rem.status === 'CON_DEVOLUCION'
+                        ? `CON DEVOLUCIÓN (${totalPendingDiff} pend.)`
+                        : 'REMISIONADA'}
+                    </Badge>
+                    {totalDuplicates > 0 && (
+                      <Badge variant="outline" className="text-[9px] font-bold border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                        +{totalDuplicates} doble/sobrante
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <Button
                       type="button"
                       size="sm"
-                      onClick={() =>
-                        openInvoiceReviewArea(
-                          rem.items.map((x) => ({
-                            itemId: x.itemId,
-                            sku: x.sku,
-                            description: x.description,
-                            unit: x.unit,
-                            qty: x.qty,
-                            maxQty: x.qty,
-                            unitPrice: x.unitPrice,
-                          })),
-                          rem
-                        )
-                      }
-                      className="h-7 px-2.5 rounded-lg text-[10.5px] font-black bg-indigo-600 hover:bg-indigo-700 text-white gap-1"
+                      variant="outline"
+                      onClick={() => handleReprintRemission(rem)}
+                      className="h-7 px-2.5 rounded-lg text-[10.5px] font-bold gap-1"
                     >
-                      <Receipt size={11} /> Facturar Remisión
+                      <Printer size={11} /> DTE-04
                     </Button>
-                  )}
+                    {rem.status !== 'FACTURADA' && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openSiteCheckModal(rem)}
+                          className="h-7 px-2.5 rounded-lg text-[10.5px] font-bold gap-1 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10"
+                        >
+                          <ClipboardCheck size={11} /> Entrega / Incidencias
+                        </Button>
+                        {totalPendingDiff > 0 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={generatingFollowupId === rem.id}
+                            onClick={() => handleGenerateFollowupRemission(rem)}
+                            className="h-7 px-2.5 rounded-lg text-[10.5px] font-black bg-amber-600 hover:bg-amber-700 text-white gap-1"
+                          >
+                            {generatingFollowupId === rem.id ? (
+                              <Loader2 size={11} className="animate-spin" />
+                            ) : (
+                              <Truck size={11} />
+                            )}
+                            2ª Remisión ({totalPendingDiff})
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() =>
+                            openInvoiceReviewArea(
+                              rem.items
+                                .map((x) => {
+                                  const acceptedQty =
+                                    typeof x.deliveredQty === 'number'
+                                      ? Math.max(0, Number(x.deliveredQty) - Number(x.returnedQty || 0))
+                                      : Number(x.qty || 0);
+                                  return {
+                                    itemId: x.itemId,
+                                    sku: x.sku,
+                                    description: x.description,
+                                    unit: x.unit,
+                                    qty: acceptedQty,
+                                    maxQty: acceptedQty,
+                                    unitPrice: x.unitPrice,
+                                  };
+                                })
+                                .filter((x) => x.qty > 0),
+                              rem
+                            )
+                          }
+                          className="h-7 px-2.5 rounded-lg text-[10.5px] font-black bg-indigo-600 hover:bg-indigo-700 text-white gap-1"
+                        >
+                          <Receipt size={11} /> Facturar Remisión
+                        </Button>
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </Card>
       )}
@@ -1965,6 +2277,172 @@ export default function TenderSheetWorkspace({
             >
               {pinVerifying ? <Loader2 size={13} className="animate-spin" /> : <ShieldCheck size={14} />}
               {pinModalAction === 'close' ? 'Confirmar Cierre' : 'Confirmar Reapertura'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL DE VERIFICACIÓN DE ENTREGA EN SITIO E INCIDENCIAS (Faltantes, Devoluciones, Dobles) */}
+      <Dialog open={Boolean(siteCheckRem)} onOpenChange={(o) => !o && setSiteCheckRem(null)}>
+        <DialogContent className="max-w-4xl rounded-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black flex items-center gap-2">
+              <ClipboardCheck size={17} className="text-amber-500" />
+              Seguimiento de Entrega en Sitio — {siteCheckRem?.correlative}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Registra exactamente cuánto entregó el proveedor/transporte, si hubo faltantes, devoluciones o productos dobles. El saldo faltante quedará listo para emitir una 2ª Nota de Remisión al cliente.
+            </DialogDescription>
+          </DialogHeader>
+
+          {siteCheckRem && (
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-[11px] font-bold">Persona que recibe en sitio</Label>
+                  <Input
+                    value={siteReceiverInput}
+                    onChange={(e) => setSiteReceiverInput(e.target.value)}
+                    placeholder="Nombre del encargado / guardalmacén que recibe..."
+                    className="h-9 text-xs rounded-xl"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] font-bold">Observaciones generales de campo</Label>
+                  <Input
+                    value={siteFieldObsInput}
+                    onChange={(e) => setSiteFieldObsInput(e.target.value)}
+                    placeholder="Ej. Proveedor entregó parcial, 2 cajas dañadas devueltas..."
+                    className="h-9 text-xs rounded-xl"
+                  />
+                </div>
+              </div>
+
+              <div className="border border-border rounded-xl overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/40 border-b border-border">
+                    <tr>
+                      <th className="p-2 text-left font-black text-[10px] uppercase">Producto / SKU</th>
+                      <th className="p-2 text-center font-black text-[10px] uppercase w-20">Remisionado</th>
+                      <th className="p-2 text-center font-black text-[10px] uppercase w-24">Entregado Real</th>
+                      <th className="p-2 text-center font-black text-[10px] uppercase w-20">Faltante</th>
+                      <th className="p-2 text-center font-black text-[10px] uppercase w-24">Devuelto</th>
+                      <th className="p-2 text-center font-black text-[10px] uppercase w-24">Vino Doble</th>
+                      <th className="p-2 text-left font-black text-[10px] uppercase min-w-[160px]">Proveedor / Observación</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {siteCheckRows.map((row, idx) => {
+                      const dispatched = Number(row.qty || 0);
+                      const delivered = Number(row.deliveredQty ?? dispatched);
+                      const shortage = Math.max(0, Number((dispatched - delivered).toFixed(4)));
+                      return (
+                        <tr key={row.itemId || idx}>
+                          <td className="p-2">
+                            <div className="font-bold text-foreground">{row.description}</div>
+                            <div className="text-[10px] font-mono text-muted-foreground">{row.sku} · {row.unit}</div>
+                          </td>
+                          <td className="p-2 text-center font-mono font-black">{dispatched}</td>
+                          <td className="p-2">
+                            <Input
+                              type="number"
+                              min={0}
+                              max={dispatched}
+                              step="any"
+                              value={row.deliveredQty ?? dispatched}
+                              onChange={(e) => {
+                                const val = Math.max(0, parseFloat(e.target.value) || 0);
+                                setSiteCheckRows((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, deliveredQty: val } : r))
+                                );
+                              }}
+                              className="h-8 text-center font-mono text-xs"
+                            />
+                          </td>
+                          <td className="p-2 text-center font-mono font-black">
+                            <span className={shortage > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600'}>
+                              {shortage}
+                            </span>
+                          </td>
+                          <td className="p-2">
+                            <Input
+                              type="number"
+                              min={0}
+                              step="any"
+                              value={row.returnedQty ?? 0}
+                              onChange={(e) => {
+                                const val = Math.max(0, parseFloat(e.target.value) || 0);
+                                setSiteCheckRows((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, returnedQty: val } : r))
+                                );
+                              }}
+                              className="h-8 text-center font-mono text-xs"
+                            />
+                          </td>
+                          <td className="p-2">
+                            <Input
+                              type="number"
+                              min={0}
+                              step="any"
+                              value={row.duplicateOrExcessQty ?? 0}
+                              onChange={(e) => {
+                                const val = Math.max(0, parseFloat(e.target.value) || 0);
+                                setSiteCheckRows((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, duplicateOrExcessQty: val } : r))
+                                );
+                              }}
+                              className="h-8 text-center font-mono text-xs"
+                            />
+                          </td>
+                          <td className="p-2 space-y-1">
+                            <Input
+                              value={row.supplierName || ''}
+                              onChange={(e) =>
+                                setSiteCheckRows((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, supplierName: e.target.value } : r))
+                                )
+                              }
+                              placeholder="Proveedor (opcional)"
+                              className="h-7 text-[11px]"
+                            />
+                            <Input
+                              value={row.incidenceNote || ''}
+                              onChange={(e) =>
+                                setSiteCheckRows((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, incidenceNote: e.target.value } : r))
+                                )
+                              }
+                              placeholder="Detalle (dañado, incompleto, doble...)"
+                              className="h-7 text-[11px]"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-300">
+                <AlertTriangle size={14} className="shrink-0" />
+                Al guardar, las unidades faltantes o devueltas se liberan del conteo remisionado para que puedas generar inmediatamente la <strong>2ª Nota de Remisión</strong> por el saldo pendiente.
+              </div>
+            </div>
+          )}
+
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setSiteCheckRem(null)}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={savingSiteCheck}
+              onClick={handleSaveSiteCheck}
+              className="bg-amber-600 hover:bg-amber-700 text-white font-black gap-1.5"
+            >
+              {savingSiteCheck ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={14} />}
+              Guardar Acta de Entrega
             </Button>
           </DialogFooter>
         </DialogContent>

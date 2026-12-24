@@ -236,40 +236,51 @@ export function printHtmlDocument(html: string, title = 'Documento ERP NEXWAY'):
 }
 
 function baseLetterStyles(accentColor: string, paperSize: 'letter' | 'a4' = 'letter'): string {
+  const accent = accentColor || '#1b365d';
   return `
-    @page { size: ${paperSize} portrait; margin: 12mm; }
+    @page { size: ${paperSize} portrait; margin: 10mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-    html, body { background: #ffffff !important; color: #0f172a !important; margin: 0; padding: 0; font-family: 'Segoe UI', Arial, Helvetica, sans-serif; font-size: 11.5px; line-height: 1.45; }
-    .doc { width: 100%; max-width: 780px; margin: 0 auto; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 12px; border-bottom: 2.5px solid ${accentColor}; margin-bottom: 14px; }
-    .brand { display: flex; align-items: flex-start; gap: 12px; }
-    .brand img { max-height: 54px; max-width: 140px; object-fit: contain; }
-    .company-name { font-size: 17px; font-weight: 800; color: #0f172a; letter-spacing: -0.2px; }
-    .company-sub { font-size: 10.5px; color: #475569; margin-top: 2px; }
-    .doc-box { text-align: right; min-width: 210px; }
-    .doc-badge { display: inline-block; background: ${accentColor}; color: #ffffff; font-weight: 800; font-size: 10.5px; letter-spacing: 0.6px; text-transform: uppercase; padding: 4px 10px; border-radius: 6px; }
-    .doc-number { font-family: 'Consolas', monospace; font-size: 14px; font-weight: 800; color: #0f172a; margin-top: 5px; }
-    .doc-meta { font-size: 10.5px; color: #475569; margin-top: 2px; }
-    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
-    .info-card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 9px 11px; background: #f8fafc; }
-    .info-card h4 { margin: 0 0 5px 0; font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.6px; color: ${accentColor}; }
-    .info-row { font-size: 11px; margin: 2px 0; color: #1e293b; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+    html, body { background: #ffffff !important; color: #0f172a !important; margin: 0; padding: 0; font-family: 'Segoe UI', Arial, Helvetica, sans-serif; font-size: 9.8px; line-height: 1.45; }
+    .doc { width: 100%; max-width: 790px; min-height: 252mm; margin: 0 auto; display: flex; flex-direction: column; justify-content: space-between; }
+    .header { display: grid; grid-template-columns: 165px 1fr 215px; gap: 12px; align-items: start; padding-bottom: 10px; border-bottom: 1.5px solid #cbd5e1; margin-bottom: 12px; }
+    .brand { text-align: center; padding-top: 2px; }
+    .brand img { max-height: 52px; max-width: 145px; object-fit: contain; margin: 0 auto 5px auto; display: block; }
+    .brand-monogram { width: 44px; height: 44px; margin: 0 auto 5px auto; border-radius: 10px; background: ${accent}; color: #fff; font-size: 22px; font-weight: 900; display: flex; align-items: center; justify-content: center; }
+    .company-name { font-size: 9.5px; font-weight: 900; color: #0f172a; text-transform: uppercase; line-height: 1.3; }
+    .company-sub { font-size: 8.4px; color: #475569; margin-top: 2px; line-height: 1.35; }
+    .title-center { text-align: center; padding-top: 2px; }
+    .title-kicker { font-size: 9.5px; font-weight: 800; color: #334155; letter-spacing: 0.4px; text-transform: uppercase; }
+    .title-main { font-size: 17px; font-weight: 900; color: ${accent}; letter-spacing: 0.3px; margin: 2px 0 4px 0; text-transform: uppercase; }
+    .doc-badge { display: inline-block; background: ${accent}; color: #ffffff; font-weight: 800; font-size: 8.2px; letter-spacing: 0.5px; text-transform: uppercase; padding: 2.5px 9px; border-radius: 999px; margin-bottom: 4px; }
+    .doc-box { text-align: right; border: 1.2px solid #cbd5e1; border-top: 3px solid ${accent}; border-radius: 8px; padding: 7px 10px; background: #f8fafc; }
+    .doc-number { font-family: Consolas, 'Courier New', monospace; font-size: 12px; font-weight: 900; color: #0f172a; margin-top: 2px; }
+    .doc-meta { font-size: 8.6px; color: #475569; margin-top: 2px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+    .info-card { border: 1.2px solid #334155; border-top: 3.5px solid ${accent}; border-radius: 9px; overflow: hidden; background: #ffffff; }
+    .info-card h4 { margin: 0; padding: 5px 10px; background: #f1f5f9; border-bottom: 1px solid #cbd5e1; font-size: 9px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.5px; color: #0f172a; }
+    .info-card .info-row { font-size: 8.9px; margin: 0; padding: 2.5px 10px; color: #1e293b; }
+    .info-card .info-row:first-of-type { padding-top: 6px; }
+    .info-card .info-row:last-of-type { padding-bottom: 7px; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 12px; border: 1.2px solid #334155; border-radius: 8px; overflow: hidden; }
     thead { display: table-header-group; }
     tr { page-break-inside: avoid; }
-    th { background: #f1f5f9; color: #334155; font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; border: 1px solid #cbd5e1; padding: 7px 8px; text-align: left; }
-    td { border: 1px solid #e2e8f0; padding: 6.5px 8px; font-size: 11px; color: #0f172a; vertical-align: top; }
-    .num { text-align: right; font-family: 'Consolas', monospace; }
+    th { background: ${accent}; color: #ffffff; font-size: 8.3px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; border: 1px solid rgba(255,255,255,0.22); padding: 6px 6px; text-align: left; }
+    td { border: 1px solid #cbd5e1; padding: 5.5px 6px; font-size: 8.8px; color: #0f172a; vertical-align: middle; }
+    tbody tr:nth-child(even) td { background: #f8fafc; }
+    .num { text-align: right; font-family: Consolas, 'Courier New', monospace; }
     .ctr { text-align: center; }
-    .mono { font-family: 'Consolas', monospace; }
-    .summary-wrap { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; page-break-inside: avoid; }
-    .notes-box { flex: 1; border: 1px solid #e2e8f0; border-radius: 8px; padding: 9px 11px; font-size: 10px; color: #475569; white-space: pre-line; }
-    .totals-box { width: 270px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; background: #f8fafc; }
-    .t-row { display: flex; justify-content: space-between; padding: 3px 0; font-size: 11px; }
-    .t-grand { border-top: 2px solid ${accentColor}; margin-top: 6px; padding-top: 6px; font-size: 14px; font-weight: 900; color: #0f172a; }
-    .signatures { display: grid; grid-template-columns: 1fr 1fr; gap: 44px; margin-top: 42px; text-align: center; page-break-inside: avoid; }
-    .sig-line { border-top: 1px solid #334155; padding-top: 6px; font-size: 10.5px; color: #334155; }
-    .footer { margin-top: 18px; padding-top: 8px; border-top: 1px solid #e2e8f0; font-size: 9.5px; color: #64748b; text-align: center; }
+    .mono { font-family: Consolas, 'Courier New', monospace; }
+    .summary-wrap { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; align-items: start; page-break-inside: avoid; }
+    .notes-box { border: 1.2px solid #334155; border-top: 3.5px solid ${accent}; border-radius: 9px; padding: 8px 11px; font-size: 8.8px; color: #334155; white-space: pre-line; background: #fff; }
+    .totals-box { border: 1.2px solid #334155; border-top: 3.5px solid ${accent}; border-radius: 9px; overflow: hidden; background: #fff; }
+    .t-row { display: flex; justify-content: space-between; padding: 5px 10px; font-size: 8.9px; border-bottom: 1px solid #e2e8f0; }
+    .t-grand { background: ${accent}; color: #ffffff; border-bottom: none; font-size: 11px; font-weight: 900; padding: 7px 10px; }
+    .signatures { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; margin-top: 28px; text-align: center; page-break-inside: avoid; }
+    .sig-line { border-top: 1.2px solid #475569; padding-top: 5px; font-size: 8.8px; color: #334155; }
+    .footer-wrap { margin-top: 14px; }
+    .footer-bar { height: 5px; background: ${accent}; border-radius: 3px; margin-bottom: 6px; }
+    .letters-line { text-align: center; font-size: 9.6px; font-weight: 900; color: #0f172a; text-transform: uppercase; margin-bottom: 4px; }
+    .footer { font-size: 8.4px; color: #64748b; text-align: center; }
   `;
 }
 
@@ -279,29 +290,32 @@ function renderLetterHeader(branding: PrintBranding, docBadge: string, docNumber
     branding.nrc ? `NRC: ${esc(branding.nrc)}` : ''
   ]
     .filter(Boolean)
-    .join('  •  ');
-
-  const giroLine = branding.actividadEconomica
-    ? `Giro: ${branding.codActividad ? `[${esc(branding.codActividad)}] ` : ''}${esc(branding.actividadEconomica)}`
-    : '';
+    .join(' · ');
 
   return `
     <div class="header">
       <div class="brand">
-        ${branding.showLogo && branding.logoUrl ? `<img src="${esc(branding.logoUrl)}" alt="Logo" />` : ''}
-        <div>
-          <div class="company-name">${esc(branding.companyName)}</div>
-          ${branding.razonSocial && branding.razonSocial !== branding.companyName ? `<div class="company-sub"><strong>${esc(branding.razonSocial)}</strong></div>` : ''}
-          ${fiscalLine ? `<div class="company-sub mono">${fiscalLine}</div>` : ''}
-          ${giroLine ? `<div class="company-sub">${giroLine}</div>` : ''}
-          ${branding.address ? `<div class="company-sub">${esc(branding.address)}</div>` : ''}
-          ${branding.phone || branding.email ? `<div class="company-sub">${[branding.phone, branding.email].filter(Boolean).map(esc).join('  |  ')}</div>` : ''}
-        </div>
+        ${
+          branding.showLogo && branding.logoUrl
+            ? `<img src="${esc(branding.logoUrl)}" alt="Logo" />`
+            : `<div class="brand-monogram">${esc((branding.companyName || 'N').trim().charAt(0).toUpperCase())}</div>`
+        }
+        <div class="company-name">${esc(branding.companyName)}</div>
+        ${branding.razonSocial && branding.razonSocial !== branding.companyName ? `<div class="company-sub"><strong>${esc(branding.razonSocial)}</strong></div>` : ''}
+      </div>
+      <div class="title-center">
+        <div class="title-kicker">DOCUMENTO COMERCIAL · ERP NEXWAY</div>
+        <div class="title-main">${esc(docBadge)}</div>
+        <div class="doc-badge">Formato Oficial Ver. 3</div>
+        ${fiscalLine ? `<div class="company-sub mono">${fiscalLine}</div>` : ''}
+        ${branding.address ? `<div class="company-sub">${esc(branding.address)}</div>` : ''}
+        ${branding.phone || branding.email ? `<div class="company-sub">${[branding.phone, branding.email].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
       </div>
       <div class="doc-box">
-        <div class="doc-badge">${esc(docBadge)}</div>
+        <div class="doc-meta" style="font-weight:800;text-transform:uppercase;color:#334155;">Folio / Correlativo</div>
         <div class="doc-number">${esc(docNumber)}</div>
-        <div class="doc-meta">Fecha: ${esc(dateStr)}</div>
+        <div class="doc-meta"><strong>Fecha:</strong> ${esc(dateStr)}</div>
+        <div class="doc-meta"><strong>Moneda:</strong> USD</div>
         ${extraMeta}
       </div>
     </div>
@@ -441,7 +455,11 @@ export function buildQuotationDocumentHtml(params: {
           : ''
       }
 
-      <div class="footer">${esc(branding.companyName)} — Documento informativo sin afectación de inventario hasta facturación en caja.</div>
+      <div class="footer-wrap">
+        <div class="footer-bar"></div>
+        <div class="letters-line">Valor en letras (USD): ${esc(amountToSpanishWordsGeneric(params.total))}</div>
+        <div class="footer">${esc(branding.companyName)} — Documento informativo sin afectación de inventario hasta facturación en caja · Página 1 de 1</div>
+      </div>
     </div>
   </body>
   </html>`;
@@ -837,11 +855,8 @@ export function buildInvoiceDocumentHtml(params: {
         <td class="ctr mono">${esc(it.sku || '—')}</td>
         <td><strong>${esc(it.name)}</strong></td>
         <td class="ctr">${esc((it as any).unit || 'UNID')}</td>
-        <td class="num mono">${unitVal.toFixed(4)}</td>
-        <td class="num mono">0.00</td>
-        <td class="num mono">0.00</td>
-        <td class="num mono"><strong>${lineTotal.toFixed(2)}</strong></td>
-        <td class="num mono">0.00</td>
+        <td class="num mono">$${unitVal.toFixed(2)}</td>
+        <td class="num mono"><strong>$${lineTotal.toFixed(2)}</strong></td>
       </tr>`;
     })
     .join('');
@@ -948,8 +963,9 @@ export function buildInvoiceDocumentHtml(params: {
           </div>
 
           <div class="title-col">
-            <div class="kicker">DOCUMENTO TRIBUTARIO ELECTRÓNICO Ver. 2</div>
+            <div class="kicker">DOCUMENTO TRIBUTARIO ELECTRÓNICO Ver. 3</div>
             <div class="main-title">${esc(shortDteTitle)}</div>
+            <div style="display:inline-block;font-size:8.2px;font-weight:800;color:#fff;background:${accent};padding:2px 9px;border-radius:999px;margin-bottom:5px;letter-spacing:0.4px;text-transform:uppercase;">${isCcf ? 'Crédito Fiscal · DTE-03' : 'Factura Consumidor Final · DTE-01'}</div>
             <div class="sub-line">
               <strong>Modelo:</strong> ${isContingencyDoc ? 'Diferido (Contingencia)' : 'Facturación previo'} ·
               <strong>Transmisión:</strong> ${isContingencyDoc ? 'Por Contingencia' : 'Normal'}
@@ -1008,20 +1024,17 @@ export function buildInvoiceDocumentHtml(params: {
           </div>
         </div>
 
-        <!-- TABLA DE ÍTEMS (10 COLUMNAS) -->
+        <!-- TABLA DE ÍTEMS LIMPIA (ESTILO VER. 3 SIMÉTRICO A NOTA DE CRÉDITO) -->
         <table class="items">
           <thead>
             <tr>
-              <th style="width:24px;">N°</th>
-              <th style="width:38px;">Cant.</th>
-              <th style="width:62px;">Código</th>
-              <th>Descripción</th>
-              <th style="width:46px;">Unidad</th>
-              <th style="width:64px;">Precio unit.</th>
-              <th style="width:48px;">No suj.</th>
-              <th style="width:48px;">Exentas</th>
-              <th style="width:62px;">Gravadas</th>
-              <th style="width:54px;">No gravado</th>
+              <th style="width:32px;">N°</th>
+              <th style="width:48px;">Cant.</th>
+              <th style="width:88px;">Código</th>
+              <th style="text-align:left;">Descripción</th>
+              <th style="width:52px;">Unidad</th>
+              <th style="width:82px;">Precio unit.</th>
+              <th style="width:88px;">Gravadas</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -1062,16 +1075,11 @@ export function buildInvoiceDocumentHtml(params: {
           <div class="box-card">
             <div class="box-head">RESUMEN (USD)</div>
             <table class="resumen">
-              <tr><td class="r-lbl">Total no sujetas:</td><td class="r-val">0.00</td></tr>
-              <tr><td class="r-lbl">Total exentas:</td><td class="r-val">0.00</td></tr>
-              <tr><td class="r-lbl">Total gravadas:</td><td class="r-val">${gravadasTotal.toFixed(2)}</td></tr>
-              <tr class="subtotal-row"><td class="r-lbl">Suma total de operaciones:</td><td class="r-val">${gravadasTotal.toFixed(2)}</td></tr>
-              <tr><td class="r-lbl">Descuentos:</td><td class="r-val">0.00</td></tr>
-              <tr class="subtotal-row"><td class="r-lbl">Sub-Total:</td><td class="r-val">${gravadasTotal.toFixed(2)}</td></tr>
-              ${isCcf ? `<tr><td class="r-lbl">IVA (13%):</td><td class="r-val">${ivaAmount.toFixed(2)}</td></tr>` : ''}
-              ${retention > 0 ? `<tr><td class="r-lbl">IVA Retenido (1%):</td><td class="r-val">-${retention.toFixed(2)}</td></tr>` : ''}
-              <tr class="subtotal-row"><td class="r-lbl">Monto total de la operación:</td><td class="r-val">${params.total.toFixed(2)}</td></tr>
-              <tr><td class="r-lbl">Otros montos no afectos:</td><td class="r-val">0.00</td></tr>
+              <tr><td class="r-lbl">Subtotal gravado:</td><td class="r-val">$${gravadasTotal.toFixed(2)}</td></tr>
+              <tr><td class="r-lbl">Ventas exentas / no sujetas:</td><td class="r-val">$0.00</td></tr>
+              ${isCcf ? `<tr><td class="r-lbl">IVA (13%):</td><td class="r-val">$${ivaAmount.toFixed(2)}</td></tr>` : ''}
+              ${retention > 0 ? `<tr><td class="r-lbl">IVA Retenido (1%):</td><td class="r-val">-$${retention.toFixed(2)}</td></tr>` : ''}
+              <tr class="subtotal-row"><td class="r-lbl">Monto total de la operación:</td><td class="r-val">$${params.total.toFixed(2)}</td></tr>
               <tr class="grand-row">
                 <td class="r-lbl">TOTAL A PAGAR (USD):</td>
                 <td class="r-val">$${netPayable.toFixed(2)}</td>
@@ -1202,7 +1210,11 @@ export function buildPurchaseOrderDocumentHtml(params: {
         <div class="sig-line"><strong>Confirmación de Proveedor</strong><br/>Fecha y Firma</div>
       </div>
 
-      <div class="footer">${esc(branding.companyName)} — Orden de Compra generada desde ERP NEXWAY.</div>
+      <div class="footer-wrap">
+        <div class="footer-bar"></div>
+        <div class="letters-line">Valor en letras (USD): ${esc(amountToSpanishWordsGeneric(params.total))}</div>
+        <div class="footer">${esc(branding.companyName)} — Orden de Compra generada desde ERP NEXWAY · Página 1 de 1</div>
+      </div>
     </div>
   </body>
   </html>`;
@@ -3276,125 +3288,157 @@ export function buildTransferGuideDocumentHtml(params: TransferGuidePrintParams)
     })
     .join('');
 
+  const dte04QrUrl =
+    isFiscalDte04 && codigoGeneracion
+      ? `https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=${encodeURIComponent(
+          `https://admin.factura.gob.sv/consultaPublica?ambiente=00&codGen=${codigoGeneracion}`
+        )}`
+      : '';
+
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
   <title>${isFiscalDte04 ? 'Nota de Remisión DTE-04' : 'Comprobante de Traslado Interno'} ${esc(correlativo)}</title>
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; color: #0f172a; background: #fff; font-size: 11px; line-height: 1.45; }
-    .doc { max-width: 820px; margin: 0 auto; padding: 24px 28px; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; border-bottom: 2px solid ${esc(accent)}; padding-bottom: 14px; margin-bottom: 16px; }
-    .brand { display: flex; align-items: center; gap: 12px; }
-    .brand img { max-height: 52px; max-width: 130px; object-fit: contain; }
-    .company-name { font-size: 17px; font-weight: 800; color: #0f172a; letter-spacing: -0.02em; }
-    .company-sub { font-size: 10px; color: #475569; margin-top: 2px; }
-    .doc-box { text-align: right; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 14px; background: #f8fafc; min-width: 225px; }
-    .doc-badge { display: inline-block; background: ${esc(accent)}; color: #fff; font-size: 9px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; padding: 3px 8px; border-radius: 999px; margin-bottom: 5px; }
-    .doc-number { font-family: ui-monospace, Consolas, monospace; font-size: 14px; font-weight: 800; color: #0f172a; }
-    .doc-meta { font-size: 10px; color: #475569; margin-top: 2px; }
-    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
-    .info-card { border: 1px solid #e2e8f0; border-radius: 10px; padding: 11px 13px; background: #ffffff; }
-    .info-card h4 { font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: ${esc(accent)}; border-bottom: 1px solid #f1f5f9; padding-bottom: 5px; margin-bottom: 7px; }
-    .info-row { font-size: 10.5px; color: #1e293b; margin-bottom: 3px; }
-    .info-row strong { color: #475569; font-weight: 600; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
-    th { background: #f1f5f9; color: #334155; font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; padding: 8px 9px; text-align: left; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; }
-    td { padding: 7px 9px; border-bottom: 1px solid #e2e8f0; color: #0f172a; font-size: 10.5px; }
+    @page { size: letter portrait; margin: 10mm; }
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; color: #0f172a; background: #fff; font-size: 9.6px; line-height: 1.45; }
+    .doc { max-width: 790px; min-height: 252mm; margin: 0 auto; display: flex; flex-direction: column; justify-content: space-between; }
+    .header-grid { display: grid; grid-template-columns: 160px 1fr 220px; gap: 12px; align-items: start; margin-bottom: 12px; }
+    .brand-col { text-align: center; padding-top: 2px; }
+    .brand-col img { max-height: 52px; max-width: 140px; object-fit: contain; margin: 0 auto 5px auto; display: block; }
+    .brand-monogram { width: 44px; height: 44px; margin: 0 auto 5px auto; border-radius: 10px; background: ${esc(accent)}; color: #fff; font-size: 22px; font-weight: 900; display: flex; align-items: center; justify-content: center; }
+    .company-name { font-size: 9.2px; font-weight: 900; color: #0f172a; text-transform: uppercase; }
+    .company-sub { font-size: 8.2px; color: #475569; margin-top: 2px; }
+    .title-col { text-align: center; padding-top: 3px; }
+    .title-col .kicker { font-size: 9.5px; font-weight: 800; color: #334155; text-transform: uppercase; letter-spacing: 0.4px; }
+    .title-col .main-title { font-size: 16.5px; font-weight: 900; color: ${esc(accent)}; margin: 2px 0 5px 0; text-transform: uppercase; }
+    .doc-badge { display: inline-block; background: ${esc(accent)}; color: #fff; font-size: 8px; font-weight: 800; letter-spacing: 0.4px; text-transform: uppercase; padding: 2.5px 9px; border-radius: 999px; margin-bottom: 5px; }
+    .doc-box { text-align: right; }
+    .qr-wrap { display: inline-block; padding: 4px; border: 1.4px solid #cbd5e1; border-radius: 6px; background: #fff; margin-bottom: 4px; }
+    .qr-wrap img { width: 78px; height: 78px; display: block; }
+    .doc-number { font-family: Consolas, monospace; font-size: 12px; font-weight: 900; color: #0f172a; }
+    .doc-meta { font-size: 8.2px; color: #334155; margin-top: 2px; word-break: break-all; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+    .info-card { border: 1.2px solid #334155; border-top: 3.5px solid ${esc(accent)}; border-radius: 9px; overflow: hidden; background: #fff; }
+    .info-card h4 { background: #f1f5f9; border-bottom: 1px solid #cbd5e1; padding: 5px 10px; font-size: 9px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.5px; color: #0f172a; }
+    .info-card-body { padding: 7px 10px; }
+    .info-row { font-size: 8.8px; color: #1e293b; margin-bottom: 2.5px; }
+    .info-row strong { color: #0f172a; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 12px; border: 1.2px solid #334155; border-radius: 8px; overflow: hidden; }
+    th { background: ${esc(accent)}; color: #fff; font-size: 8.3px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; padding: 6px 6px; text-align: left; border: 1px solid rgba(255,255,255,0.22); }
+    td { padding: 5.5px 6px; border: 1px solid #cbd5e1; color: #0f172a; font-size: 8.8px; }
+    tbody tr:nth-child(even) td { background: #f8fafc; }
     .ctr { text-align: center; }
     .num { text-align: right; }
-    .mono { font-family: ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
-    .summary-bar { display: flex; justify-content: space-between; align-items: center; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 9px 14px; margin-bottom: 14px; font-size: 11px; }
-    .notes-box { border: 1px solid #e2e8f0; background: #fffbeb; border-radius: 8px; padding: 9px 12px; margin-bottom: 18px; font-size: 10.5px; color: #78350f; }
-    .sig-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 38px; }
-    .sig-box { border-top: 1px solid #475569; padding-top: 6px; text-align: center; font-size: 9.5px; color: #334155; }
-    .sig-sub { display: block; font-size: 8.5px; color: #64748b; margin-top: 2px; }
-    @media print {
-      body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-      .doc { padding: 10px 14px; }
-    }
+    .mono { font-family: Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .summary-bar { display: flex; justify-content: space-between; align-items: center; background: #f8fafc; border: 1.2px solid #334155; border-left: 4px solid ${esc(accent)}; border-radius: 8px; padding: 7px 12px; margin-bottom: 12px; font-size: 9.2px; }
+    .notes-box { border: 1.2px solid #334155; border-top: 3.5px solid ${esc(accent)}; background: #fff; border-radius: 9px; padding: 8px 11px; margin-bottom: 14px; font-size: 8.9px; color: #1e293b; white-space: pre-line; }
+    .sig-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 28px; }
+    .sig-box { border-top: 1.2px solid #475569; padding-top: 5px; text-align: center; font-size: 8.8px; color: #334155; }
+    .sig-sub { display: block; font-size: 8px; color: #64748b; margin-top: 2px; }
+    .footer-wrap { margin-top: 14px; }
+    .footer-bar { height: 5px; background: ${esc(accent)}; border-radius: 3px; margin-bottom: 5px; }
+    .page-foot { text-align: center; font-size: 8.3px; color: #64748b; }
   </style>
 </head>
 <body>
   <div class="doc">
-    <div class="header">
-      <div class="brand">
-        ${branding.showLogo && branding.logoUrl ? `<img src="${esc(branding.logoUrl)}" alt="Logo" />` : ''}
-        <div>
+    <div>
+      <div class="header-grid">
+        <div class="brand-col">
+          ${
+            branding.showLogo && branding.logoUrl
+              ? `<img src="${esc(branding.logoUrl)}" alt="Logo" />`
+              : `<div class="brand-monogram">${esc((branding.companyName || 'N').trim().charAt(0).toUpperCase())}</div>`
+          }
           <div class="company-name">${esc(branding.companyName)}</div>
-          ${branding.razonSocial ? `<div class="company-sub">${esc(branding.razonSocial)}</div>` : ''}
+          ${branding.razonSocial && branding.razonSocial !== branding.companyName ? `<div class="company-sub">${esc(branding.razonSocial)}</div>` : ''}
+        </div>
+        <div class="title-col">
+          <div class="kicker">${isFiscalDte04 ? 'DOCUMENTO TRIBUTARIO ELECTRÓNICO Ver. 3' : 'LOGÍSTICA INTERNA · ERP NEXWAY'}</div>
+          <div class="main-title">${isFiscalDte04 ? 'NOTA DE REMISIÓN' : 'COMPROBANTE DE TRASLADO'}</div>
+          <div class="doc-badge">${esc(estado)}${tipo ? ` · ${esc(tipo)}` : ''}</div>
+          <div class="company-sub">${branding.nit || branding.nrc ? `NIT: ${esc(branding.nit || '-')} · NRC: ${esc(branding.nrc || '-')}` : ''}</div>
           ${branding.address ? `<div class="company-sub">${esc(branding.address)}</div>` : ''}
-          ${branding.nit || branding.nrc ? `<div class="company-sub">NIT: ${esc(branding.nit || '-')} · NRC: ${esc(branding.nrc || '-')}</div>` : ''}
+          <div class="company-sub"><strong>Emitida:</strong> ${esc(fmtDate(createdAt))}</div>
+        </div>
+        <div class="doc-box">
+          ${dte04QrUrl ? `<div class="qr-wrap"><img src="${esc(dte04QrUrl)}" alt="QR DTE-04" /></div>` : ''}
+          <div class="doc-number">${esc(numeroControl || correlativo)}</div>
+          ${codigoGeneracion ? `<div class="doc-meta mono"><strong>Cód. Gen.:</strong> ${esc(codigoGeneracion)}</div>` : ''}
+          ${selloRecibido ? `<div class="doc-meta mono" style="color:#059669;"><strong>Sello MH:</strong> ${esc(selloRecibido)}</div>` : ''}
         </div>
       </div>
-      <div class="doc-box">
-        <div class="doc-badge">${isFiscalDte04 ? 'NOTA DE REMISIÓN ELECTRÓNICA (DTE-04)' : 'COMPROBANTE DE TRASLADO INTERNO'}</div>
-        <div class="doc-number">${esc(numeroControl || correlativo)}</div>
-        ${codigoGeneracion ? `<div class="doc-meta mono"><strong>Cód. Gen.:</strong> ${esc(codigoGeneracion)}</div>` : ''}
-        ${selloRecibido ? `<div class="doc-meta mono" style="color:#059669;"><strong>Sello MH:</strong> ${esc(selloRecibido)}</div>` : ''}
-        <div class="doc-meta"><strong>Estado:</strong> ${esc(estado)} ${tipo ? `· ${esc(tipo)}` : ''}</div>
-        <div class="doc-meta"><strong>Emitida:</strong> ${esc(fmtDate(createdAt))}</div>
+
+      <div class="grid-2">
+        <div class="info-card">
+          <h4>ORIGEN Y DESPACHO</h4>
+          <div class="info-card-body">
+            <div class="info-row"><strong>Bodega Origen:</strong> ${esc(origenNombre)}</div>
+            <div class="info-row"><strong>Solicitado por:</strong> ${esc(solicitadoPor || '—')}</div>
+            <div class="info-row"><strong>Despachado por:</strong> ${esc(despachadoPor || 'Pendiente')}</div>
+            <div class="info-row"><strong>Fecha Despacho:</strong> ${esc(fmtDate(despachadoAt))}</div>
+          </div>
+        </div>
+        <div class="info-card">
+          <h4>DESTINO Y TRANSPORTE</h4>
+          <div class="info-card-body">
+            <div class="info-row"><strong>Destino / Receptor:</strong> ${esc(destinoNombre)}</div>
+            <div class="info-row"><strong>Transportista / Chofer:</strong> ${esc(transportista || 'No asignado')}</div>
+            <div class="info-row"><strong>Placa / Vehículo:</strong> <span class="mono">${esc(vehiculoPlaca || '—')}</span></div>
+            <div class="info-row"><strong>Recibido por:</strong> ${esc(recibidoPor || 'Pendiente')} ${recibidoAt ? `(${esc(fmtDate(recibidoAt))})` : ''}</div>
+          </div>
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th class="ctr" style="width:32px;">N°</th>
+            <th style="width:108px;">Código</th>
+            <th>Descripción del Producto</th>
+            ${hasPartialOrReceived ? '<th class="num" style="width:72px;">Solicitado</th>' : ''}
+            <th class="num" style="width:72px;">Enviado</th>
+            ${hasPartialOrReceived ? '<th class="num" style="width:72px;">Recibido</th>' : ''}
+            ${hasPartialOrReceived ? '<th class="ctr" style="width:64px;">Dif.</th>' : ''}
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+
+      <div class="summary-bar">
+        <div><strong>Líneas de producto:</strong> ${safeItems.length}</div>
+        <div>
+          <strong>Total Enviado:</strong> <span class="mono">${totalSent} uds</span>
+          ${hasPartialOrReceived ? `&nbsp; · &nbsp;<strong>Total Recibido:</strong> <span class="mono">${totalReceived} uds</span>` : ''}
+        </div>
+      </div>
+
+      ${observaciones ? `<div class="notes-box"><strong>Observaciones / Incidencias:</strong>\n${esc(observaciones)}</div>` : ''}
+
+      <div class="sig-row">
+        <div class="sig-box">
+          <strong>Entregado por (Origen)</strong>
+          <span class="sig-sub">${esc(despachadoPor || origenNombre)}</span>
+        </div>
+        <div class="sig-box">
+          <strong>Transportista / Chofer</strong>
+          <span class="sig-sub">${esc(transportista || 'Nombre y Firma')}</span>
+        </div>
+        <div class="sig-box">
+          <strong>Recibido Conforme (Destino)</strong>
+          <span class="sig-sub">${esc(recibidoPor || destinoNombre)}</span>
+        </div>
       </div>
     </div>
 
-    <div class="grid-2">
-      <div class="info-card">
-        <h4>Origen y Despacho</h4>
-        <div class="info-row"><strong>Bodega Origen:</strong> ${esc(origenNombre)}</div>
-        <div class="info-row"><strong>Solicitado por:</strong> ${esc(solicitadoPor || '—')}</div>
-        <div class="info-row"><strong>Despachado por:</strong> ${esc(despachadoPor || 'Pendiente')}</div>
-        <div class="info-row"><strong>Fecha Despacho:</strong> ${esc(fmtDate(despachadoAt))}</div>
-      </div>
-      <div class="info-card">
-        <h4>Destino y Transporte</h4>
-        <div class="info-row"><strong>Bodega Destino:</strong> ${esc(destinoNombre)}</div>
-        <div class="info-row"><strong>Transportista / Chofer:</strong> ${esc(transportista || 'No asignado')}</div>
-        <div class="info-row"><strong>Placa / Vehículo:</strong> <span class="mono">${esc(vehiculoPlaca || '—')}</span></div>
-        <div class="info-row"><strong>Recibido por:</strong> ${esc(recibidoPor || 'Pendiente')} ${recibidoAt ? `(${esc(fmtDate(recibidoAt))})` : ''}</div>
-      </div>
-    </div>
-
-    <table>
-      <thead>
-        <tr>
-          <th class="ctr" style="width:34px;">#</th>
-          <th style="width:115px;">SKU</th>
-          <th>Descripción del Producto</th>
-          ${hasPartialOrReceived ? '<th class="num" style="width:74px;">Solicitado</th>' : ''}
-          <th class="num" style="width:74px;">Enviado</th>
-          ${hasPartialOrReceived ? '<th class="num" style="width:74px;">Recibido</th>' : ''}
-          ${hasPartialOrReceived ? '<th class="ctr" style="width:68px;">Dif.</th>' : ''}
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-      </tbody>
-    </table>
-
-    <div class="summary-bar">
-      <div><strong>Líneas de producto:</strong> ${safeItems.length}</div>
-      <div>
-        <strong>Total Enviado:</strong> <span class="mono">${totalSent} uds</span>
-        ${estado === 'RECIBIDO' ? `&nbsp; · &nbsp;<strong>Total Recibido:</strong> <span class="mono">${totalReceived} uds</span>` : ''}
-      </div>
-    </div>
-
-    ${observaciones ? `<div class="notes-box"><strong>Observaciones / Incidencias:</strong> ${esc(observaciones)}</div>` : ''}
-
-    <div class="sig-row">
-      <div class="sig-box">
-        <strong>Entregado por (Origen)</strong>
-        <span class="sig-sub">${esc(despachadoPor || origenNombre)}</span>
-      </div>
-      <div class="sig-box">
-        <strong>Transportista / Chofer</strong>
-        <span class="sig-sub">${esc(transportista || 'Nombre y Firma')}</span>
-      </div>
-      <div class="sig-box">
-        <strong>Recibido Conforme (Destino)</strong>
-        <span class="sig-sub">${esc(recibidoPor || destinoNombre)}</span>
-      </div>
+    <div class="footer-wrap">
+      <div class="footer-bar"></div>
+      <div class="page-foot">${esc(branding.companyName)} · ${isFiscalDte04 ? 'Nota de Remisión Electrónica (DTE-04)' : 'Comprobante de Traslado Interno'} · Página 1 de 1</div>
     </div>
   </div>
 </body>
@@ -3487,121 +3531,75 @@ export function buildTreasuryReceiptHtml(params: TreasuryReceiptPrintParams): st
 <head>
   <meta charset="UTF-8" />
   <title>${esc(titleBadge)} ${esc(correlative)}</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; color: #0f172a; background: #fff; font-size: 11px; line-height: 1.45; }
-    .doc { max-width: 820px; margin: 0 auto; padding: 24px 28px; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; border-bottom: 2px solid ${esc(accent)}; padding-bottom: 14px; margin-bottom: 16px; }
-    .brand { display: flex; align-items: center; gap: 12px; }
-    .brand img { max-height: 52px; max-width: 130px; object-fit: contain; }
-    .company-name { font-size: 17px; font-weight: 800; color: #0f172a; }
-    .company-sub { font-size: 10px; color: #475569; margin-top: 2px; }
-    .doc-box { text-align: right; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 14px; background: #f8fafc; min-width: 245px; }
-    .doc-badge { display: inline-block; background: ${esc(accent)}; color: #fff; font-size: 9px; font-weight: 800; letter-spacing: 0.06em; padding: 3px 8px; border-radius: 999px; margin-bottom: 5px; }
-    .doc-number { font-family: ui-monospace, Consolas, monospace; font-size: 15px; font-weight: 900; color: #0f172a; }
-    .doc-meta { font-size: 10px; color: #475569; margin-top: 2px; }
-    .amount-banner { display: flex; justify-content: space-between; align-items: center; background: #f8fafc; border: 1.5px solid ${esc(accent)}; border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; }
-    .amount-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.07em; color: #475569; font-weight: 800; }
-    .amount-value { font-family: ui-monospace, Consolas, monospace; font-size: 22px; font-weight: 900; color: ${esc(accent)}; }
-    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
-    .info-card { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 13px; background: #fff; }
-    .info-card h4 { font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: ${esc(accent)}; border-bottom: 1px solid #f1f5f9; padding-bottom: 4px; margin-bottom: 6px; }
-    .info-row { font-size: 10.5px; color: #1e293b; margin-bottom: 3px; }
-    .info-row strong { color: #475569; font-weight: 600; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
-    th { background: #f1f5f9; color: #334155; font-size: 9.5px; font-weight: 800; text-transform: uppercase; padding: 8px 9px; text-align: left; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; }
-    td { padding: 7px 9px; border-bottom: 1px solid #e2e8f0; color: #0f172a; font-size: 10.5px; }
-    .ctr { text-align: center; }
-    .num { text-align: right; }
-    .mono { font-family: ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
-    .notes-box { border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 8px; padding: 9px 12px; margin-bottom: 18px; font-size: 10.5px; color: #334155; }
-    .sig-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 42px; }
-    .sig-box { border-top: 1px solid #475569; padding-top: 6px; text-align: center; font-size: 9.5px; color: #334155; }
-    .sig-sub { display: block; font-size: 8.5px; color: #64748b; margin-top: 2px; }
-    @media print {
-      body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-      .doc { padding: 10px 14px; }
-    }
+  <style>${baseLetterStyles(accent, 'letter')}
+    .amount-banner { display: flex; justify-content: space-between; align-items: center; background: #f8fafc; border: 1.2px solid #334155; border-left: 4.5px solid ${esc(accent)}; border-radius: 9px; padding: 9px 14px; margin-bottom: 12px; }
+    .amount-label { font-size: 8.3px; text-transform: uppercase; letter-spacing: 0.5px; color: #475569; font-weight: 800; }
+    .amount-value { font-family: Consolas, monospace; font-size: 20px; font-weight: 900; color: ${esc(accent)}; }
+    .sig-row-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 28px; }
+    .sig-sub { display: block; font-size: 8px; color: #64748b; margin-top: 2px; }
   </style>
 </head>
 <body>
   <div class="doc">
-    <div class="header">
-      <div class="brand">
-        ${branding.showLogo && branding.logoUrl ? `<img src="${esc(branding.logoUrl)}" alt="Logo" />` : ''}
+    <div>
+      ${renderLetterHeader(branding, titleBadge, correlative, formattedDate, `<div class="doc-meta"><strong>Docs aplicados:</strong> ${(appliedDocs || []).length}</div>`)}
+
+      <div class="amount-banner">
         <div>
-          <div class="company-name">${esc(branding.companyName)}</div>
-          ${branding.razonSocial ? `<div class="company-sub">${esc(branding.razonSocial)}</div>` : ''}
-          ${branding.address ? `<div class="company-sub">${esc(branding.address)}</div>` : ''}
-          ${branding.nit || branding.nrc ? `<div class="company-sub">NIT: ${esc(branding.nit || '-')} · NRC: ${esc(branding.nrc || '-')}</div>` : ''}
+          <div class="amount-label">${esc(partyLabel)}</div>
+          <div style="font-size:13.5px;font-weight:900;color:#0f172a;margin-top:2px;">${esc(entityName)}</div>
+          ${entityNit ? `<div style="font-size:8.6px;color:#475569;">NIT / Doc: ${esc(entityNit)}</div>` : ''}
+        </div>
+        <div style="text-align:right;">
+          <div class="amount-label">${isReceipt ? 'Monto Total Recibido' : 'Monto Total Desembolsado'}</div>
+          <div class="amount-value">$${Number(totalAmount || 0).toFixed(2)}</div>
         </div>
       </div>
-      <div class="doc-box">
-        <div class="doc-badge">${esc(titleBadge)}</div>
-        <div class="doc-number">${esc(correlative)}</div>
-        <div class="doc-meta"><strong>Fecha y Hora:</strong> ${esc(formattedDate)}</div>
-        <div class="doc-meta"><strong>Documentos Aplicados:</strong> ${(appliedDocs || []).length}</div>
+
+      <div class="grid-2">
+        <div class="info-card">
+          <h4>DETALLE DE PAGO / TESORERÍA</h4>
+          <div class="info-row"><strong>Forma de Pago:</strong> ${esc(paymentMethod)}</div>
+          <div class="info-row"><strong>Cuenta / Caja:</strong> ${esc(bankAccountName || (paymentMethod.toLowerCase().includes('efectivo') ? 'Caja General' : 'Cuenta Principal'))}</div>
+          <div class="info-row"><strong>Referencia / Cheque / ID:</strong> <span class="mono">${esc(reference || 'N/A')}</span></div>
+        </div>
+        <div class="info-card">
+          <h4>AUDITORÍA Y CONTABILIDAD</h4>
+          <div class="info-row"><strong>Autorizado / Emitido por:</strong> ${esc(authorizedBy || 'Tesorería / Finanzas')}</div>
+          <div class="info-row"><strong>Asiento Contable:</strong> Partida Doble Automática</div>
+          <div class="info-row"><strong>Estado:</strong> Registrado y Conciliado ✓</div>
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th class="ctr" style="width:32px;">N°</th>
+            <th>Documento / Factura</th>
+            <th class="num">Saldo Anterior</th>
+            <th class="num">Monto Aplicado</th>
+            <th class="num">Saldo Nuevo</th>
+            <th class="ctr">Estado</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+
+      ${notes ? `<div class="notes-box"><strong>Concepto / Observaciones:</strong>\n${esc(notes)}</div>` : ''}
+
+      <div class="sig-row-3">
+        <div class="sig-line"><strong>Elaborado por</strong><span class="sig-sub">Tesorería / Finanzas</span></div>
+        <div class="sig-line"><strong>Autorizado por</strong><span class="sig-sub">${esc(authorizedBy || 'Gerencia')}</span></div>
+        <div class="sig-line"><strong>${isReceipt ? 'Entregado por (Cliente)' : 'Recibido Conforme (Proveedor)'}</strong><span class="sig-sub">${esc(entityName)}</span></div>
       </div>
     </div>
 
-    <div class="amount-banner">
-      <div>
-        <div class="amount-label">${esc(partyLabel)}</div>
-        <div style="font-size:15px;font-weight:800;color:#0f172a;margin-top:2px;">${esc(entityName)}</div>
-        ${entityNit ? `<div style="font-size:10px;color:#64748b;">NIT / Doc: ${esc(entityNit)}</div>` : ''}
-      </div>
-      <div style="text-align:right;">
-        <div class="amount-label">${isReceipt ? 'Monto Total Recibido' : 'Monto Total Desembolsado'}</div>
-        <div class="amount-value">$${Number(totalAmount || 0).toFixed(2)}</div>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="info-card">
-        <h4>Detalle de Pago / Tesorería</h4>
-        <div class="info-row"><strong>Forma de Pago:</strong> ${esc(paymentMethod)}</div>
-        <div class="info-row"><strong>Cuenta / Caja:</strong> ${esc(bankAccountName || (paymentMethod.toLowerCase().includes('efectivo') ? 'Caja General' : 'Cuenta Principal'))}</div>
-        <div class="info-row"><strong>Referencia / Cheque / ID:</strong> <span class="mono">${esc(reference || 'N/A')}</span></div>
-      </div>
-      <div class="info-card">
-        <h4>Auditoría y Contabilidad</h4>
-        <div class="info-row"><strong>Autorizado / Emitido por:</strong> ${esc(authorizedBy || 'Tesorería / Finanzas')}</div>
-        <div class="info-row"><strong>Asiento Contable:</strong> Partida Doble Automática</div>
-        <div class="info-row"><strong>Estado:</strong> Registrado y Conciliado ✓</div>
-      </div>
-    </div>
-
-    <table>
-      <thead>
-        <tr>
-          <th class="ctr" style="width:32px;">#</th>
-          <th>Documento / Factura</th>
-          <th class="num">Saldo Anterior</th>
-          <th class="num">Monto Aplicado</th>
-          <th class="num">Saldo Nuevo</th>
-          <th class="ctr">Estado</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-      </tbody>
-    </table>
-
-    ${notes ? `<div class="notes-box"><strong>Concepto / Observaciones:</strong> ${esc(notes)}</div>` : ''}
-
-    <div class="sig-row">
-      <div class="sig-box">
-        <strong>Elaborado por</strong>
-        <span class="sig-sub">Tesorería / Finanzas</span>
-      </div>
-      <div class="sig-box">
-        <strong>Autorizado por</strong>
-        <span class="sig-sub">${esc(authorizedBy || 'Gerencia')}</span>
-      </div>
-      <div class="sig-box">
-        <strong>${isReceipt ? 'Entregado por (Cliente)' : 'Recibido Conforme (Proveedor)'}</strong>
-        <span class="sig-sub">${esc(entityName)}</span>
-      </div>
+    <div class="footer-wrap">
+      <div class="footer-bar"></div>
+      <div class="letters-line">Valor en letras (USD): ${esc(amountToSpanishWordsGeneric(Number(totalAmount || 0)))}</div>
+      <div class="footer">${esc(branding.companyName)} · ${esc(titleBadge)} · Página 1 de 1</div>
     </div>
   </div>
 </body>

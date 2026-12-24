@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { supabase } from '@/supabase/client';
-import { fetchSystemAppUsers, isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
+import { fetchSystemAppUsers, getSafeOperatorLabel, isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
 import { useUser } from '@/supabase/use-user';
 import {
   buildPayrollSlipDocumentHtml,
@@ -569,7 +569,7 @@ export default function PayrollTab() {
         frequency: payrollFrequency,
         paymentAccount,
         processedAt: nowIso,
-        processedBy: user?.email || 'Administrador',
+        processedBy: getSafeOperatorLabel(user?.email, 'Administración'),
         journalId,
         status: 'PAGADA',
         totals: { ...currentPayrollTotals },

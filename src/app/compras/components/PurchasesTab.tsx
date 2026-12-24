@@ -1510,7 +1510,14 @@ export default function PurchasesTab({
     isSavingPurchaseRef.current = true;
     setLoading(true);
     try {
-      const selectedSup = suppliers.find(s => s.name === supplierName);
+      const cleanSupName = String(supplierName || '').trim();
+      const cleanSupKey = cleanSupName.toLowerCase();
+      const selectedSup = suppliers.find((s) => {
+        const sName = String(s.name || '').trim().toLowerCase();
+        const sComm = String((s as any).commercial_name || '').trim().toLowerCase();
+        return (sName && sName === cleanSupKey) || (sComm && sComm === cleanSupKey);
+      });
+      const resolvedSupplierName = selectedSup?.name || cleanSupName || null;
       const selectedWh = warehouses.find(w => w.name === warehouse);
 
       if (!selectedWh) {
@@ -1582,24 +1589,33 @@ export default function PurchasesTab({
 
       if (editingPurchaseId) {
         // ACTUALIZAR BORRADOR EXISTENTE
-        const { data: updatedPurch, error: purchErr } = await supabase
+        const updatePayload: any = {
+          supplier_id: selectedSup ? selectedSup.id : null,
+          supplier_name: resolvedSupplierName,
+          entered_by: enteredBy,
+          warehouse_id: selectedWh.id,
+          total: totalPurchase,
+          status: status,
+          payment_method: paymentMethod,
+          credit_days: paymentMethod === 'Credito' ? (parseInt(creditDays.toString()) || 0) : null,
+          payment_status: paymentMethod === 'Credito' && status === 'CERRADA' ? 'PENDIENTE' : (paymentMethod === 'Credito' ? null : 'PAGADO'),
+          document_type: docType,
+          document_number: fullDocumentNumber,
+          branch_id: activeBranchId || null
+        };
+        let { data: updatedPurch, error: purchErr } = await supabase
           .from('purchases')
-          .update({
-            supplier_id: selectedSup ? selectedSup.id : null,
-            entered_by: enteredBy,
-            warehouse_id: selectedWh.id,
-            total: totalPurchase,
-            status: status,
-            payment_method: paymentMethod,
-            credit_days: paymentMethod === 'Credito' ? (parseInt(creditDays.toString()) || 0) : null,
-            payment_status: paymentMethod === 'Credito' && status === 'CERRADA' ? 'PENDIENTE' : (paymentMethod === 'Credito' ? null : 'PAGADO'),
-            document_type: docType,
-            document_number: fullDocumentNumber,
-            branch_id: activeBranchId || null
-          })
+          .update(updatePayload)
           .eq('id', editingPurchaseId)
           .select()
           .single();
+
+        if (purchErr && (purchErr.code === 'PGRST204' || String(purchErr.message || '').includes('supplier_name'))) {
+          delete updatePayload.supplier_name;
+          const retry = await supabase.from('purchases').update(updatePayload).eq('id', editingPurchaseId).select().single();
+          updatedPurch = retry.data;
+          purchErr = retry.error;
+        }
 
         if (purchErr) throw purchErr;
         
@@ -1608,24 +1624,33 @@ export default function PurchasesTab({
         
       } else {
         // CREAR NUEVO
-        const { data: insertedPurch, error: purchErr } = await supabase
+        const insertPayload: any = {
+          order_id: pedidoId,
+          supplier_id: selectedSup ? selectedSup.id : null,
+          supplier_name: resolvedSupplierName,
+          entered_by: enteredBy,
+          warehouse_id: selectedWh.id,
+          total: totalPurchase,
+          status: status,
+          payment_method: paymentMethod,
+          credit_days: paymentMethod === 'Credito' ? (parseInt(creditDays.toString()) || 0) : null,
+          payment_status: paymentMethod === 'Credito' && status === 'CERRADA' ? 'PENDIENTE' : (paymentMethod === 'Credito' ? null : 'PAGADO'),
+          document_type: docType,
+          document_number: fullDocumentNumber,
+          branch_id: activeBranchId || null
+        };
+        let { data: insertedPurch, error: purchErr } = await supabase
           .from('purchases')
-          .insert({
-            order_id: pedidoId,
-            supplier_id: selectedSup ? selectedSup.id : null,
-            entered_by: enteredBy,
-            warehouse_id: selectedWh.id,
-            total: totalPurchase,
-            status: status,
-            payment_method: paymentMethod,
-            credit_days: paymentMethod === 'Credito' ? (parseInt(creditDays.toString()) || 0) : null,
-            payment_status: paymentMethod === 'Credito' && status === 'CERRADA' ? 'PENDIENTE' : (paymentMethod === 'Credito' ? null : 'PAGADO'),
-            document_type: docType,
-            document_number: fullDocumentNumber,
-            branch_id: activeBranchId || null
-          })
+          .insert(insertPayload)
           .select()
           .single();
+
+        if (purchErr && (purchErr.code === 'PGRST204' || String(purchErr.message || '').includes('supplier_name'))) {
+          delete insertPayload.supplier_name;
+          const retry = await supabase.from('purchases').insert(insertPayload).select().single();
+          insertedPurch = retry.data;
+          purchErr = retry.error;
+        }
 
         if (purchErr) throw purchErr;
         purchaseIdToUse = insertedPurch.id;

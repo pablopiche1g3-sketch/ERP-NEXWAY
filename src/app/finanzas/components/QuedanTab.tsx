@@ -33,6 +33,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { supabase } from '@/supabase/client';
 import { useUser } from '@/supabase/use-user';
+import { getSafeOperatorLabel } from '@/lib/session-operator';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -278,6 +279,7 @@ async function printOfficialQuedan(q: QuedanRecord, companyProfile: any) {
     )
     .join('');
 
+  const accent = companyProfile?.accentColor || companyProfile?.accent_color || '#1b365d';
   const html = `<!DOCTYPE html>
   <html lang="es">
   <head>
@@ -286,47 +288,48 @@ async function printOfficialQuedan(q: QuedanRecord, companyProfile: any) {
     <style>
       @page { size: letter portrait; margin: 9mm 10mm; }
       * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-      body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 0; font-size: 9.5px; line-height: 1.3; background: #fff; }
-      .slip-card { border: 1px solid #cbd5e1; border-radius: 13px; overflow: hidden; background: #fff; }
-      .hero { background: linear-gradient(135deg, #0f172a 0%, #312e81 65%, #4f46e5 100%); color: #fff; padding: 11px 15px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-      .hero-eyebrow { font-size: 7.8px; text-transform: uppercase; letter-spacing: 1.1px; color: #c7d2fe; font-weight: 800; }
-      .hero-title { font-size: 15px; font-weight: 900; margin: 1px 0; }
-      .brand-logo { max-height: 36px; max-width: 190px; object-fit: contain; display: block; margin-bottom: 3px; background: #fff; padding: 2px 6px; border-radius: 6px; }
-      .hero-sub { font-size: 8.5px; color: #e2e8f0; }
-      .hero-amt-box { background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.24); border-radius: 10px; padding: 7px 12px; text-align: right; min-width: 175px; }
-      .amt-lbl { font-size: 7.5px; text-transform: uppercase; color: #c7d2fe; font-weight: 800; letter-spacing: 0.6px; }
-      .amt-big { font-family: ui-monospace, Consolas, monospace; font-size: 16px; font-weight: 900; color: #fff; margin: 1px 0; }
-      .amt-star { font-family: ui-monospace, Consolas, monospace; font-size: 8px; color: #e0e7ff; }
+      body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; font-size: 9.5px; line-height: 1.35; background: #fff; }
+      .slip-card { border: 1.2px solid #334155; border-top: 3.5px solid ${accent}; border-radius: 9px; overflow: hidden; background: #fff; }
+      .hero { background: #f8fafc; border-bottom: 1.2px solid #cbd5e1; color: #0f172a; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+      .hero-eyebrow { font-size: 8px; text-transform: uppercase; letter-spacing: 0.8px; color: #475569; font-weight: 800; }
+      .hero-title { font-size: 15px; font-weight: 900; color: ${accent}; margin: 1px 0; text-transform: uppercase; }
+      .brand-logo { max-height: 38px; max-width: 175px; object-fit: contain; display: block; margin-bottom: 3px; }
+      .hero-sub { font-size: 8.4px; color: #475569; }
+      .hero-amt-box { background: ${accent}; border-radius: 8px; padding: 7px 12px; text-align: right; min-width: 175px; color: #fff; }
+      .amt-lbl { font-size: 7.5px; text-transform: uppercase; color: rgba(255,255,255,0.82); font-weight: 800; letter-spacing: 0.5px; }
+      .amt-big { font-family: Consolas, monospace; font-size: 16px; font-weight: 900; color: #fff; margin: 1px 0; }
+      .amt-star { font-family: Consolas, monospace; font-size: 8px; color: rgba(255,255,255,0.88); }
       .slip-body { padding: 10px 14px 11px 14px; }
       .meta-row { display: grid; grid-template-columns: 1.35fr 1fr; gap: 8px; margin-bottom: 8px; }
-      .info-tile { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 9px; padding: 7px 10px; }
-      .tile-lbl { font-size: 7.4px; font-weight: 800; text-transform: uppercase; color: #64748b; letter-spacing: 0.4px; margin-bottom: 3px; }
+      .info-tile { background: #fff; border: 1.1px solid #cbd5e1; border-top: 2.5px solid ${accent}; border-radius: 8px; padding: 7px 10px; }
+      .tile-lbl { font-size: 7.5px; font-weight: 900; text-transform: uppercase; color: #334155; letter-spacing: 0.4px; margin-bottom: 3px; }
       .tile-main { font-size: 11px; font-weight: 900; color: #0f172a; }
       .tile-sub { font-size: 8.3px; color: #475569; margin-top: 2px; }
       .pill-bar { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
-      .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 7.8px; font-weight: 800; font-family: ui-monospace, Consolas, monospace; }
-      .b-indigo { background: #e0e7ff; color: #3730a3; }
-      .b-slate { background: #e2e8f0; color: #334155; }
+      .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 7.8px; font-weight: 800; font-family: Consolas, monospace; }
+      .b-indigo { background: #e2e8f0; color: #0f172a; }
+      .b-slate { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
       .b-amber { background: #fef3c7; color: #92400e; }
       .b-emerald { background: #d1fae5; color: #065f46; }
       .clause-bar { font-size: 8.6px; font-weight: 700; color: #334155; margin-bottom: 5px; }
       .inv-list { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
-      .inv-pill { display: inline-flex; align-items: center; gap: 6px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px 8px; }
-      .inv-type { background: #4f46e5; color: #fff; font-size: 7.2px; font-weight: 900; padding: 1px 5px; border-radius: 4px; }
-      .inv-num { font-family: ui-monospace, Consolas, monospace; font-size: 8.8px; font-weight: 800; color: #0f172a; }
-      .inv-amt { font-family: ui-monospace, Consolas, monospace; font-size: 8.5px; font-weight: 800; color: #059669; }
+      .inv-pill { display: inline-flex; align-items: center; gap: 6px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 7px; padding: 4px 8px; }
+      .inv-type { background: ${accent}; color: #fff; font-size: 7.2px; font-weight: 900; padding: 1px 5px; border-radius: 4px; }
+      .inv-num { font-family: Consolas, monospace; font-size: 8.8px; font-weight: 800; color: #0f172a; }
+      .inv-amt { font-family: Consolas, monospace; font-size: 8.5px; font-weight: 800; color: #047857; }
       .sig-dual { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; margin-top: 10px; }
-      .sig-box { border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 8px; padding: 6px 10px; }
-      .sig-space { height: 22px; border-bottom: 1px dashed #94a3b8; margin-bottom: 3px; display: flex; align-items: flex-end; font-weight: 700; font-size: 9px; color: #0f172a; }
-      .sig-lbl { font-size: 7.8px; font-weight: 800; color: #64748b; text-transform: uppercase; }
+      .sig-box { border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 8px; padding: 6px 10px; }
+      .sig-space { height: 22px; border-bottom: 1px dashed #64748b; margin-bottom: 3px; display: flex; align-items: flex-end; font-weight: 700; font-size: 9px; color: #0f172a; }
+      .sig-lbl { font-size: 7.8px; font-weight: 800; color: #475569; text-transform: uppercase; }
       .cut-line { border-top: 1.5px dashed #94a3b8; margin: 13px 0; position: relative; text-align: center; }
       .cut-line span { background: #fff; padding: 0 10px; font-size: 7.8px; font-weight: 800; color: #64748b; position: relative; top: -6px; letter-spacing: 1px; }
-      .acct-head { background: #f1f5f9; border-bottom: 1px solid #cbd5e1; padding: 8px 14px; display: flex; justify-content: space-between; align-items: center; }
-      .acct-title { font-size: 11px; font-weight: 900; color: #0f172a; }
-      .acct-chip { display: inline-block; font-family: ui-monospace, Consolas, monospace; font-size: 8px; font-weight: 900; background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; padding: 1.5px 6px; border-radius: 6px; }
-      table.journal { width: 100%; border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; }
-      table.journal thead th { background: #0f172a; color: #f8fafc; padding: 4.5px 6px; font-size: 7.8px; text-transform: uppercase; letter-spacing: 0.4px; text-align: left; }
-      table.journal tbody td { padding: 4px 6px; border-bottom: 1px solid #f1f5f9; font-size: 8.6px; vertical-align: top; }
+      .acct-head { background: #f1f5f9; border-bottom: 1px solid #cbd5e1; padding: 7px 14px; display: flex; justify-content: space-between; align-items: center; }
+      .acct-title { font-size: 10.5px; font-weight: 900; color: #0f172a; text-transform: uppercase; }
+      .acct-chip { display: inline-block; font-family: Consolas, monospace; font-size: 8px; font-weight: 900; background: #f1f5f9; color: ${accent}; border: 1px solid #cbd5e1; padding: 1.5px 6px; border-radius: 5px; }
+      table.journal { width: 100%; border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; border: 1px solid #cbd5e1; }
+      table.journal thead th { background: ${accent}; color: #fff; padding: 5px 6px; font-size: 7.9px; text-transform: uppercase; letter-spacing: 0.4px; text-align: left; }
+      table.journal tbody td { padding: 4.5px 6px; border-bottom: 1px solid #e2e8f0; font-size: 8.6px; vertical-align: top; }
+      table.journal tbody tr:nth-child(even) td { background: #f8fafc; }
       .totals-row td { background: #eef2ff; border-top: 1.5px solid #6366f1; font-weight: 900; font-family: ui-monospace, Consolas, monospace; font-size: 9.2px; padding: 5px 6px; }
       .sig-triple { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
       .footer-mini { display: flex; justify-content: space-between; font-size: 7.5px; color: #94a3b8; margin-top: 6px; }
@@ -507,7 +510,7 @@ export default function QuedanTab() {
 
   useEffect(() => {
     if (user?.email && !receivedBy) {
-      setReceivedBy(user.email);
+      setReceivedBy(getSafeOperatorLabel(user.email, 'Tesorería / Administración'));
     }
   }, [user]);
 

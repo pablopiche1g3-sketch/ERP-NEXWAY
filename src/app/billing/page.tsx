@@ -78,7 +78,14 @@ import {
   checkDteInvalidationDeadline,
   registerDteReturnEvent,
 } from '@/lib/hacienda-tax-2026';
-import { fetchSystemAppUsers } from '@/lib/session-operator';
+import {
+  fetchSystemAppUsers,
+  getSafeOperatorLabel,
+  isPlatformOwnerHiddenEmail,
+  resolveCatalogItemNames,
+  sanitizeVisibleEmail,
+} from '@/lib/session-operator';
+import { callQuoteActionApi, verifyRolePinClient } from '@/lib/quotes-crm-unified';
 import {
   loadProductFractionRules,
   ProductFractionRule,
@@ -446,27 +453,35 @@ export default function BillingPage() {
             .from('sales_items')
             .select('*')
             .in('sale_id', saleIds);
+          const catalogLookup = await resolveCatalogItemNames(
+            dbItems || [],
+            masterCatalog.length > 0 ? masterCatalog : inventory
+          );
           const itemsBySale: Record<string, any[]> = {};
           (dbItems || []).forEach((it: any) => {
             if (!itemsBySale[it.sale_id]) itemsBySale[it.sale_id] = [];
+            const skuKey = String(it.sku || '').trim().toUpperCase();
             itemsBySale[it.sale_id].push({
               id: it.id,
               sku: it.sku,
-              name: it.sku,
+              name: catalogLookup.get(skuKey) || it.product_name || it.name || it.sku,
               price: Number(it.price) || 0,
               quantity: Number(it.quantity) || 0
             });
           });
-          legacyPreFacturas = preSales.map((pf: any) => ({
-            id: pf.id,
-            quote_number: pf.correlative || `PRE-${String(pf.id).slice(0, 6).toUpperCase()}`,
-            customer_name: pf.customer_name || 'Consumidor Final',
-            total: Number(pf.total) || 0,
-            status: 'PENDIENTE',
-            created_at: pf.created_at,
-            items: itemsBySale[pf.id] || [],
-            isPreFacturaSale: true
-          }));
+          legacyPreFacturas = preSales.map((pf: any) => {
+            const matchedCust = pf.customer_id ? customers.find((c: any) => c.id === pf.customer_id) : null;
+            return {
+              id: pf.id,
+              quote_number: pf.correlative || `PRE-${String(pf.id).slice(0, 6).toUpperCase()}`,
+              customer_name: pf.customer_name || matchedCust?.name || 'Consumidor Final',
+              total: Number(pf.total) || 0,
+              status: 'PENDIENTE',
+              created_at: pf.created_at,
+              items: itemsBySale[pf.id] || [],
+              isPreFacturaSale: true
+            };
+          });
         }
       } catch {}
 
@@ -501,30 +516,37 @@ export default function BillingPage() {
             .from('sales_items')
             .select('*')
             .in('sale_id', saleIds);
-          
+          const catalogLookup = await resolveCatalogItemNames(
+            dbItems || [],
+            masterCatalog.length > 0 ? masterCatalog : inventory
+          );
           (dbItems || []).forEach(it => {
             if (!itemsBySale[it.sale_id]) itemsBySale[it.sale_id] = [];
+            const skuKey = String(it.sku || '').trim().toUpperCase();
             itemsBySale[it.sale_id].push({
               id: it.id,
               sku: it.sku,
-              name: it.sku,
+              name: catalogLookup.get(skuKey) || it.product_name || it.name || it.sku,
               price: Number(it.price) || 0,
               quantity: Number(it.quantity) || 0
             });
           });
         }
 
-        remoteDrafts = preFacturas.map(pf => ({
-          id: pf.id,
-          quote_number: pf.correlative,
-          customer_name: pf.customer_name || 'Consumidor Final',
-          total: Number(pf.total) || 0,
-          created_at: pf.created_at,
-          seller_email: pf.seller_email,
-          station_name: pf.station_name,
-          items: itemsBySale[pf.id] || [],
-          isPreFactura: true
-        }));
+        remoteDrafts = preFacturas.map(pf => {
+          const matchedCust = pf.customer_id ? customers.find((c: any) => c.id === pf.customer_id) : null;
+          return {
+            id: pf.id,
+            quote_number: pf.correlative,
+            customer_name: pf.customer_name || matchedCust?.name || 'Consumidor Final',
+            total: Number(pf.total) || 0,
+            created_at: pf.created_at,
+            seller_email: pf.seller_email,
+            station_name: pf.station_name,
+            items: itemsBySale[pf.id] || [],
+            isPreFactura: true
+          };
+        });
       }
     } catch (e) {
       console.error('Error fetching remote prefacturas:', e);
@@ -642,24 +664,64 @@ export default function BillingPage() {
       return false;
     }
 
+    // Verificar vigencia de la cotización antes de facturar en Caja POS
+    let finalItemsForCart = normalizedItems;
+    if (quote.fecha_vigencia && new Date(quote.fecha_vigencia).getTime() < Date.now()) {
+      const keepExpired =
+        typeof window !== 'undefined' &&
+        window.confirm(
+          `Esta cotización venció el ${String(quote.fecha_vigencia).slice(0, 10)}.\n\n• Aceptar: Ingresar PIN de Encargado/Gerencia para respetar precios vencidos.\n• Cancelar: Actualizar automáticamente a precios vigentes actuales.`
+        );
+      if (keepExpired) {
+        const pin = typeof window !== 'undefined' ? window.prompt('Ingresa PIN de Encargado / Gerencia para respetar cotización vencida:') : '';
+        if (!pin || pin.trim().length < 4) {
+          toast({ variant: 'destructive', title: 'Autorización cancelada', description: 'Se requiere PIN de Encargado para facturar una cotización vencida.' });
+          return false;
+        }
+        const check = await verifyRolePinClient({ pin, requireSupervisorOnly: true });
+        if (!check.valid) {
+          toast({ variant: 'destructive', title: 'PIN de Encargado inválido', description: check.error || 'No se autorizó respetar los precios vencidos.' });
+          return false;
+        }
+        toast({ title: 'Vigencia vencida autorizada ✓', description: `Aprobado por ${check.authorizedByName}` });
+      } else {
+        const activeCat = masterCatalog.length > 0 ? masterCatalog : inventory;
+        const priceBySku = new Map<string, number>();
+        activeCat.forEach((p: any) => {
+          if (p?.sku) priceBySku.set(String(p.sku).trim().toUpperCase(), Number(p.price || 0));
+        });
+        finalItemsForCart = normalizedItems.map((it: any) => {
+          const livePrice = priceBySku.get(String(it.sku || '').trim().toUpperCase());
+          return livePrice && livePrice > 0 ? { ...it, price: livePrice, originalPrice: livePrice } : it;
+        });
+        toast({ title: 'Precios actualizados a tarifa vigente', description: 'La cotización vencida fue recalculada con los precios actuales del catálogo.' });
+      }
+    }
+
     // Verificar en Supabase que todos los SKUs no-servicio existan con stock disponible
     try {
-      const skus = Array.from(new Set(normalizedItems.map((i: any) => String(i.sku || '').trim()).filter(Boolean)));
+      const skus = Array.from(new Set(finalItemsForCart.map((i: any) => String(i.sku || '').trim()).filter(Boolean)));
       if (skus.length > 0) {
-        const { data: invRows } = await supabase
-          .from('inventory_stock')
-          .select('sku, quantity, is_service')
-          .in('sku', skus);
+        const [{ data: invRows }, { data: catRows }] = await Promise.all([
+          supabase.from('inventory_stock').select('sku, quantity').in('sku', skus),
+          supabase.from('inventory').select('sku, is_service').in('sku', skus),
+        ]);
+        const serviceSet = new Set<string>(
+          (catRows || []).filter((c: any) => Boolean(c.is_service)).map((c: any) => String(c.sku || '').trim().toUpperCase())
+        );
         const bySku = new Map<string, { qty: number; isService: boolean }>();
         (invRows || []).forEach((r: any) => {
           const k = String(r.sku || '').trim().toUpperCase();
           const prev = bySku.get(k);
           bySku.set(k, {
             qty: (prev?.qty || 0) + (Number(r.quantity) || 0),
-            isService: Boolean(prev?.isService || r.is_service),
+            isService: serviceSet.has(k),
           });
         });
-        const noStockItems = normalizedItems.filter((it: any) => {
+        serviceSet.forEach((k) => {
+          if (!bySku.has(k)) bySku.set(k, { qty: 0, isService: true });
+        });
+        const noStockItems = finalItemsForCart.filter((it: any) => {
           const st = bySku.get(String(it.sku || '').trim().toUpperCase());
           const needed = Number(it.quantity || 1) * Number(it.fractionFactor || 1);
           return !st || (!st.isService && st.qty < needed);
@@ -675,7 +737,7 @@ export default function BillingPage() {
       }
     } catch {}
 
-    setCart(normalizedItems);
+    setCart(finalItemsForCart);
     const qCustName = (quote.customer_name || '').trim();
     setCustomerName(qCustName);
     if (qCustName && customers?.length > 0) {
@@ -2533,7 +2595,7 @@ export default function BillingPage() {
   // Inicializar cajero saliente al abrir diálogo de cierre
   useEffect(() => {
     if (isDayClosingConfirmOpen) {
-      if (user?.email) {
+      if (user?.email && !isPlatformOwnerHiddenEmail(user.email)) {
         setOutgoingCashierEmail(user.email);
       } else if (appUsersList.length > 0) {
         setOutgoingCashierEmail(appUsersList[0].email);
@@ -2927,15 +2989,44 @@ export default function BillingPage() {
       if (error) throw error;
 
       const items = itemsData || [];
+      const catalogLookup = await resolveCatalogItemNames(
+        items,
+        masterCatalog.length > 0 ? masterCatalog : inventory
+      );
 
-      const mappedItems = items.map((item: any, idx: number) => ({
-        ...item,
-        id: item.id || item.sku || `item-${idx}`,
-        name: item.name || 'Producto General'
-      }));
+      const mappedItems = items.map((item: any, idx: number) => {
+        const skuKey = String(item.sku || '').trim().toUpperCase();
+        const resolvedName =
+          catalogLookup.get(skuKey) ||
+          item.product_name ||
+          item.description ||
+          (item.name && item.name !== 'Producto General' ? item.name : '') ||
+          item.sku ||
+          'Ítem sin descripción';
+        return {
+          ...item,
+          id: item.id || item.sku || `item-${idx}`,
+          name: resolvedName
+        };
+      });
+
+      const matchedCust =
+        (sale.customerId ? customers?.find((c: any) => c.id === sale.customerId) : null) ||
+        customers?.find((c: any) => c.name?.toLowerCase() === (sale.customer || sale.customerName || '').toLowerCase());
 
       setSelectedSaleDetails({
         ...sale,
+        customer:
+          (sale.customer && sale.customer !== 'Consumidor Final' ? sale.customer : '') ||
+          matchedCust?.name ||
+          sale.customer ||
+          'Consumidor Final',
+        customerEmail: sanitizeVisibleEmail(sale.customerEmail || matchedCust?.email),
+        customerNit: matchedCust?.nit || sale.customerNit || sale.nit,
+        customerNrc: matchedCust?.nrc || sale.customerNrc || sale.nrc,
+        customerGiro: matchedCust?.giro || sale.customerGiro,
+        customerAddress: matchedCust?.address || sale.customerAddress,
+        customerPhone: matchedCust?.phone || sale.customerPhone,
         total: parseFloat(sale.total) || 0,
         items: mappedItems
       });
@@ -2954,23 +3045,24 @@ export default function BillingPage() {
 
   const handleOpenEmailSimulatorForSale = async (sale: any) => {
     try {
+      const activeCatalog = masterCatalog.length > 0 ? masterCatalog : inventory;
       let saleItems = sale.items || [];
       if (!saleItems || saleItems.length === 0) {
         const { data: itemsData } = await supabase
           .from('sales_items')
           .select('*')
           .eq('sale_id', sale.id);
-        saleItems = (itemsData || []).map((item: any) => {
-          const matchedInv = (inventory || []).find(
-            (p: any) => p.sku && item.sku && String(p.sku).toLowerCase() === String(item.sku).toLowerCase()
-          );
+        const rawItems = itemsData || [];
+        const catalogLookup = await resolveCatalogItemNames(rawItems, activeCatalog);
+        saleItems = rawItems.map((item: any) => {
+          const skuKey = String(item.sku || '').trim().toUpperCase();
           const resolvedName =
+            catalogLookup.get(skuKey) ||
             item.product_name ||
             item.description ||
-            (item.name && item.name !== 'Producto Facturado' ? item.name : '') ||
-            matchedInv?.name ||
+            (item.name && item.name !== 'Producto Facturado' && item.name !== 'Producto General' ? item.name : '') ||
             item.sku ||
-            'Producto Facturado';
+            'Ítem facturado';
           return {
             sku: item.sku || 'ITEM',
             name: resolvedName,
@@ -2979,33 +3071,38 @@ export default function BillingPage() {
           };
         });
       } else {
+        const catalogLookup = await resolveCatalogItemNames(saleItems, activeCatalog);
         saleItems = saleItems.map((item: any) => {
-          const matchedInv = (inventory || []).find(
-            (p: any) => p.sku && item.sku && String(p.sku).toLowerCase() === String(item.sku).toLowerCase()
-          );
+          const skuKey = String(item.sku || '').trim().toUpperCase();
           return {
             ...item,
             name:
+              catalogLookup.get(skuKey) ||
               item.product_name ||
               item.description ||
-              (item.name && item.name !== 'Producto Facturado' ? item.name : '') ||
-              matchedInv?.name ||
+              (item.name && item.name !== 'Producto Facturado' && item.name !== 'Producto General' ? item.name : '') ||
               item.sku ||
-              'Producto Facturado',
+              'Ítem facturado',
           };
         });
       }
       if (saleItems.length === 0) {
-        saleItems = [{ sku: 'GEN-01', name: 'Productos Varios según Factura', quantity: 1, price: parseFloat(sale.total) || 0 }];
+        saleItems = [{ sku: sale.correlative || 'DOC', name: `Detalle de ${sale.docType === 'CCF' ? 'Crédito Fiscal' : 'Factura'} ${sale.correlative || ''}`.trim(), quantity: 1, price: parseFloat(sale.total) || 0 }];
       }
 
-      const matchedCustomer = customers?.find((c: any) => c.name?.toLowerCase() === (sale.customer || sale.customerName || '').toLowerCase());
+      const matchedCustomer =
+        (sale.customerId ? customers?.find((c: any) => c.id === sale.customerId) : null) ||
+        customers?.find((c: any) => c.name?.toLowerCase() === (sale.customer || sale.customerName || '').toLowerCase());
 
       setEmailSimSaleData({
         correlative: sale.correlative || 'DTE-01-0001',
         docType: sale.docType || 'CF',
-        customerName: sale.customer || sale.customerName || 'Consumidor Final',
-        customerEmail: sale.customerEmail || matchedCustomer?.email || cashConfig?.catchAllEmail || 'cliente@empresa.com.sv',
+        customerName:
+          (sale.customer && sale.customer !== 'Consumidor Final' ? sale.customer : '') ||
+          matchedCustomer?.name ||
+          sale.customerName ||
+          'Consumidor Final',
+        customerEmail: sanitizeVisibleEmail(sale.customerEmail || matchedCustomer?.email),
         customerNit: matchedCustomer?.nit || sale.nit,
         customerNrc: matchedCustomer?.nrc || sale.nrc,
         total: parseFloat(sale.total) || 0,
@@ -3033,14 +3130,21 @@ export default function BillingPage() {
         return;
       }
 
-      const newCart = itemsData.map((it: any, idx: number) => ({
-        id: it.id || it.sku || `dup-${Date.now()}-${idx}`,
-        sku: it.sku || 'S/N',
-        name: it.name || 'Producto',
-        price: parseFloat(it.price) || 0,
-        quantity: parseFloat(it.quantity) || 1,
-        taxType: it.taxType || 'gravado'
-      }));
+      const catalogLookup = await resolveCatalogItemNames(
+        itemsData,
+        masterCatalog.length > 0 ? masterCatalog : inventory
+      );
+      const newCart = itemsData.map((it: any, idx: number) => {
+        const skuKey = String(it.sku || '').trim().toUpperCase();
+        return {
+          id: it.id || it.sku || `dup-${Date.now()}-${idx}`,
+          sku: it.sku || 'S/N',
+          name: catalogLookup.get(skuKey) || it.product_name || it.name || it.sku || 'Producto',
+          price: parseFloat(it.price) || 0,
+          quantity: parseFloat(it.quantity) || 1,
+          taxType: it.taxType || 'gravado'
+        };
+      });
 
       setCart(newCart);
       setActiveTab('facturacion');
@@ -3070,14 +3174,21 @@ export default function BillingPage() {
         return;
       }
 
-      const newCart = itemsData.map((it: any, idx: number) => ({
-        id: it.id || it.sku || `reissue-${Date.now()}-${idx}`,
-        sku: it.sku || 'S/N',
-        name: it.name || 'Producto',
-        price: parseFloat(it.price) || 0,
-        quantity: parseFloat(it.quantity) || 1,
-        taxType: it.taxType || 'gravado'
-      }));
+      const catalogLookup = await resolveCatalogItemNames(
+        itemsData,
+        masterCatalog.length > 0 ? masterCatalog : inventory
+      );
+      const newCart = itemsData.map((it: any, idx: number) => {
+        const skuKey = String(it.sku || '').trim().toUpperCase();
+        return {
+          id: it.id || it.sku || `reissue-${Date.now()}-${idx}`,
+          sku: it.sku || 'S/N',
+          name: catalogLookup.get(skuKey) || it.product_name || it.name || it.sku || 'Producto',
+          price: parseFloat(it.price) || 0,
+          quantity: parseFloat(it.quantity) || 1,
+          taxType: it.taxType || 'gravado'
+        };
+      });
 
       setCart(newCart);
       if (sale.docType) setDocType(sale.docType);
@@ -3202,18 +3313,25 @@ export default function BillingPage() {
       setWarehouses(whData);
 
       const salesData = salesRes.data || [];
-      setSalesAll(salesData.map(s => ({
-        id: s.id,
-        correlative: s.correlative,
-        docType: s.doc_type,
-        customerId: s.customer_id,
-        total: parseFloat(s.total) || 0,
-        status: s.status,
-        timestamp: s.created_at,
-        paymentMethod: s.payment_method || 'Efectivo',
-        paymentDetails: s.payment_details || combinedPayMeta[s.correlative] || null,
-        customer: s.customer_name || 'Consumidor Final'
-      })));
+      const customerById = new Map<string, any>();
+      enrichedCustomers.forEach((c: any) => {
+        if (c?.id) customerById.set(c.id, c);
+      });
+      setSalesAll(salesData.map(s => {
+        const matchedCust = s.customer_id ? customerById.get(s.customer_id) : null;
+        return {
+          id: s.id,
+          correlative: s.correlative,
+          docType: s.doc_type,
+          customerId: s.customer_id,
+          total: parseFloat(s.total) || 0,
+          status: s.status,
+          timestamp: s.created_at,
+          paymentMethod: s.payment_method || 'Efectivo',
+          paymentDetails: s.payment_details || combinedPayMeta[s.correlative] || null,
+          customer: s.customer_name || matchedCust?.name || 'Consumidor Final'
+        };
+      }));
 
       const closingsData = closingsRes.data || [];
       setPastDailyClosings(closingsData);
@@ -4840,11 +4958,11 @@ export default function BillingPage() {
                 distrito: selectedCust.distrito,
                 address: selectedCust.address,
                 phone: selectedCust.phone,
-                email: customerEmail || selectedCust.email,
+                email: sanitizeVisibleEmail(customerEmail || selectedCust.email),
               }
             : {
                 name: customerName || 'Consumidor Final',
-                email: customerEmail || cashConfig?.catchAllEmail || 'cliente@correo.sv',
+                email: sanitizeVisibleEmail(customerEmail),
               },
           ambiente: '00',
           contingency: {
@@ -4874,7 +4992,7 @@ export default function BillingPage() {
             originalPrice: (i as any).originalPrice || i.price,
             quantity: Number(i.quantity) || 1
           })),
-          sellerEmail: selectedSellerEmail || user?.email || null,
+          sellerEmail: sanitizeVisibleEmail(selectedSellerEmail || user?.email) || null,
           stationName: activeStation?.name || null,
           branchId: activeBranchId || null,
           warehouseId: deductWh?.id || null,
@@ -4940,7 +5058,7 @@ export default function BillingPage() {
           creditDays: paymentMethod === 'Credito' || splitCreditVal > 0 ? (parseInt(posCreditDays) || 30) : undefined,
           creditAmount: paymentMethod === 'Credito' ? totalCart : (paymentMethod === 'Mixto' ? splitCreditVal : 0),
           customerName: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
-          customerEmail: customerEmail || selectedCustomer?.email || cashConfig?.catchAllEmail || '',
+          customerEmail: sanitizeVisibleEmail(customerEmail || selectedCustomer?.email),
           customerNit: selectedCustomer?.nit,
           customerNrc: selectedCustomer?.nrc,
           customerGiro: selectedCustomer?.giro,
@@ -4984,7 +5102,7 @@ export default function BillingPage() {
           payment_method: paymentMethod,
           payment_details: paymentDetails,
           customer_name: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
-          seller_email: selectedSellerEmail || user?.email || null,
+          seller_email: sanitizeVisibleEmail(selectedSellerEmail || user?.email) || null,
           station_name: activeStation?.name || null,
           branch_id: activeBranchId || null
         };
@@ -5019,7 +5137,7 @@ export default function BillingPage() {
           payment_method: paymentMethod,
           payment_details: paymentDetails,
           customer_name: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
-          seller_email: selectedSellerEmail || user?.email || null,
+          seller_email: sanitizeVisibleEmail(selectedSellerEmail || user?.email) || null,
           station_name: activeStation?.name || null,
           branch_id: activeBranchId || null
         };
@@ -5165,12 +5283,20 @@ export default function BillingPage() {
         }
       }
 
-      // Marcar cotización / pre-factura como FACTURADA si se usó una
+      // Marcar cotización / pre-factura como FACTURADA con traza CRM unificada
       if (selectedQuoteId) {
-        await supabase
-          .from('quotations')
-          .update({ status: 'FACTURADA' })
-          .eq('id', selectedQuoteId);
+        try {
+          await callQuoteActionApi({
+            action: 'MARK_INVOICED',
+            quoteId: selectedQuoteId,
+            converted_invoice_id: correlative,
+          });
+        } catch {
+          await supabase
+            .from('quotations')
+            .update({ status: 'FACTURADA' })
+            .eq('id', selectedQuoteId);
+        }
         setSelectedQuoteId(null);
         fetchQuotations();
       }
@@ -5293,11 +5419,11 @@ export default function BillingPage() {
                   distrito: selectedCust.distrito,
                   address: selectedCust.address,
                   phone: selectedCust.phone,
-                  email: customerEmail || selectedCust.email,
+                  email: sanitizeVisibleEmail(customerEmail || selectedCust.email),
                 }
               : {
                   name: customerName || 'Consumidor Final',
-                  email: customerEmail || cashConfig?.catchAllEmail || 'cliente@correo.sv',
+                  email: sanitizeVisibleEmail(customerEmail),
                 },
             company: companyCfgRes?.data?.value || null,
             ambiente: mhConfig.ambiente,
@@ -5962,7 +6088,7 @@ export default function BillingPage() {
       const closingDateStr = activeShiftDateIso;
       const salesReportedAmt = Number(reportedSalesAmount) || (systemCashSales + systemCardSales + systemTransferSales + systemCheckSales + systemCreditSales);
 
-      const outgoingUser = outgoingCashierEmail || user?.email || 'Admin';
+      const outgoingUser = getSafeOperatorLabel(outgoingCashierEmail || user?.email, 'Administración');
       const incomingUser = !incomingCashierEmail || incomingCashierEmail === 'SIN_RELEVO' ? 'Cierre de Día' : incomingCashierEmail;
       const diffLabel =
         Math.abs(cashDifference) < 0.01
@@ -6604,7 +6730,7 @@ export default function BillingPage() {
       dateStr: new Date().toLocaleString('es-SV'),
       dateFrom: todayIso,
       dateTo: todayIso,
-      outgoingCashier: outgoingCashierEmail || user?.email || 'Cajero POS',
+      outgoingCashier: getSafeOperatorLabel(outgoingCashierEmail || user?.email, 'Cajero POS'),
       incomingCashier: incomingCashierEmail && incomingCashierEmail !== 'SIN_RELEVO' ? incomingCashierEmail : undefined,
       salesCash: systemCashSales || 0,
       salesCard: systemCardSales || 0,
@@ -9709,85 +9835,41 @@ export default function BillingPage() {
                     <div className="flex items-center gap-2">
                     <Button 
                       className="rounded-xl h-10 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white"
-                      onClick={() => {
-                        const printWindow = window.open('', '_blank');
-                        if (printWindow && selectedSaleDetails) {
-                          const correlative = selectedSaleDetails.correlative || 'N/A';
-                          const customer = selectedSaleDetails.customer || 'Consumidor Final';
-                          const docType = selectedSaleDetails.docType === 'CF' ? 'Factura CF' : 'Crédito Fiscal';
-                          const paymentMethod = selectedSaleDetails.paymentMethod || 'Efectivo';
-                          const totalAmt = (selectedSaleDetails.total || 0).toFixed(2);
-                          
-                          let timestampStr = 'N/A';
-                          try {
-                            if (selectedSaleDetails.timestamp) {
-                              timestampStr = new Date(selectedSaleDetails.timestamp).toLocaleString();
-                            } else {
-                              timestampStr = new Date().toLocaleString();
-                            }
-                          } catch (e) {
-                            timestampStr = new Date().toLocaleString();
-                          }
-
-                          printWindow.document.write(`
-                            <html>
-                              <head>
-                                <title>NexWay - Factura ${correlative}</title>
-                                <style>
-                                  body { font-family: system-ui, sans-serif; padding: 40px; color: #333; }
-                                  .header { border-bottom: 2px solid #3f51b5; padding-bottom: 20px; margin-bottom: 20px; }
-                                  .title { font-size: 24px; font-weight: bold; margin: 0; }
-                                  .meta { display: grid; grid-template-cols: 1fr 1fr; gap: 15px; margin-bottom: 30px; background: #f5f5f5; padding: 15px; border-radius: 10px; }
-                                  table { width: 100%; border-collapse: collapse; margin-bottom: 30px; }
-                                  th, td { text-align: left; padding: 10px; border-bottom: 1px solid #ddd; }
-                                  th { background: #f0f0f0; font-size: 12px; text-transform: uppercase; }
-                                  .total { text-align: right; font-size: 20px; font-weight: bold; color: #3f51b5; padding: 15px; background: #e8eaf6; border-radius: 10px; }
-                                </style>
-                              </head>
-                              <body>
-                                <div class="header">
-                                  <p class="title">NexWay ERP - Comprobante de Venta</p>
-                                  <p style="font-family:monospace; margin:5px 0 0 0;">Correlativo: ${correlative}</p>
-                                </div>
-                                <div class="meta">
-                                  <div><strong>Cliente:</strong> ${customer}</div>
-                                  <div><strong>Fecha:</strong> ${timestampStr}</div>
-                                  <div><strong>Forma de Pago:</strong> ${paymentMethod}</div>
-                                  <div><strong>Documento:</strong> ${docType}</div>
-                                </div>
-                                <table>
-                                  <thead>
-                                    <tr>
-                                      <th>Producto</th>
-                                      <th>Cant.</th>
-                                      <th>P. Unitario</th>
-                                      <th style="text-align: right;">Subtotal</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    ${(selectedSaleDetails.items || []).map((item: any) => `
-                                      <tr>
-                                        <td>${item.name || 'Producto General'}<br><small style="font-family:monospace; color:#666">${item.sku}</small></td>
-                                        <td>${item.quantity || 0}</td>
-                                        <td>$${(parseFloat(item.price) || 0).toFixed(2)}</td>
-                                        <td style="text-align: right; font-weight:bold;">$${((parseFloat(item.price) || 0) * (item.quantity || 0)).toFixed(2)}</td>
-                                      </tr>
-                                    `).join('')}
-                                  </tbody>
-                                </table>
-                                <div class="total">
-                                  Total a Pagar: $${totalAmt}
-                                </div>
-                                <script>
-                                  window.onload = function() {
-                                    window.print();
-                                    setTimeout(function() { window.close(); }, 500);
-                                  }
-                                </script>
-                              </body>
-                            </html>
-                          `);
-                          printWindow.document.close();
+                      onClick={async () => {
+                        if (!selectedSaleDetails) return;
+                        try {
+                          const branding = await loadPrintBranding('billing');
+                          const html = buildInvoiceDocumentHtml({
+                            branding,
+                            paperSize: 'letter',
+                            correlative: selectedSaleDetails.correlative || 'N/A',
+                            docType: selectedSaleDetails.docType || 'CF',
+                            customerName: selectedSaleDetails.customer || 'Consumidor Final',
+                            customerNit: selectedSaleDetails.customerNit,
+                            customerNrc: selectedSaleDetails.customerNrc,
+                            customerGiro: selectedSaleDetails.customerGiro,
+                            customerAddress: selectedSaleDetails.customerAddress,
+                            customerPhone: selectedSaleDetails.customerPhone,
+                            customerEmail: sanitizeVisibleEmail(selectedSaleDetails.customerEmail) || undefined,
+                            paymentMethod: selectedSaleDetails.paymentMethod || 'Efectivo',
+                            total: Number(selectedSaleDetails.total) || 0,
+                            dateStr: selectedSaleDetails.timestamp
+                              ? new Date(selectedSaleDetails.timestamp).toLocaleString('es-SV')
+                              : new Date().toLocaleString('es-SV'),
+                            items: (selectedSaleDetails.items || []).map((item: any) => ({
+                              sku: item.sku || '',
+                              name: item.name || item.sku || 'Ítem',
+                              quantity: Number(item.quantity) || 0,
+                              price: parseFloat(item.price) || 0,
+                            })),
+                          });
+                          printHtmlDocument(html, `Factura_${selectedSaleDetails.correlative || 'Venta'}`);
+                        } catch (err: any) {
+                          toast({
+                            variant: 'destructive',
+                            title: 'Error al imprimir',
+                            description: err?.message || 'No se pudo generar el documento oficial.',
+                          });
                         }
                       }}
                     >
@@ -11347,7 +11429,7 @@ export default function BillingPage() {
         <div className="text-center space-y-2 border-b pb-8">
            <h1 className="text-3xl font-black uppercase tracking-tighter">NexWay ERP - Reporte de Arqueo</h1>
            <p className="text-sm font-bold">Fecha de Cierre: {new Date().toLocaleDateString()} - {new Date().toLocaleTimeString()}</p>
-           <p className="text-xs italic">Cajero Responsable: {user?.email || 'Admin'}</p>
+           <p className="text-xs italic">Cajero Responsable: {getSafeOperatorLabel(user?.email, 'Administración')}</p>
         </div>
 
         <div className="grid grid-cols-2 gap-8">
@@ -11517,7 +11599,7 @@ export default function BillingPage() {
         <div className="grid grid-cols-2 gap-16 pt-16 border-t border-gray-300">
            <div className="border-t border-black text-center pt-3">
               <p className="text-sm font-black uppercase">Visto Bueno del Cajero</p>
-              <p className="text-xs font-bold text-gray-700">{user?.email || selectedSellerEmail || 'Cajero POS'}</p>
+              <p className="text-xs font-bold text-gray-700">{getSafeOperatorLabel(user?.email || selectedSellerEmail, 'Cajero POS')}</p>
               <p className="text-[10px] text-gray-500 italic mt-0.5">{cashierVistoBueno ? '✓ Conformidad Otorgada Digitalmente' : 'Pendiente de firma'}</p>
            </div>
            <div className="border-t border-black text-center pt-3">

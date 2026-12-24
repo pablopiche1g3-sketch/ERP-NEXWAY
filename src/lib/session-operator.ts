@@ -13,6 +13,96 @@ export function isPlatformOwnerHiddenEmail(email?: string | null): boolean {
   return PLATFORM_OWNER_HIDDEN_EMAILS.has(email.toLowerCase().trim());
 }
 
+/**
+ * Devuelve un correo seguro para mostrar en documentos/UI (oculta el correo del propietario de la plataforma).
+ */
+export function sanitizeVisibleEmail(email?: string | null): string {
+  const clean = String(email || '').trim();
+  if (!clean || isPlatformOwnerHiddenEmail(clean)) return '';
+  return clean;
+}
+
+/**
+ * Devuelve la etiqueta visible del operador/cajero sin exponer correos internos del propietario.
+ */
+export function getSafeOperatorLabel(
+  email?: string | null,
+  fallbackLabel = 'Administración',
+  explicitName?: string | null
+): string {
+  if (explicitName && explicitName.trim() && !isPlatformOwnerHiddenEmail(explicitName)) {
+    return explicitName.trim();
+  }
+  const clean = String(email || '').trim();
+  if (!clean || isPlatformOwnerHiddenEmail(clean)) return fallbackLabel;
+  return clean;
+}
+
+/**
+ * Resuelve nombres reales de productos para líneas de ventas/compras usando catálogo en memoria
+ * y una consulta batch de respaldo a public.inventory(sku, name), evitando "Producto General" o solo códigos SKU.
+ */
+export async function resolveCatalogItemNames<T extends { sku?: string | null; name?: string | null; product_name?: string | null; description?: string | null }>(
+  items: T[],
+  localCatalog?: Array<{ sku?: string | null; name?: string | null; description?: string | null }> | null
+): Promise<Map<string, string>> {
+  const nameMap = new Map<string, string>();
+  const isGenericName = (val?: string | null, sku?: string | null) => {
+    const t = String(val || '').trim();
+    if (!t) return true;
+    const low = t.toLowerCase();
+    if (
+      low === 'producto' ||
+      low === 'producto general' ||
+      low === 'producto facturado' ||
+      low === 'productos varios según factura' ||
+      low === 'productos varios'
+    ) {
+      return true;
+    }
+    if (sku && low === String(sku).trim().toLowerCase()) return true;
+    return false;
+  };
+
+  (localCatalog || []).forEach((p) => {
+    const k = String(p?.sku || '').trim().toUpperCase();
+    const nm = String(p?.name || p?.description || '').trim();
+    if (k && nm && !isGenericName(nm, k)) {
+      nameMap.set(k, nm);
+    }
+  });
+
+  const missingSkus = new Set<string>();
+  (items || []).forEach((it) => {
+    const k = String(it?.sku || '').trim().toUpperCase();
+    const candidate = it?.product_name || it?.description || it?.name;
+    if (k && candidate && !isGenericName(candidate, k)) {
+      if (!nameMap.has(k)) nameMap.set(k, String(candidate).trim());
+    } else if (k && !nameMap.has(k)) {
+      missingSkus.add(k);
+    }
+  });
+
+  if (missingSkus.size > 0) {
+    try {
+      const skuList = Array.from(missingSkus);
+      const { data } = await supabase
+        .from('inventory')
+        .select('sku, name')
+        .in('sku', skuList);
+      (data || []).forEach((row: any) => {
+        const k = String(row?.sku || '').trim().toUpperCase();
+        const nm = String(row?.name || '').trim();
+        if (k && nm) nameMap.set(k, nm);
+      });
+    } catch {
+      // Silencioso: conservar lo resuelto localmente
+    }
+  }
+
+  return nameMap;
+}
+
 export interface SystemUserOption {
   id: string;
   full_name: string;

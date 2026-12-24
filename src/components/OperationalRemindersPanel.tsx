@@ -33,6 +33,8 @@ import { useUser } from '@/supabase/use-user';
 import { useBms } from '@/contexts/BmsContext';
 import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/supabase/client';
+import { getSafeOperatorLabel } from '@/lib/session-operator';
+import { DeliveryCalendarView } from '@/components/DeliveryCalendarView';
 import {
   REMINDERS_UPDATED_EVENT,
   getLocalTodayIso,
@@ -118,7 +120,7 @@ export function OperationalRemindersPanel({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  const [filterTab, setFilterTab] = useState<'pendientes' | 'hoy' | 'completados'>('pendientes');
+  const [filterTab, setFilterTab] = useState<'pendientes' | 'hoy' | 'completados' | 'calendario'>('pendientes');
   const [showComposer, setShowComposer] = useState(defaultComposerOpen);
 
   // Formulario rápido de 2 pasos
@@ -259,7 +261,7 @@ export function OperationalRemindersPanel({
         dueDate: dueDate || todayIso,
         dueTime: dueTime.trim() || undefined,
         targetRole,
-        createdBy: user?.email || 'Usuario',
+        createdBy: getSafeOperatorLabel(user?.email, 'Equipo Operativo'),
         status: 'pending',
         actionPath: inferActionPathForReminderKind(kind),
         createdAt: new Date().toISOString(),
@@ -359,22 +361,37 @@ export function OperationalRemindersPanel({
             >
               Hechos ({completedReminders.length})
             </button>
+            <button
+              type="button"
+              onClick={() => setFilterTab('calendario')}
+              className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-all ${
+                filterTab === 'calendario'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Calendario
+            </button>
           </div>
         </div>
 
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => setShowComposer((v) => !v)}
-          className="h-7 px-2.5 rounded-lg text-[11px] font-black bg-indigo-600 hover:bg-indigo-700 text-white gap-1"
-        >
-          {showComposer ? <ChevronUp size={12} /> : <Plus size={12} />}
-          {showComposer ? 'Cerrar' : 'Nuevo Recordatorio'}
-        </Button>
+        {filterTab !== 'calendario' && (
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => setShowComposer((v) => !v)}
+            className="h-7 px-2.5 rounded-lg text-[11px] font-black bg-indigo-600 hover:bg-indigo-700 text-white gap-1"
+          >
+            {showComposer ? <ChevronUp size={12} /> : <Plus size={12} />}
+            {showComposer ? 'Cerrar' : 'Nuevo Recordatorio'}
+          </Button>
+        )}
       </div>
 
+      {filterTab === 'calendario' && <DeliveryCalendarView scope="all" compact={compact} />}
+
       {/* Formulario rápido en 2 pasos */}
-      {showComposer && (
+      {filterTab !== 'calendario' && showComposer && (
         <form
           onSubmit={handleAddReminder}
           className="p-3 rounded-xl bg-muted/35 border border-indigo-500/30 space-y-2.5 animate-in fade-in duration-150"
@@ -494,6 +511,7 @@ export function OperationalRemindersPanel({
       )}
 
       {/* Listado unificado: Entregas Automáticas + Recordatorios Manuales */}
+      {filterTab !== 'calendario' && (
       <div className="space-y-1.5">
         {filterTab !== 'completados' &&
           autoDeliveries.map((autoItem) => (
@@ -630,6 +648,7 @@ export function OperationalRemindersPanel({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

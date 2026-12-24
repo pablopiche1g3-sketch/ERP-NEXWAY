@@ -815,9 +815,8 @@ export default function PrintDesignerTab() {
       });
     } catch {
       toast({
-        variant: 'destructive',
-        title: 'Agente local de impresión no detectado',
-        description: 'Puedes escribir el nombre exacto de la impresora manualmente o iniciar el servicio local dte-pdf-service.',
+        title: 'Impresión nativa del navegador activa',
+        description: 'No se requiere agente local Python para imprimir. Si deseas impresión silenciosa en Windows, escribe el nombre de tu impresora manualmente.',
       });
     } finally {
       setDetectingPrinters(false);

@@ -60,6 +60,14 @@ import {
   queueStandbyItemsForPurchaseOrder,
   StandbyCatalogItem,
 } from '@/lib/standby-catalog';
+import {
+  DEFAULT_COMMERCIAL_SETTINGS,
+  callQuoteActionApi,
+  fetchCommercialPromotionsAndSettings,
+  type CommercialPromotion,
+  type CommercialSettings,
+} from '@/lib/quotes-crm-unified';
+import { QuotesWorkflowBar, type QuickQuoteFilter } from './QuotesWorkflowBar';
 
 interface QuoteItem {
   id: string;
@@ -97,6 +105,16 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
   const [savedQuotes, setSavedQuotes] = useState<any[]>([]);
   const [loadingSavedQuotes, setLoadingSavedQuotes] = useState(false);
 
+  // Estado unificado de Cotizaciones Rápidas <-> CRM
+  const [quickFilter, setQuickFilter] = useState<QuickQuoteFilter>('listas_caja');
+  const [commercialPromos, setCommercialPromos] = useState<CommercialPromotion[]>([]);
+  const [commercialSettings, setCommercialSettings] = useState<CommercialSettings>(DEFAULT_COMMERCIAL_SETTINGS);
+  const [selectedPromoId, setSelectedPromoId] = useState<string | null>(null);
+  const [isFactoryQuoteMode, setIsFactoryQuoteMode] = useState(false);
+  const [activePromoDiscountPct, setActivePromoDiscountPct] = useState<number>(0);
+  const [editingVersionQuote, setEditingVersionQuote] = useState<any | null>(null);
+  const [sellerPinInput, setSellerPinInput] = useState('');
+
   // Vendedor / Asesor + Forma de Pago (mismo patrón que Facturación)
   const [appUsersList, setAppUsersList] = useState<Array<{ id: string; email: string; full_name: string }>>([]);
   const [selectedSellerEmail, setSelectedSellerEmail] = useState<string>('');
@@ -108,6 +126,12 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
       .then((rules) => setProductFractionRules(rules || {}))
       .catch(() => {});
     loadStandbyCatalog().then(setStandbyCatalog).catch(() => {});
+    fetchCommercialPromotionsAndSettings()
+      .then((res) => {
+        setCommercialPromos(res.promotions || []);
+        setCommercialSettings(res.settings || DEFAULT_COMMERCIAL_SETTINGS);
+      })
+      .catch(() => {});
     const onStandbyUpdated = () => {
       loadStandbyCatalog().then(setStandbyCatalog).catch(() => {});
     };
@@ -557,20 +581,30 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
         )
       );
       if (skus.length > 0) {
-        const { data: invRows } = await supabase
-          .from('inventory_stock')
-          .select('sku, name, quantity, is_service')
-          .in('sku', skus);
+        const [{ data: invRows }, { data: catRows }] = await Promise.all([
+          supabase.from('inventory_stock').select('sku, quantity').in('sku', skus),
+          supabase.from('inventory').select('sku, name, is_service').in('sku', skus),
+        ]);
+
+        const catMap = new Map<string, { isService: boolean; name: string }>();
+        (catRows || []).forEach((c: any) => {
+          const k = String(c.sku || '').trim().toUpperCase();
+          catMap.set(k, { isService: Boolean(c.is_service), name: c.name || k });
+        });
 
         const stockMap = new Map<string, { qty: number; isService: boolean; name: string }>();
         (invRows || []).forEach((r: any) => {
           const k = String(r.sku || '').trim().toUpperCase();
           const prev = stockMap.get(k);
+          const meta = catMap.get(k);
           stockMap.set(k, {
             qty: (prev?.qty || 0) + (Number(r.quantity) || 0),
-            isService: Boolean(prev?.isService || r.is_service),
-            name: r.name || prev?.name || k,
+            isService: Boolean(meta?.isService),
+            name: meta?.name || prev?.name || k,
           });
+        });
+        catMap.forEach((meta, k) => {
+          if (!stockMap.has(k)) stockMap.set(k, { qty: 0, isService: meta.isService, name: meta.name });
         });
 
         const missingOrZero: string[] = [];
@@ -726,21 +760,85 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
 
     try {
       setIsSaving(true);
-      // Guardar únicamente columnas válidas en public.quotations (sin alterar inventario físico)
-      const { data: inserted, error } = await supabase
-        .from('quotations')
-        .insert({
+      const matchedSeller = appUsersList.find((u) => u.email === selectedSellerEmail);
+      let inserted: any = null;
+
+      // 1. Intentar guardado transaccional con validación de margen, PIN y versionado en servidor
+      try {
+        const apiPayload: Record<string, any> = {
+          action: editingVersionQuote ? 'NEW_VERSION' : 'SAVE',
+          quoteId: editingVersionQuote?.id || null,
+          quote_number: editingVersionQuote?.quote_number || quoteNumber,
+          customer_id: selectedQuoteCustomer?.id || null,
           customer_name: customerName.trim() || 'Cliente Consumidor Final',
+          vendedor_id: matchedSeller?.id || selectedSellerEmail || user?.id || null,
+          vendedor_nombre: matchedSeller?.full_name || selectedSellerEmail || user?.email || 'Mostrador',
           items: quoteItems,
           subtotal: Number(subtotal.toFixed(2)),
           iva: Number(iva.toFixed(2)),
           total: Number(total.toFixed(2)),
-          status: 'PENDIENTE'
-        })
-        .select('*')
-        .single();
+          estado_comercial: editingVersionQuote ? 'NEGOCIACION' : 'LISTA_PARA_CAJA',
+          promo_id: selectedPromoId,
+          is_factory_quote: isFactoryQuoteMode,
+          descuento_total_pct: activePromoDiscountPct,
+          payment_method: quotePaymentMethod || 'Efectivo',
+          credit_days: quotePaymentMethod === 'Credito' ? (parseInt(quoteCreditDays) || 30) : null,
+          sellerPin: sellerPinInput.trim() || undefined,
+        };
 
-      if (error) throw error;
+        try {
+          const apiRes = await callQuoteActionApi(apiPayload);
+          inserted = apiRes?.quotation || null;
+        } catch (apiErr: any) {
+          if (apiErr?.requiresSupervisorPin) {
+            const supPin =
+              typeof window !== 'undefined'
+                ? window.prompt(`${apiErr.message}\n\nIngresa el PIN de Encargado / Gerencia para autorizar:`)
+                : '';
+            if (!supPin || supPin.trim().length < 4) {
+              toast({
+                variant: 'destructive',
+                title: 'Autorización de margen requerida',
+                description: apiErr.message,
+              });
+              setIsSaving(false);
+              return;
+            }
+            const retryRes = await callQuoteActionApi({
+              ...apiPayload,
+              supervisorPin: supPin.trim(),
+              overrideReason: 'Autorización de margen/descuento en cotización mostrador',
+            });
+            inserted = retryRes?.quotation || null;
+          } else {
+            throw apiErr;
+          }
+        }
+      } catch (apiFallbackErr: any) {
+        // Fallback limpio si la migración SQL de columnas nuevas aún no se ejecuta en Supabase
+        if (apiFallbackErr?.status === 403 || apiFallbackErr?.status === 429) {
+          throw apiFallbackErr;
+        }
+        const { data: legacyRow, error: legacyErr } = await supabase
+          .from('quotations')
+          .insert({
+            customer_name: customerName.trim() || 'Cliente Consumidor Final',
+            items: quoteItems,
+            subtotal: Number(subtotal.toFixed(2)),
+            iva: Number(iva.toFixed(2)),
+            total: Number(total.toFixed(2)),
+            status: 'PENDIENTE',
+          })
+          .select('*')
+          .single();
+        if (legacyErr) throw legacyErr;
+        inserted = legacyRow;
+      }
+
+      if (editingVersionQuote) {
+        setEditingVersionQuote(null);
+      }
+      setSellerPinInput('');
 
       // Guardar vendedor/asesor y condición/forma de pago asignados a la pre-factura (para atribución en Caja y alertas de Crédito)
       if (inserted?.id) {
@@ -948,6 +1046,72 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
             </div>
           ) : (
             <>
+              {/* BARRA UNIFICADA DE COTIZACIONES RÁPIDAS (4 FILTROS + PROMOCIONES + FÁBRICA -12%) */}
+              <div className="px-4 pt-3 pb-2 border-b border-border bg-muted/10">
+                <QuotesWorkflowBar
+                  quotations={savedQuotes}
+                  customers={customers}
+                  currentUserId={user?.id || ''}
+                  currentUserEmail={user?.email || ''}
+                  promotions={commercialPromos}
+                  settings={commercialSettings}
+                  activeFilter={quickFilter}
+                  onFilterChange={setQuickFilter}
+                  selectedPromoId={selectedPromoId}
+                  isFactoryQuote={isFactoryQuoteMode}
+                  onSelectPromo={(promo, factoryMode) => {
+                    setSelectedPromoId(promo?.id || null);
+                    setIsFactoryQuoteMode(factoryMode);
+                    const pct = factoryMode
+                      ? Number(commercialSettings.factory_discount_pct || 12)
+                      : Number(promo?.descuento_max_pct || 0);
+                    setActivePromoDiscountPct(pct);
+                    if (quoteItems.length > 0) {
+                      setQuoteItems((prev) =>
+                        prev.map((it) => {
+                          const base = Number(it.originalPrice || it.baseUnitPrice || it.price || 0);
+                          const nextPrice = pct > 0 ? Number((base * (1 - pct / 100)).toFixed(4)) : base;
+                          return { ...it, originalPrice: base, price: nextPrice };
+                        })
+                      );
+                      toast({
+                        title: pct > 0 ? `Descuento aplicado (-${pct}%)` : 'Precios base restaurados',
+                        description: factoryMode
+                          ? `Modo Cotización Especial de Fábrica (-${pct}%).`
+                          : promo
+                          ? `Promoción "${promo.nombre}" aplicada a los ítems.`
+                          : 'Se removió el descuento promocional.',
+                      });
+                    }
+                  }}
+                  onRefreshQuotes={fetchSavedQuotes}
+                  onCreateNewVersion={(q) => {
+                    setEditingVersionQuote(q);
+                    setCustomerName(q.customer_name || '');
+                    setQuoteItems(Array.isArray(q.items) ? q.items : []);
+                    toast({
+                      title: `Editando nueva versión v${Number(q.version_num || 1) + 1}`,
+                      description: `La versión anterior de ${q.quote_number || String(q.id).slice(0, 6)} se conserva intacta en historial.`,
+                    });
+                  }}
+                  toast={toast}
+                />
+                {editingVersionQuote && (
+                  <div className="mt-2 px-3 py-1.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-xs flex items-center justify-between">
+                    <span className="font-bold text-indigo-700 dark:text-indigo-300">
+                      Editando contraoferta v{Number(editingVersionQuote.version_num || 1) + 1} de {editingVersionQuote.quote_number || String(editingVersionQuote.id).slice(0, 6)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setEditingVersionQuote(null)}
+                      className="text-[11px] font-bold text-rose-600 hover:underline"
+                    >
+                      Cancelar versión
+                    </button>
+                  </div>
+                )}
+              </div>
+
               {/* FRANJA 2: CLIENTE, NIT/NRC Y ASESOR EN LÍNEA (SIN TARJETAS SEPARADAS) */}
               <div className="px-4 py-3 border-b border-border bg-card space-y-2.5">
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
@@ -1667,8 +1831,25 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                   </div>
                 ) : (
                   <div className="divide-y divide-border/60">
-                    {savedQuotes.map(q => {
-                      const refCode = `PRE-${String(q.id).slice(0, 6).toUpperCase()}`;
+                    {savedQuotes
+                      .filter((q) => {
+                        const estado = String(
+                          q.estado_comercial || (q.status === 'PENDIENTE' ? 'LISTA_PARA_CAJA' : q.status || 'BORRADOR')
+                        ).toUpperCase();
+                        if (quickFilter === 'cerradas') {
+                          return estado === 'FACTURADA' || estado === 'PERDIDA' || estado === 'VENCIDA';
+                        }
+                        if (quickFilter === 'listas_caja') {
+                          return estado === 'LISTA_PARA_CAJA' || estado === 'PENDIENTE';
+                        }
+                        if (quickFilter === 'recordar_hoy') {
+                          return estado !== 'FACTURADA' && estado !== 'PERDIDA';
+                        }
+                        // mis_abiertas
+                        return estado !== 'FACTURADA' && estado !== 'PERDIDA' && estado !== 'VENCIDA';
+                      })
+                      .map(q => {
+                      const refCode = q.quote_number || `PRE-${String(q.id).slice(0, 6).toUpperCase()}`;
                       const itemsArr = Array.isArray(q.items) ? q.items : [];
                       const sellerInfo = quoteSellerMeta[q.id];
                       return (

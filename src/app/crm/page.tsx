@@ -60,6 +60,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import DailySalesAgendaTab from './components/DailySalesAgendaTab';
 import PromotionsAiTab from './components/PromotionsAiTab';
+import { CrmExecutiveHub } from './components/CrmExecutiveHub';
 import { CrmMap, SellerRouteStop, calculateDistanceKm } from '@/components/CrmMap';
 import MotoRoutesTab from '@/components/MotoRoutesTab';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
@@ -135,7 +136,7 @@ export default function CRMPage() {
   const [isCreatingQuotation, setIsCreatingQuotation] = useState(false);
 
   // Estado persistente de Rutas de Vendedores y Motociclistas (Mapa CRM)
-  const [crmActiveTab, setCrmActiveTab] = useState<string>('agenda');
+  const [crmActiveTab, setCrmActiveTab] = useState<string>('ejecutivo');
   const { isTabVisible } = useTenantPlan();
   const [mapSubTab, setMapSubTab] = useState<'vendedores' | 'motociclistas'>('vendedores');
   const [sellerRouteStops, setSellerRouteStops] = useState<SellerRouteStop[]>([]);
@@ -145,7 +146,7 @@ export default function CRMPage() {
     const params = new URLSearchParams(window.location.search);
     const t = (params.get('tab') || '').toLowerCase().trim();
     const st = (params.get('subtab') || '').toLowerCase().trim();
-    if (t && ['agenda', 'promociones', 'tablero', 'lista', 'estancados', 'mapa'].includes(t)) {
+    if (t && ['ejecutivo', 'agenda', 'promociones', 'kanban', 'foco', 'retention', 'tablero', 'lista', 'estancados', 'mapa'].includes(t)) {
       setCrmActiveTab(t);
     }
     if (st === 'motociclistas' || st === 'vendedores') {
@@ -812,6 +813,9 @@ export default function CRMPage() {
 
         <Tabs value={crmActiveTab} onValueChange={setCrmActiveTab} className="w-full mt-6">
           <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-auto rounded-[22px] flex flex-wrap w-fit max-w-full justify-start gap-1 mb-5">
+            <TabsTrigger value="ejecutivo" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-emerald-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+              <DollarSign size={14} /> CRM Ejecutivo ($ en Juego)
+            </TabsTrigger>
             <TabsTrigger value="agenda" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
               <Calendar size={14} /> 1. Agenda Diaria (Vendedores)
             </TabsTrigger>
@@ -835,6 +839,10 @@ export default function CRMPage() {
               </TabsTrigger>
             )}
           </TabsList>
+
+          <TabsContent value="ejecutivo" className="mt-0 outline-none">
+            <CrmExecutiveHub />
+          </TabsContent>
 
           <TabsContent value="agenda" className="mt-0 outline-none">
             <DailySalesAgendaTab />

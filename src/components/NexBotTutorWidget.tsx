@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useBms, logNexbotEvent } from '@/contexts/BmsContext';
 import { useToast } from '@/hooks/use-toast';
 import { useNexbotAuditor, AuditIssue } from '@/hooks/useNexbotAuditor';
@@ -147,6 +147,8 @@ const MODULE_GUIDES: Record<string, { title: string; steps: string[]; taxTip: st
 
 export function NexBotTutorWidget() {
   const pathname = usePathname();
+  const router = useRouter();
+  const { tasks: bmsTasks } = useBms();
   const { toast } = useToast();
   const [isOpen, setIsOpen] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState<'guide' | 'proposals' | 'auditor'>('guide');
@@ -215,33 +217,21 @@ export function NexBotTutorWidget() {
     });
   };
 
-  // Propuestas de Sugerencias Proactivas con Aprobación BMS
-  const [proposals, setProposals] = useState<AiProposal[]>([
-    {
-      id: 'prop_1',
-      module: 'finanzas',
-      title: 'Sugerencia de Reconciliación Bancaria',
-      description: 'Se detectó 1 depósito abonado coincidente con la factura pendiente del cliente.',
-      impact: 'Conciliación Automática de Factura Pendiente',
-      status: 'pending'
-    },
-    {
-      id: 'prop_2',
-      module: 'logistica',
-      title: 'Traslado Exprés Sugerido (1 Clic)',
-      description: 'Sucursal Escalón llegó al punto de reorden en producto de alta rotación. Hay 25 uds en Bodega Central.',
-      impact: 'Traspaso Directo Exprés de 5 Unidades',
-      status: 'pending'
-    },
-    {
-      id: 'prop_3',
-      module: 'billing',
-      title: 'Sugerencia de Reabastecimiento POS',
-      description: 'El SKU CEMENTO-01 tiene 4 unidades en bodega principal y se proyectan 15 ventas hoy.',
-      impact: 'Generación de Orden de Compra Sugerida',
-      status: 'pending'
-    }
-  ]);
+  // Propuestas Proactivas 100% reales derivadas de las alertas vivas del BMS (cero datos dummy)
+  const [handledIds, setHandledIds] = useState<Record<string, 'approved' | 'rejected'>>({});
+
+  const proposals: AiProposal[] = (bmsTasks || [])
+    .filter((t) => t.status === 'pending' && (t.priority === 'URGENTE' || t.priority === 'ALTA'))
+    .slice(0, 8)
+    .map((t) => ({
+      id: t.id,
+      module: t.category || 'operaciones',
+      title: t.title,
+      description: t.description,
+      impact: t.actionPath ? `Abrir módulo (${t.actionPath})` : 'Seguimiento BMS',
+      actionPayload: { path: t.actionPath },
+      status: handledIds[t.id] || 'pending',
+    }));
 
   const currentGuide = MODULE_GUIDES[pathname] || {
     title: 'Tutoría General NexWay ERP',
@@ -254,26 +244,30 @@ export function NexBotTutorWidget() {
   };
 
   const handleApproveProposal = (proposal: AiProposal) => {
-    setProposals(prev => prev.map(p => p.id === proposal.id ? { ...p, status: 'approved' } : p));
+    setHandledIds(prev => ({ ...prev, [proposal.id]: 'approved' }));
     
     logNexbotEvent(
-      'management',
-      'APROBACION_PROPUESTA_IA',
-      { proposalId: proposal.id, title: proposal.title },
-      `El usuario aprobó la sugerencia de IA: "${proposal.title}". Acción ejecutada en el BMS.`
+      proposal.module || 'management',
+      'ATENCION_ALERTA_BMS',
+      { proposalId: proposal.id, title: proposal.title, path: proposal.actionPayload?.path },
+      `El usuario abrió la alerta BMS real: "${proposal.title}".`
     );
 
+    if (proposal.actionPayload?.path) {
+      router.push(proposal.actionPayload.path);
+    }
+
     toast({
-      title: 'Propuesta Aprobada y Aplicada',
-      description: `Se ejecutó la acción: ${proposal.impact}`
+      title: 'Abriendo acción del BMS',
+      description: proposal.title
     });
   };
 
   const handleRejectProposal = (proposal: AiProposal) => {
-    setProposals(prev => prev.map(p => p.id === proposal.id ? { ...p, status: 'rejected' } : p));
+    setHandledIds(prev => ({ ...prev, [proposal.id]: 'rejected' }));
     toast({
-      title: 'Propuesta Descartada',
-      description: `La sugerencia de la IA fue archivada.`
+      title: 'Alerta ocultada en esta sesión',
+      description: 'Se volverá a evaluar en la próxima sincronización BMS.'
     });
   };
 

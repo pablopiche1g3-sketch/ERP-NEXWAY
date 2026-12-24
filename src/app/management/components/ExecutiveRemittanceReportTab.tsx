@@ -25,6 +25,7 @@ import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useUser } from '@/supabase/compat';
 import { useToast } from '@/hooks/use-toast';
+import { getSafeOperatorLabel } from '@/lib/session-operator';
 import {
   formatClosingDateEs,
   getTwoDayPresetRange,
@@ -240,7 +241,7 @@ export default function ExecutiveRemittanceReportTab({
         periodLabel,
         fromDate: fromDate || 'Inicio',
         toDate: toDate || 'Hoy',
-        generatedBy: user?.email || undefined,
+        generatedBy: getSafeOperatorLabel(user?.email, 'Gerencia'),
         closings: filteredClosings.map((c) => {
           const rem = remittanceByDate[c.date];
           return {

@@ -257,47 +257,49 @@ export default function CloudStorageSettingsCard() {
               </div>
             )}
 
-            {/* Microservicio Python PDF DTE */}
-            <div className="p-4 rounded-xl bg-muted/20 border border-border space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Microservicio Python PDF DTE (Avanzado / Opcional) */}
+            <details className="rounded-xl bg-muted/20 border border-border overflow-hidden">
+              <summary className="px-4 py-3 cursor-pointer flex flex-wrap items-center justify-between gap-2 select-none hover:bg-muted/30 transition-colors">
                 <div className="flex items-center gap-2 text-xs font-bold text-foreground">
-                  <Server size={15} className="text-emerald-500" />
-                  Microservicio Python para PDF Oficial de DTE (dte-pdf-service)
+                  <Server size={15} className="text-muted-foreground" />
+                  Avanzado · Agente Local Python (Opcional — Solo Impresión Silenciosa Windows)
                 </div>
-                {pythonHealth === 'online' && (
-                  <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 text-[10px]">
-                    <CheckCircle2 size={11} className="mr-1" /> En línea
+                <div className="flex items-center gap-2">
+                  <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30">
+                    No requerido (PDF nativo activo)
                   </Badge>
-                )}
-                {pythonHealth === 'offline' && (
-                  <Badge variant="outline" className="bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/40 text-[10px]">
-                    <AlertCircle size={11} className="mr-1" /> Apagado (Usando visor nativo)
-                  </Badge>
-                )}
+                  {pythonHealth === 'online' && (
+                    <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 text-[10px]">
+                      <CheckCircle2 size={11} className="mr-1" /> En línea
+                    </Badge>
+                  )}
+                </div>
+              </summary>
+              <div className="px-4 pb-4 pt-2 border-t border-border/60 space-y-3">
+                <p className="text-[11px] text-muted-foreground">
+                  <strong>ERP-NEXWAY ya genera e imprime todos los PDFs oficialmente en la nube y navegador sin instalar Python.</strong> Este microservicio local (<code className="font-mono text-[10px]">dte-pdf-service</code>) es 100% opcional y solo sirve si una PC Windows necesita imprimir tickets/facturas de forma silenciosa directa sin mostrar la ventana de impresión.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Input
+                    value={config.pythonDteServiceUrl}
+                    onChange={(e) => setConfig({ ...config, pythonDteServiceUrl: e.target.value })}
+                    placeholder="http://localhost:8000"
+                    className="h-9 text-xs font-mono bg-background flex-1"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleTestPythonService}
+                    disabled={testingPython}
+                    className="h-9 text-xs gap-1.5"
+                  >
+                    {testingPython ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                    Probar Conexión
+                  </Button>
+                </div>
               </div>
-              <p className="text-[11px] text-muted-foreground">
-                La Bóveda Documental visualiza e imprime todos los archivos <strong>DTE JSON</strong> directamente en el navegador. Si ejecutas el microservicio Python (WeasyPrint + QR), indícalo aquí para generar también PDFs vectoriales oficiales.
-              </p>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <Input
-                  value={config.pythonDteServiceUrl}
-                  onChange={(e) => setConfig({ ...config, pythonDteServiceUrl: e.target.value })}
-                  placeholder="http://localhost:8000"
-                  className="h-9 text-xs font-mono bg-background flex-1"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={handleTestPythonService}
-                  disabled={testingPython}
-                  className="h-9 text-xs gap-1.5"
-                >
-                  {testingPython ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
-                  Probar Conexión
-                </Button>
-              </div>
-            </div>
+            </details>
 
             <Button
               type="button"

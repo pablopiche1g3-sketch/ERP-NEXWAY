@@ -198,34 +198,28 @@ export function NexBotFlotante() {
     setLoading(true);
 
     try {
+      // Leer los últimos 15 eventos reales multi-módulo para que NexBot tenga visibilidad completa
       let recentEvents: any[] = [];
-      const moduleKeyMap: Record<string, string> = {
-        'Registro de Compras': 'compras',
-        'Facturación y Ventas': 'billing',
-        'Inventario y Logística': 'inventory',
-        'Gerencia y Reportes': 'management',
-        'CRM Comercial': 'crm',
-      };
-      const modKey = moduleKeyMap[currentModule];
-      if (modKey) {
+      try {
         const { data } = await supabase
           .from('nexbot_context_feed')
           .select('*')
-          .eq('modulo', modKey)
           .order('created_at', { ascending: false })
-          .limit(5);
+          .limit(15);
         if (data) {
           recentEvents = data;
         }
+      } catch {
+        recentEvents = [];
       }
 
       const [pendingNcAlerts, creditDueAlerts, invRes, stockRes, supRes, whRes] = await Promise.all([
         loadPendingCreditNoteAlerts().catch(() => []),
         loadBmsCreditDueAlerts().catch(() => ({ clientAlerts: [], supplierAlerts: [] })),
-        supabase.from('inventory').select('sku, name, price, cost, min_stock').limit(300).then(r => r.data || [], () => []),
-        supabase.from('inventory_stock').select('sku, quantity').limit(600).then(r => r.data || [], () => []),
-        supabase.from('suppliers').select('name, nit').limit(100).then(r => r.data || [], () => []),
-        supabase.from('warehouses').select('name').order('name').limit(20).then(r => r.data || [], () => []),
+        supabase.from('inventory').select('sku, name, price, cost, min_stock').limit(500).then(r => r.data || [], () => []),
+        supabase.from('inventory_stock').select('sku, quantity').limit(1000).then(r => r.data || [], () => []),
+        supabase.from('suppliers').select('name, nit').limit(150).then(r => r.data || [], () => []),
+        supabase.from('warehouses').select('name').order('name').limit(30).then(r => r.data || [], () => []),
       ]);
 
       // Calcular stock consolidado y productos con stock bajo/crítico para órdenes automáticas
@@ -377,11 +371,11 @@ export function NexBotFlotante() {
               </div>
               <div>
                 <CardTitle className="text-xs font-black text-white tracking-wide flex items-center gap-1.5">
-                  NexBot Trainer
+                  NexBot Asistente Operativo
                   <Sparkles size={12} className="text-amber-400 animate-pulse" />
                 </CardTitle>
-                <CardDescription className="text-[10px] text-indigo-400/90 font-semibold tracking-wider uppercase">
-                  {currentModule}
+                <CardDescription className="text-[10px] text-emerald-400/90 font-semibold tracking-wider uppercase">
+                  BMS En Vivo · {currentModule}
                 </CardDescription>
               </div>
             </div>
@@ -484,7 +478,7 @@ export function NexBotFlotante() {
                                       setMessages(prev =>
                                         prev.map((m, i) => (i === idx ? { ...m, ncAlertStatus: 'saved' } : m))
                                       );
-                                      window.dispatchEvent(new CustomEvent('nexway:bms-refresh'));
+                                      window.dispatchEvent(new CustomEvent('nexway:bms-sync'));
                                       toast({
                                         title: '🔔 Aviso Guardado en BMS ✓',
                                         description: `El BMS vigilará la Nota de Crédito de ${msg.ncAlertProposal!.entityName}.`,

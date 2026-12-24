@@ -1,0 +1,491 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Bell,
+  CheckCircle2,
+  Clock,
+  CopyPlus,
+  KeyRound,
+  Mail,
+  MessageCircle,
+  Send,
+  ShoppingCart,
+  Tag,
+  XCircle,
+} from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  LOSS_REASON_LABELS,
+  callQuoteActionApi,
+  openQuoteWhatsapp,
+  type CommercialPromotion,
+  type CommercialSettings,
+  type QuoteLossReason,
+} from '@/lib/quotes-crm-unified';
+import { sendDocumentEmailClient } from '@/lib/mail/client-mail';
+import { sanitizeVisibleEmail } from '@/lib/session-operator';
+
+export type QuickQuoteFilter = 'recordar_hoy' | 'mis_abiertas' | 'listas_caja' | 'cerradas';
+
+interface QuotesWorkflowBarProps {
+  quotations: any[];
+  customers: any[];
+  currentUserId: string;
+  currentUserEmail: string;
+  promotions: CommercialPromotion[];
+  settings: CommercialSettings;
+  activeFilter: QuickQuoteFilter;
+  onFilterChange: (f: QuickQuoteFilter) => void;
+  selectedPromoId: string | null;
+  isFactoryQuote: boolean;
+  onSelectPromo: (promo: CommercialPromotion | null, factoryMode: boolean) => void;
+  onRefreshQuotes: () => Promise<void> | void;
+  onCreateNewVersion: (quote: any) => void;
+  toast: (opts: any) => void;
+}
+
+export function QuotesWorkflowBar({
+  quotations,
+  customers,
+  currentUserId,
+  currentUserEmail,
+  promotions,
+  settings,
+  activeFilter,
+  onFilterChange,
+  selectedPromoId,
+  isFactoryQuote,
+  onSelectPromo,
+  onRefreshQuotes,
+  onCreateNewVersion,
+  toast,
+}: QuotesWorkflowBarProps) {
+  const [lostTarget, setLostTarget] = useState<any | null>(null);
+  const [lostReason, setLostReason] = useState<QuoteLossReason>('PRECIO');
+  const [lostNote, setLostNote] = useState('');
+  const [savingLost, setSavingLost] = useState(false);
+
+  const [sendTarget, setSendTarget] = useState<any | null>(null);
+  const [followupDays, setFollowupDays] = useState<number>(Math.max(1, Math.round((settings.default_followup_hours || 48) / 24)));
+  const [sellerPin, setSellerPin] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const todayEndMs = useMemo(() => {
+    const d = new Date();
+    d.setHours(23, 59, 59, 999);
+    return d.getTime();
+  }, []);
+
+  const counts = useMemo(() => {
+    let recordarHoy = 0;
+    let misAbiertas = 0;
+    let listasCaja = 0;
+    let cerradas = 0;
+
+    (quotations || []).forEach((q: any) => {
+      const estado = String(q.estado_comercial || (q.status === 'PENDIENTE' ? 'LISTA_PARA_CAJA' : q.status || 'BORRADOR')).toUpperCase();
+      if (estado === 'FACTURADA' || estado === 'PERDIDA' || estado === 'VENCIDA') {
+        cerradas++;
+        return;
+      }
+      if (estado === 'LISTA_PARA_CAJA') listasCaja++;
+      if (
+        (estado === 'ENVIADA' || estado === 'NEGOCIACION') &&
+        q.proxima_accion_fecha &&
+        new Date(q.proxima_accion_fecha).getTime() <= todayEndMs
+      ) {
+        recordarHoy++;
+      }
+      const owner = String(q.vendedor_id || q.seller_email || '').toLowerCase();
+      if (
+        !owner ||
+        owner === String(currentUserId || '').toLowerCase() ||
+        owner === String(currentUserEmail || '').toLowerCase()
+      ) {
+        misAbiertas++;
+      }
+    });
+
+    return { recordarHoy, misAbiertas, listasCaja, cerradas };
+  }, [quotations, currentUserId, currentUserEmail, todayEndMs]);
+
+  const reminderList = useMemo(() => {
+    return (quotations || []).filter((q: any) => {
+      const estado = String(q.estado_comercial || '').toUpperCase();
+      return (
+        (estado === 'ENVIADA' || estado === 'NEGOCIACION') &&
+        q.proxima_accion_fecha &&
+        new Date(q.proxima_accion_fecha).getTime() <= todayEndMs
+      );
+    });
+  }, [quotations, todayEndMs]);
+
+  const activePromos = useMemo(() => {
+    const now = Date.now();
+    return (promotions || []).filter(
+      (p) => p.activa && (!p.fecha_fin || new Date(p.fecha_fin).getTime() >= now)
+    );
+  }, [promotions]);
+
+  const findCustomerForQuote = (q: any) =>
+    (customers || []).find(
+      (c: any) =>
+        (q.customer_id && c.id === q.customer_id) ||
+        String(c.name || '').trim().toLowerCase() === String(q.customer_name || '').trim().toLowerCase()
+    );
+
+  const handleDispatchQuote = async (channel: 'WHATSAPP' | 'EMAIL', isReminder = false) => {
+    if (!sendTarget) return;
+    setSending(true);
+    try {
+      const cust = findCustomerForQuote(sendTarget);
+      const quoteNum = sendTarget.quote_number || `COT-${String(sendTarget.id).slice(0, 6).toUpperCase()}`;
+      const nextFollowupIso = new Date(Date.now() + followupDays * 86400000).toISOString();
+
+      if (channel === 'WHATSAPP') {
+        openQuoteWhatsapp({
+          phone: cust?.phone || cust?.contact_phone || '',
+          customerName: sendTarget.customer_name || 'Cliente',
+          quoteNumber: quoteNum,
+          total: Number(sendTarget.total || 0),
+          validityDate: sendTarget.fecha_vigencia,
+          itemsSummary: (sendTarget.items || [])
+            .slice(0, 3)
+            .map((i: any) => `${i.quantity}x ${i.name || i.sku}`)
+            .join(', '),
+          isReminder,
+        });
+      } else {
+        const email = sanitizeVisibleEmail(cust?.email);
+        if (!email) {
+          toast({
+            variant: 'destructive',
+            title: 'Cliente sin correo',
+            description: 'Agrega el correo del cliente en Directorio para enviarla por email.',
+          });
+          setSending(false);
+          return;
+        }
+        await sendDocumentEmailClient({
+          to: email,
+          docCategory: 'COTIZACION',
+          docType: 'COTIZACION',
+          docTypeLabel: `Cotización ${quoteNum}`,
+          correlative: quoteNum,
+          customerName: sendTarget.customer_name || 'Cliente',
+          total: Number(sendTarget.total || 0),
+          items: (sendTarget.items || []).map((i: any) => ({
+            sku: i.sku || 'ITEM',
+            name: i.name || i.sku || 'Producto',
+            quantity: Number(i.quantity || 1),
+            price: Number(i.price || 0),
+          })),
+        });
+      }
+
+      await callQuoteActionApi({
+        action: 'SEND',
+        quoteId: sendTarget.id,
+        channel,
+        isReminder,
+        proxima_accion_fecha: nextFollowupIso,
+        sellerPin: sellerPin.trim() || undefined,
+      });
+
+      toast({
+        title: channel === 'WHATSAPP' ? 'WhatsApp abierto y seguimiento programado ✓' : 'Cotización enviada por correo ✓',
+        description: `Recordatorio automático agendado para +${followupDays} día(s).`,
+      });
+      setSendTarget(null);
+      setSellerPin('');
+      await onRefreshQuotes();
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error enviando cotización', description: err?.message });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleConfirmLost = async () => {
+    if (!lostTarget) return;
+    setSavingLost(true);
+    try {
+      await callQuoteActionApi({
+        action: 'MARK_LOST',
+        quoteId: lostTarget.id,
+        motivo_perdida: lostReason,
+        motivo_perdida_nota: lostNote.trim() || undefined,
+      });
+      toast({ title: 'Cotización marcada como Perdida', description: `Motivo: ${LOSS_REASON_LABELS[lostReason]}` });
+      setLostTarget(null);
+      setLostNote('');
+      await onRefreshQuotes();
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al marcar pérdida', description: err?.message });
+    } finally {
+      setSavingLost(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      {/* Barra de 4 filtros simples (sin jerga CRM) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl border border-border bg-card shadow-sm">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onFilterChange('recordar_hoy')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all ${
+              activeFilter === 'recordar_hoy'
+                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                : 'bg-muted/50 text-foreground hover:bg-muted'
+            }`}
+          >
+            <Bell size={13} /> Por recordar hoy
+            {counts.recordarHoy > 0 && (
+              <Badge className="bg-rose-600 text-white text-[10px] px-1.5 py-0 h-4">{counts.recordarHoy}</Badge>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onFilterChange('mis_abiertas')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+              activeFilter === 'mis_abiertas'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'bg-muted/50 text-foreground hover:bg-muted'
+            }`}
+          >
+            Mis cotizaciones abiertas ({counts.misAbiertas})
+          </button>
+          <button
+            type="button"
+            onClick={() => onFilterChange('listas_caja')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 transition-all ${
+              activeFilter === 'listas_caja'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'bg-muted/50 text-foreground hover:bg-muted'
+            }`}
+          >
+            <ShoppingCart size={12} /> Listas para caja ({counts.listasCaja})
+          </button>
+          <button
+            type="button"
+            onClick={() => onFilterChange('cerradas')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+              activeFilter === 'cerradas'
+                ? 'bg-slate-700 text-white shadow-sm'
+                : 'bg-muted/50 text-foreground hover:bg-muted'
+            }`}
+          >
+            Cerradas / Perdidas ({counts.cerradas})
+          </button>
+        </div>
+
+        <div className="text-[11px] text-muted-foreground flex items-center gap-2">
+          <span>Vigencia: <strong>{settings.default_quote_validity_days}d</strong></span>
+          <span>·</span>
+          <span>Piso margen: <strong>{settings.min_margin_pct}%</strong></span>
+        </div>
+      </div>
+
+      {/* Chips de Promociones Vigentes + Cotización Especial Fábrica (-12%) */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[10.5px] font-black uppercase text-muted-foreground flex items-center gap-1 mr-1">
+          <Tag size={12} className="text-indigo-500" /> Promos listas:
+        </span>
+        <button
+          type="button"
+          onClick={() => onSelectPromo(null, !isFactoryQuote)}
+          className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${
+            isFactoryQuote
+              ? 'bg-indigo-600 text-white border-indigo-600'
+              : 'bg-card text-foreground border-border hover:border-indigo-400'
+          }`}
+        >
+          Fábrica (-{settings.factory_discount_pct || 12}%)
+        </button>
+        {activePromos.map((p) => {
+          const active = selectedPromoId === p.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => onSelectPromo(active ? null : p, false)}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${
+                active
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-card text-foreground border-border hover:border-emerald-400'
+              }`}
+            >
+              {p.nombre} (-{p.descuento_max_pct}%)
+              {p.fecha_fin ? ` · hasta ${String(p.fecha_fin).slice(5, 10)}` : ''}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Recordatorios urgentes de hoy (si hay y está en el filtro) */}
+      {activeFilter === 'recordar_hoy' && (
+        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-2">
+          <div className="text-xs font-black text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+            <Clock size={14} /> Seguimientos para recordar hoy ({reminderList.length})
+          </div>
+          {reminderList.length === 0 ? (
+            <p className="text-xs text-muted-foreground">¡Al día! No tienes cotizaciones vencidas de recordatorio hoy.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {reminderList.map((q: any) => (
+                <div key={q.id} className="p-2.5 rounded-xl bg-card border border-border flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <span className="font-mono font-black">{q.quote_number || String(q.id).slice(0, 6)}</span>
+                    <span className="mx-1.5 text-muted-foreground">·</span>
+                    <span className="font-bold">{q.customer_name}</span>
+                    <span className="mx-1.5 font-mono font-black text-indigo-600">${Number(q.total || 0).toFixed(2)}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Button size="sm" className="h-7 px-2.5 text-[10.5px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1" onClick={() => setSendTarget(q)}>
+                      <MessageCircle size={11} /> Recordar en 1 clic
+                    </Button>
+                    <Button size="sm" variant="outline" className="h-7 px-2 text-[10.5px] font-bold gap-1" onClick={() => onCreateNewVersion(q)}>
+                      <CopyPlus size={11} /> v{(q.version_num || 1) + 1}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-[10.5px] font-bold gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                      onClick={async () => {
+                        await callQuoteActionApi({ action: 'READY_FOR_POS', quoteId: q.id });
+                        toast({ title: 'Pasada a Caja POS ✓' });
+                        await onRefreshQuotes();
+                      }}
+                    >
+                      <ShoppingCart size={11} /> Pasar a Caja
+                    </Button>
+                    <Button size="sm" variant="ghost" className="h-7 px-2 text-[10.5px] text-rose-600 gap-1" onClick={() => setLostTarget(q)}>
+                      <XCircle size={11} /> Perdida
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Modal Envío / Recordatorio 1 Clic (WhatsApp / Correo) */}
+      <Dialog open={Boolean(sendTarget)} onOpenChange={(o) => !o && setSendTarget(null)}>
+        <DialogContent className="max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black flex items-center gap-2">
+              <Send size={15} className="text-emerald-500" /> Enviar / Recordar Cotización
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {sendTarget?.customer_name} · ${Number(sendTarget?.total || 0).toFixed(2)} — al enviar se programa automáticamente tu próximo seguimiento.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold">Próximo recordatorio en:</Label>
+              <div className="flex gap-1.5">
+                {[
+                  { d: 1, label: '+1 día' },
+                  { d: 3, label: '+3 días' },
+                  { d: 7, label: '+1 semana' },
+                ].map((opt) => (
+                  <Button
+                    key={opt.d}
+                    type="button"
+                    size="sm"
+                    variant={followupDays === opt.d ? 'default' : 'outline'}
+                    onClick={() => setFollowupDays(opt.d)}
+                    className="h-8 text-xs font-bold flex-1"
+                  >
+                    {opt.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold flex items-center gap-1">
+                <KeyRound size={11} /> PIN de vendedor (opcional en PC compartida)
+              </Label>
+              <Input
+                type="password"
+                inputMode="numeric"
+                value={sellerPin}
+                onChange={(e) => setSellerPin(e.target.value)}
+                placeholder="Ingresa tu PIN corto para registrar autoría..."
+                className="h-9 text-xs font-mono"
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" size="sm" disabled={sending} onClick={() => handleDispatchQuote('EMAIL', activeFilter === 'recordar_hoy')} className="gap-1">
+              <Mail size={13} /> Enviar por Correo
+            </Button>
+            <Button size="sm" disabled={sending} onClick={() => handleDispatchQuote('WHATSAPP', activeFilter === 'recordar_hoy')} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1">
+              <MessageCircle size={13} /> Enviar por WhatsApp
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Cierre Rápido de Pérdida (1 toque) */}
+      <Dialog open={Boolean(lostTarget)} onOpenChange={(o) => !o && setLostTarget(null)}>
+        <DialogContent className="max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black flex items-center gap-2">
+              <AlertTriangle size={16} className="text-rose-500" /> Marcar Cotización Perdida
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Selecciona el motivo en 1 toque para ayudar a Compras y Precios en el CRM.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-1.5">
+              {(Object.keys(LOSS_REASON_LABELS) as QuoteLossReason[]).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setLostReason(code)}
+                  className={`px-3 py-2 rounded-xl border text-left text-xs font-bold transition-all ${
+                    lostReason === code
+                      ? 'border-rose-500 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                      : 'border-border bg-card hover:bg-muted/40'
+                  }`}
+                >
+                  {LOSS_REASON_LABELS[code]}
+                </button>
+              ))}
+            </div>
+            <Input
+              value={lostNote}
+              onChange={(e) => setLostNote(e.target.value)}
+              placeholder="Nota breve opcional (ej. competencia ofreció $X menos)..."
+              className="h-9 text-xs rounded-xl"
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setLostTarget(null)}>Cancelar</Button>
+            <Button size="sm" disabled={savingLost} onClick={handleConfirmLost} className="bg-rose-600 hover:bg-rose-700 text-white font-bold gap-1">
+              <CheckCircle2 size={13} /> Confirmar Pérdida
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

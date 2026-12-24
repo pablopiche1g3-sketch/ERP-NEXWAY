@@ -40,6 +40,8 @@ import ProjectDetailsModal from './components/ProjectDetailsModal';
 import ProjectCardsGrid from './components/ProjectCardsGrid';
 import TenderSheetWorkspace from './components/TenderSheetWorkspace';
 import ProjectCostsComparisonTab from './components/ProjectCostsComparisonTab';
+import InstitutionalInvoicesTab from './components/InstitutionalInvoicesTab';
+import { DeliveryCalendarView } from '@/components/DeliveryCalendarView';
 import {
   INSTITUTIONAL_UPDATED_EVENT,
   loadInstitutionalRemissions,
@@ -56,7 +58,7 @@ export default function InstitutionalModulePage() {
   const { toast } = useToast();
   const excelNewProjectRef = useRef<HTMLInputElement | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'proyectos' | 'hoja' | 'compras' | 'contabilidad'>('proyectos');
+  const [activeTab, setActiveTab] = useState<'proyectos' | 'hoja' | 'facturas' | 'calendario' | 'compras' | 'contabilidad'>('proyectos');
   const [loading, setLoading] = useState(true);
   const [projects, setProjects] = useState<InstitutionalProjectRecord[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
@@ -330,6 +332,18 @@ export default function InstitutionalModulePage() {
                 Hoja de Licitación
               </TabsTrigger>
               <TabsTrigger
+                value="facturas"
+                className="rounded-lg px-3 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
+              >
+                Facturas ({allSales.length})
+              </TabsTrigger>
+              <TabsTrigger
+                value="calendario"
+                className="rounded-lg px-3 py-1.5 font-bold text-xs data-[state=active]:bg-sky-600 data-[state=active]:text-white"
+              >
+                Calendario
+              </TabsTrigger>
+              <TabsTrigger
                 value="compras"
                 className="rounded-lg px-3 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
               >
@@ -408,6 +422,22 @@ export default function InstitutionalModulePage() {
                 onTriggerNewExcelImport={() => excelNewProjectRef.current?.click()}
                 toast={toast}
               />
+            </TabsContent>
+
+            {/* 2B. ÁREA DE FACTURAS REALIZADAS */}
+            <TabsContent value="facturas" className="m-0 outline-none">
+              <InstitutionalInvoicesTab
+                projects={projects}
+                allSales={allSales}
+                remissions={remissions}
+                customers={customers}
+                toast={toast}
+              />
+            </TabsContent>
+
+            {/* 2C. CALENDARIO DE ENTREGAS INSTITUCIONALES */}
+            <TabsContent value="calendario" className="m-0 outline-none">
+              <DeliveryCalendarView scope="institutional" />
             </TabsContent>
 
             {/* 3. COMPRAS INDIVIDUALES DEL PROYECTO Y COMPARATIVA */}

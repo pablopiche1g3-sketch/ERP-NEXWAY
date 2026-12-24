@@ -246,11 +246,34 @@ export default function ProjectCostsComparisonTab({
     try {
       const { data } = await supabase
         .from('purchases')
-        .select('id, order_id, document_number, total, created_at, suppliers(name), purchase_items(sku, quantity, cost)')
+        .select('id, order_id, document_number, supplier_name, total, created_at, suppliers(name), purchase_items(sku, quantity, cost)')
         .eq('status', 'CERRADA')
         .order('created_at', { ascending: false })
         .limit(30);
-      setGeneralPurchases(data || []);
+      const rawPurchases = data || [];
+      const allSkus = Array.from(
+        new Set(
+          rawPurchases.flatMap((p: any) =>
+            (p.purchase_items || []).map((it: any) => String(it?.sku || '').trim()).filter(Boolean)
+          )
+        )
+      );
+      const invNameMap = new Map<string, string>();
+      if (allSkus.length > 0) {
+        const { data: invRows } = await supabase.from('inventory').select('sku, name').in('sku', allSkus);
+        (invRows || []).forEach((r: any) => {
+          if (r?.sku && r?.name) invNameMap.set(String(r.sku).trim().toUpperCase(), String(r.name).trim());
+        });
+      }
+      setGeneralPurchases(
+        rawPurchases.map((p: any) => ({
+          ...p,
+          purchase_items: (p.purchase_items || []).map((it: any) => ({
+            ...it,
+            resolved_name: invNameMap.get(String(it?.sku || '').trim().toUpperCase()) || it.sku,
+          })),
+        }))
+      );
     } finally {
       setLoadingGeneralPurchases(false);
     }
@@ -260,10 +283,10 @@ export default function ProjectCostsComparisonTab({
     if (!activeProject) return;
     setSaving(true);
     try {
-      const supName = p.suppliers?.name || 'Proveedor General';
+      const supName = p.suppliers?.name || p.supplier_name || 'Proveedor General';
       const items = (p.purchase_items || []).map((it: any) => ({
         sku: it.sku,
-        name: it.sku,
+        name: it.resolved_name || it.name || it.sku,
         quantity: Number(it.quantity || 1),
         price: Number(it.cost || 0),
       }));
