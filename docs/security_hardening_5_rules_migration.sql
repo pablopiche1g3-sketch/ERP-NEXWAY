@@ -126,6 +126,11 @@ BEGIN
 END $$;
 
 -- 4. TRIGGER ANTI-ESCALACIÓN DE PRIVILEGIOS EN public.profiles (REGLA 1)
+-- Garantizar columnas requeridas en public.profiles antes del trigger (100% idempotente)
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS permissions jsonb DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS tenant_id text DEFAULT 'tenant-principal';
+
 -- Impide que un usuario autenticado modifique su propio rol, permisos o tenant desde la consola del navegador
 CREATE OR REPLACE FUNCTION public.prevent_profile_role_escalation()
 RETURNS trigger

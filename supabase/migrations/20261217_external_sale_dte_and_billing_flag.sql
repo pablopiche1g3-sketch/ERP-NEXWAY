@@ -3,9 +3,74 @@
 -- Fecha: 2026-12-17
 -- ============================================================================
 
+-- 0. Garantizar helpers y columnas base (hace esta migración 100% independiente del orden)
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS permissions jsonb DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS tenant_id text DEFAULT 'tenant-principal';
+
+CREATE OR REPLACE FUNCTION public.current_user_tenant_id()
+RETURNS text
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT COALESCE(
+    (
+      SELECT COALESCE(
+        NULLIF(TRIM(p.tenant_id::text), ''),
+        NULLIF(TRIM(p.permissions->>'tenant_id'), '')
+      )
+      FROM public.profiles p
+      WHERE p.id::text = auth.uid()::text
+      LIMIT 1
+    ),
+    'tenant-principal'
+  );
+$$;
+
+REVOKE ALL ON FUNCTION public.current_user_tenant_id() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.current_user_tenant_id() TO authenticated, service_role;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' AND p.proname = 'is_erp_admin_or_supervisor' AND p.pronargs = 0
+  ) THEN
+    EXECUTE $fn$
+      CREATE FUNCTION public.is_erp_admin_or_supervisor()
+      RETURNS boolean
+      LANGUAGE sql
+      STABLE
+      SECURITY DEFINER
+      SET search_path = public
+      AS $body$
+        SELECT COALESCE(
+          (SELECT lower(trim(role)) FROM public.profiles WHERE id::text = auth.uid()::text LIMIT 1),
+          'pedidos'
+        ) IN (
+          'admin', 'administrador', 'gerencia', 'gerente', 'superadmin', 'super_admin', 'encargado', 'supervisor'
+        );
+      $body$;
+    $fn$;
+    EXECUTE 'REVOKE ALL ON FUNCTION public.is_erp_admin_or_supervisor() FROM PUBLIC, anon';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION public.is_erp_admin_or_supervisor() TO authenticated, service_role';
+  END IF;
+END $$;
+
 -- 1. Interruptor billing_enabled en tenant_plans (default true para compatibilidad)
-ALTER TABLE public.tenant_plans
-  ADD COLUMN IF NOT EXISTS billing_enabled boolean NOT NULL DEFAULT true;
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = 'tenant_plans'
+  ) THEN
+    ALTER TABLE public.tenant_plans
+      ADD COLUMN IF NOT EXISTS billing_enabled boolean NOT NULL DEFAULT true;
+  END IF;
+END $$;
 
 -- 2. Tabla de historial auditable de descargos por venta externa (DTE JSON)
 CREATE TABLE IF NOT EXISTS public.external_sale_dte_logs (
@@ -61,19 +126,24 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.external_sale_dte_logs TO authent
 
 DROP POLICY IF EXISTS "external_sale_dte_logs_auth_select" ON public.external_sale_dte_logs;
 CREATE POLICY "external_sale_dte_logs_auth_select"
-  ON public.external_sale_dte_logs FOR SELECT TO authenticated USING (true);
+  ON public.external_sale_dte_logs FOR SELECT TO authenticated
+  USING (tenant_id = public.current_user_tenant_id());
 
 DROP POLICY IF EXISTS "external_sale_dte_logs_auth_insert" ON public.external_sale_dte_logs;
 CREATE POLICY "external_sale_dte_logs_auth_insert"
-  ON public.external_sale_dte_logs FOR INSERT TO authenticated WITH CHECK (true);
+  ON public.external_sale_dte_logs FOR INSERT TO authenticated
+  WITH CHECK (tenant_id = public.current_user_tenant_id());
 
 DROP POLICY IF EXISTS "external_sale_dte_logs_auth_update" ON public.external_sale_dte_logs;
 CREATE POLICY "external_sale_dte_logs_auth_update"
-  ON public.external_sale_dte_logs FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
+  ON public.external_sale_dte_logs FOR UPDATE TO authenticated
+  USING (tenant_id = public.current_user_tenant_id())
+  WITH CHECK (tenant_id = public.current_user_tenant_id());
 
 DROP POLICY IF EXISTS "external_sale_dte_logs_admin_delete" ON public.external_sale_dte_logs;
 CREATE POLICY "external_sale_dte_logs_admin_delete"
-  ON public.external_sale_dte_logs FOR DELETE TO authenticated USING (is_erp_admin_or_supervisor());
+  ON public.external_sale_dte_logs FOR DELETE TO authenticated
+  USING (tenant_id = public.current_user_tenant_id() AND public.is_erp_admin_or_supervisor());
 
 -- 3. Tabla de mapeo persistente de códigos externos <-> SKU interno
 CREATE TABLE IF NOT EXISTS public.external_sku_mappings (
@@ -96,16 +166,21 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.external_sku_mappings TO authenti
 
 DROP POLICY IF EXISTS "external_sku_mappings_auth_select" ON public.external_sku_mappings;
 CREATE POLICY "external_sku_mappings_auth_select"
-  ON public.external_sku_mappings FOR SELECT TO authenticated USING (true);
+  ON public.external_sku_mappings FOR SELECT TO authenticated
+  USING (tenant_id = public.current_user_tenant_id());
 
 DROP POLICY IF EXISTS "external_sku_mappings_auth_insert" ON public.external_sku_mappings;
 CREATE POLICY "external_sku_mappings_auth_insert"
-  ON public.external_sku_mappings FOR INSERT TO authenticated WITH CHECK (true);
+  ON public.external_sku_mappings FOR INSERT TO authenticated
+  WITH CHECK (tenant_id = public.current_user_tenant_id());
 
 DROP POLICY IF EXISTS "external_sku_mappings_auth_update" ON public.external_sku_mappings;
 CREATE POLICY "external_sku_mappings_auth_update"
-  ON public.external_sku_mappings FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
+  ON public.external_sku_mappings FOR UPDATE TO authenticated
+  USING (tenant_id = public.current_user_tenant_id())
+  WITH CHECK (tenant_id = public.current_user_tenant_id());
 
 DROP POLICY IF EXISTS "external_sku_mappings_admin_delete" ON public.external_sku_mappings;
 CREATE POLICY "external_sku_mappings_admin_delete"
-  ON public.external_sku_mappings FOR DELETE TO authenticated USING (is_erp_admin_or_supervisor());
+  ON public.external_sku_mappings FOR DELETE TO authenticated
+  USING (tenant_id = public.current_user_tenant_id() AND public.is_erp_admin_or_supervisor());
