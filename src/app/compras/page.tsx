@@ -133,14 +133,6 @@ function ComprasContent() {
                   Recepción / Compra
                 </TabsTrigger>
               )}
-              {showOrdenes && (
-                <TabsTrigger
-                  value="ordenes"
-                  className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
-                >
-                  OC Rápida
-                </TabsTrigger>
-              )}
               {showBandeja && (
                 <TabsTrigger
                   value="gmail"

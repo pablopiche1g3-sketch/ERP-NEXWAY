@@ -7,7 +7,6 @@ import { Button } from '@/components/ui/button';
 import CxcTab from './components/CxcTab';
 import CxpTab from './components/CxpTab';
 import QuedanTab from './components/QuedanTab';
-import PayrollTab from './components/PayrollTab';
 import CashFlowTab from './components/CashFlowTab';
 import BankingTab from './components/BankingTab';
 import CreditScoringTab from './components/CreditScoringTab';
@@ -381,7 +380,24 @@ function FinanzasContent() {
         </TabsContent>
 
         <TabsContent value="payroll" className="outline-none">
-          <PayrollTab />
+          <div className="p-8 rounded-2xl border border-border bg-card text-center space-y-3 max-w-xl mx-auto my-6">
+            <Users className="h-10 w-10 mx-auto text-emerald-500" />
+            <h3 className="text-base font-black text-foreground">
+              Planilla y Talento Humano ahora viven unificados en Recursos Humanos (/rrhh)
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              Para evitar trabajar en dos pantallas distintas, toda la gestión de Expedientes 360°, Planilla SV 2026, Anticipos, Asistencia, Liquidaciones y Tablero Ejecutivo se centralizó en el módulo de Recursos Humanos.
+            </p>
+            <Button
+              type="button"
+              onClick={() => {
+                if (typeof window !== 'undefined') window.location.href = '/rrhh?tab=planilla';
+              }}
+              className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs h-10 px-5"
+            >
+              Ir a Recursos Humanos → Planilla SV
+            </Button>
+          </div>
         </TabsContent>
       </Tabs>
     </div>

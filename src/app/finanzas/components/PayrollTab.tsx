@@ -31,7 +31,7 @@ import {
   type PayrollRunEmployeeDetail,
   type PayrollRunRecord,
 } from '@/lib/payroll-helpers';
-import { loadUnifiedHrEmployees } from '@/lib/hr-sv-2026';
+import { loadUnifiedHrEmployees, loadHrOvertimeAndLeaves } from '@/lib/hr-sv-2026';
 import { useToast } from '@/hooks/use-toast';
 import {
   Banknote,
@@ -978,6 +978,72 @@ export default function PayrollTab() {
     await loadData();
   };
 
+  const [isImportingHrExtras, setIsImportingHrExtras] = useState(false);
+
+  const handleImportHrOvertimeAndLeaves = async () => {
+    setIsImportingHrExtras(true);
+    try {
+      const currentMonthPrefix = new Date().toISOString().slice(0, 7);
+      const records = await loadHrOvertimeAndLeaves();
+      const existingSourceIds = new Set(bonuses.map((b: any) => b?.hr_source_id).filter(Boolean));
+      const newItems: any[] = [];
+
+      records
+        .filter((r) => String(r.date || '').startsWith(currentMonthPrefix) && !existingSourceIds.has(r.id))
+        .forEach((r) => {
+          const empObj = employees.find((e: any) => e.id === r.employeeId);
+          if (!empObj) return;
+          if (r.kind === 'OVERTIME' && Number(r.amountUsd || 0) > 0) {
+            newItems.push({
+              id: `bonus_hr_${r.id}`,
+              hr_source_id: r.id,
+              profile_id: empObj.id,
+              employee_email: empObj.email || 'Colaborador',
+              employee_name: getEmployeeName(empObj),
+              amount: Number(Number(r.amountUsd).toFixed(2)),
+              reason: `Horas Extras (${r.hours}h · ${r.overtimeType || '2x'}) ${r.date}`,
+              month: payrollPeriod,
+              status: 'PENDIENTE',
+              created_at: new Date().toISOString(),
+            });
+          } else if (r.kind === 'LEAVE' && r.leaveType === 'PERMISO_SIN_GOCE' && Number(r.deductionUsd || 0) > 0) {
+            newItems.push({
+              id: `bonus_hr_${r.id}`,
+              hr_source_id: r.id,
+              profile_id: empObj.id,
+              employee_email: empObj.email || 'Colaborador',
+              employee_name: getEmployeeName(empObj),
+              amount: -Number(Number(r.deductionUsd).toFixed(2)),
+              reason: `Descuento Permiso sin Goce (${r.days}d) ${r.date}`,
+              month: payrollPeriod,
+              status: 'PENDIENTE',
+              created_at: new Date().toISOString(),
+            });
+          }
+        });
+
+      if (newItems.length === 0) {
+        toast({
+          title: 'Sin novedades pendientes',
+          description: `No hay horas extras ni permisos sin goce nuevos de ${currentMonthPrefix} por importar desde RRHH.`,
+        });
+        return;
+      }
+
+      const nextBonuses = [...newItems, ...bonuses];
+      await persistHrData({ nextBonuses });
+      toast({
+        title: `${newItems.length} novedad(es) importadas de RRHH ✓`,
+        description: 'Horas extras y permisos sin goce del mes sumados a la corrida actual.',
+      });
+      await loadData();
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error importando de RRHH', description: err?.message });
+    } finally {
+      setIsImportingHrExtras(false);
+    }
+  };
+
   const handleSaveBonusModal = async () => {
     const amt = parseFloat(bonusAmount) || 0;
     if (!bonusEmployeeId || amt <= 0) {
@@ -1191,6 +1257,21 @@ export default function PayrollTab() {
                         <SelectItem value="MENSUAL" className="text-xs font-semibold">Mensual</SelectItem>
                       </SelectContent>
                     </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground block">Novedades RRHH</Label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isImportingHrExtras}
+                      onClick={handleImportHrOvertimeAndLeaves}
+                      className="h-9 rounded-xl text-xs font-bold border-indigo-500/40 text-indigo-700 dark:text-indigo-300 gap-1.5"
+                      title="Importa horas extras y permisos sin goce registrados en /rrhh → Asistencia y Extras"
+                    >
+                      {isImportingHrExtras ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                      Importar Extras / Permisos
+                    </Button>
                   </div>
                   <div className="space-y-1">
                     <Label className="text-[10px] font-black uppercase text-muted-foreground block">Cuenta Pago</Label>

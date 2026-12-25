@@ -2670,20 +2670,27 @@ export default function BillingPage() {
 
   const handleOpenShift = async () => {
     setShiftError('');
-    if (!shiftPassword) {
-      setShiftError('Ingresa tu contraseña.');
-      return;
-    }
-    
-    // Simplificación de validación para entorno local / demostrativo
-    if (shiftPassword.length < 4) {
-      setShiftError('Contraseña incorrecta (Usa al menos 4 caracteres).');
+    if (!shiftPassword || shiftPassword.trim().length < 4) {
+      setShiftError('Ingresa tu PIN de seguridad (mínimo 4 caracteres).');
       return;
     }
 
+    const pinRes = await verifySecurityPin(shiftPassword, user?.email || undefined);
+    if (!pinRes.valid) {
+      setShiftError(pinRes.error || 'PIN de seguridad inválido.');
+      return;
+    }
+
+    const openedIso = new Date().toISOString();
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem('pos_shift_opened_at', openedIso);
+    }
     setIsShiftOpen(true);
     setShiftPassword('');
-    toast({ title: 'Turno Abierto', description: 'Jornada iniciada con éxito.' });
+    toast({
+      title: 'Turno Abierto 🔐',
+      description: `Jornada iniciada por ${pinRes.authorizedByName || user?.email || 'Operador'}.`,
+    });
   };
 
   const handleCloseShift = async () => {
@@ -2696,16 +2703,22 @@ export default function BillingPage() {
       const status = diff === 0 ? 'CERRADO' : 'DESCUADRE';
 
       const { data: { user } } = await supabase.auth.getUser();
+      const realOpenedAt =
+        (typeof window !== 'undefined' && sessionStorage.getItem('pos_shift_opened_at')) ||
+        new Date().toISOString();
 
       await supabase.from('cierre_turnos_log').insert({
         user_id: user?.id,
-        opened_at: new Date(new Date().setHours(8,0,0,0)).toISOString(), // mock open time
+        opened_at: realOpenedAt,
         closed_at: new Date().toISOString(),
         expected_cash: expected,
         reported_cash: reported,
         difference: diff,
         status: status
       });
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem('pos_shift_opened_at');
+      }
 
       toast({ 
         title: 'Turno Cerrado', 
