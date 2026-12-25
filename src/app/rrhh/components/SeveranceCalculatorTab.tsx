@@ -58,8 +58,14 @@ export default function SeveranceCalculatorTab({ employees }: SeveranceCalculato
       setMonthlySalary(String(first.baseSalary || 0));
       setHireDate(first.hireDate || '');
       setWageSector(first.wageSector || 'COMERCIO_SERVICIOS');
+      setLoansDeduction(String(Number(loansMapByEmp[first.id] || 0).toFixed(2)));
+    } else if (selectedEmpId && employees.length > 0) {
+      const current = employees.find((e) => e.id === selectedEmpId);
+      if (current && (parseFloat(monthlySalary) || 0) <= 0 && Number(current.baseSalary || 0) > 0) {
+        setMonthlySalary(String(current.baseSalary));
+      }
     }
-  }, [employees, selectedEmpId]);
+  }, [employees, selectedEmpId, loansMapByEmp]);
 
   const handleSelectEmployee = (id: string) => {
     setSelectedEmpId(id);
@@ -220,8 +226,13 @@ export default function SeveranceCalculatorTab({ employees }: SeveranceCalculato
 
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <Label className="text-[10px] font-bold uppercase text-muted-foreground">Salario Base Mensual ($)</Label>
+              <Label className="text-[10px] font-bold uppercase text-muted-foreground">Salario según Planilla ($)</Label>
               <Input type="number" step="0.01" min={0} value={monthlySalary} onChange={(e) => setMonthlySalary(e.target.value)} className="h-9 mt-1 font-mono font-bold text-xs" />
+              <p className="text-[10px] text-muted-foreground mt-1">
+                {selectedEmp && Number(selectedEmp.baseSalary || 0) > 0
+                  ? `Sincronizado de Planilla ($${Number(selectedEmp.baseSalary).toFixed(2)}/mes). Editable para simular.`
+                  : 'Sin salario asignado en Planilla aún.'}
+              </p>
             </div>
             <div>
               <Label className="text-[10px] font-bold uppercase text-muted-foreground">Sector Salario Mín. MTPS</Label>

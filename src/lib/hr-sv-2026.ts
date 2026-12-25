@@ -3,6 +3,7 @@ import { fetchSystemAppUsers, isPlatformOwnerHiddenEmail } from '@/lib/session-o
 import { calculateElSalvadorStatutory, type PayrollFrequency } from '@/lib/payroll-helpers';
 
 export const HR_EMPLOYEES_DIRECTORY_KEY = 'hr_employees_directory';
+export const PAYROLL_HR_REGISTRY_KEY = 'payroll_hr_registry';
 export const HR_UPDATED_EVENT = 'nexway:hr-updated';
 
 /**
@@ -311,12 +312,18 @@ export function calculateVacationSv(monthlySalary: number): VacationSvCalculatio
  * Cero datos demo.
  */
 export async function loadUnifiedHrEmployees(): Promise<HrEmployeeRecord[]> {
-  const [erpUsers, dirRow, branchesRes] = await Promise.all([
+  const [erpUsers, dirRow, payrollRow, branchesRes] = await Promise.all([
     fetchSystemAppUsers().catch(() => []),
     supabase
       .from('system_config')
       .select('value')
       .eq('key', HR_EMPLOYEES_DIRECTORY_KEY)
+      .maybeSingle()
+      .then((r) => r.data?.value, () => null),
+    supabase
+      .from('system_config')
+      .select('value')
+      .eq('key', PAYROLL_HR_REGISTRY_KEY)
       .maybeSingle()
       .then((r) => r.data?.value, () => null),
     supabase
@@ -328,6 +335,11 @@ export async function loadUnifiedHrEmployees(): Promise<HrEmployeeRecord[]> {
 
   const branchNameById = new Map<string, string>();
   (branchesRes || []).forEach((b: any) => branchNameById.set(b.id, b.name || 'Sucursal'));
+
+  const payrollBaseSalaries: Record<string, number> =
+    payrollRow && typeof payrollRow === 'object' && (payrollRow as any).baseSalaries && typeof (payrollRow as any).baseSalaries === 'object'
+      ? ((payrollRow as any).baseSalaries as Record<string, number>)
+      : {};
 
   const savedMap: Record<string, Partial<HrEmployeeRecord>> = {};
   if (Array.isArray(dirRow)) {
@@ -379,7 +391,12 @@ export async function loadUnifiedHrEmployees(): Promise<HrEmployeeRecord[]> {
         contractType: (saved.contractType as HrContractType) || 'TIEMPO_COMPLETO',
         fiscalRegime: (saved.fiscalRegime as HrFiscalRegime) || 'PLANILLA',
         wageSector: (saved.wageSector as MinimumWageSector) || 'COMERCIO_SERVICIOS',
-        baseSalary: Number(saved.baseSalary ?? u.base_salary ?? 0) || 0,
+        baseSalary:
+          (Number(payrollBaseSalaries[uid]) > 0
+            ? Number(payrollBaseSalaries[uid])
+            : Number(saved.baseSalary) > 0
+            ? Number(saved.baseSalary)
+            : Number(u.base_salary ?? 0)) || 0,
         bankName: saved.bankName || '',
         bankAccount: saved.bankAccount || '',
         paymentMethod: (saved.paymentMethod as any) || 'TRANSFERENCIA',
@@ -419,7 +436,10 @@ export async function loadUnifiedHrEmployees(): Promise<HrEmployeeRecord[]> {
       contractType: (rec.contractType as HrContractType) || 'TIEMPO_COMPLETO',
       fiscalRegime: (rec.fiscalRegime as HrFiscalRegime) || 'PLANILLA',
       wageSector: (rec.wageSector as MinimumWageSector) || 'COMERCIO_SERVICIOS',
-      baseSalary: Number(rec.baseSalary || 0) || 0,
+      baseSalary:
+        (Number(payrollBaseSalaries[id]) > 0
+          ? Number(payrollBaseSalaries[id])
+          : Number(rec.baseSalary || 0)) || 0,
       bankName: rec.bankName || '',
       bankAccount: rec.bankAccount || '',
       paymentMethod: (rec.paymentMethod as any) || 'TRANSFERENCIA',
@@ -463,6 +483,28 @@ export async function saveHrEmployeeRecord(record: HrEmployeeRecord): Promise<{ 
         .update({ base_salary: Number(record.baseSalary) })
         .eq('id', record.linkedUserId)
         .then(() => {}, () => {});
+    }
+
+    // Sincronizar también el salario en payroll_hr_registry.baseSalaries (para mantener Planilla y Liquidaciones alineados)
+    if (Number(record.baseSalary) >= 0) {
+      try {
+        const { data: payrollCfg } = await supabase
+          .from('system_config')
+          .select('value')
+          .eq('key', PAYROLL_HR_REGISTRY_KEY)
+          .maybeSingle();
+        const curPayroll =
+          payrollCfg?.value && typeof payrollCfg.value === 'object' && !Array.isArray(payrollCfg.value)
+            ? { ...(payrollCfg.value as Record<string, any>) }
+            : {};
+        const nextSalaries = {
+          ...(curPayroll.baseSalaries && typeof curPayroll.baseSalaries === 'object' ? curPayroll.baseSalaries : {}),
+          [record.id]: Number(record.baseSalary || 0),
+        };
+        await supabase
+          .from('system_config')
+          .upsert({ key: PAYROLL_HR_REGISTRY_KEY, value: { ...curPayroll, baseSalaries: nextSalaries } }, { onConflict: 'key' });
+      } catch {}
     }
 
     notifyHrUpdated();

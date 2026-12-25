@@ -1184,16 +1184,27 @@ export default function InventoryTab({
   const bulkCancelRef = useRef<boolean>(false);
   const [bulkDuplicateCount, setBulkDuplicateCount] = useState<number>(0);
   const [bulkFailedRows, setBulkFailedRows] = useState<Array<{ sku: string; reason: string }>>([]);
+  const [bulkHasStockCol, setBulkHasStockCol] = useState<boolean>(false);
+  const [bulkStockWarehouseId, setBulkStockWarehouseId] = useState<string>('');
+  const [bulkStockMode, setBulkStockMode] = useState<'REPLACE' | 'ADD'>('REPLACE');
+
+  useEffect(() => {
+    if (restrictedWarehouseId) {
+      setBulkStockWarehouseId(restrictedWarehouseId);
+    } else if (!bulkStockWarehouseId && warehouses.length > 0) {
+      setBulkStockWarehouseId(warehouses[0].id);
+    }
+  }, [warehouses, restrictedWarehouseId, bulkStockWarehouseId]);
 
   const handleDownloadTemplate = async () => {
     const XLSX = await import('xlsx');
     const plantillaData = [
-      ['SKU', 'Descripción', 'Categoría', 'Costo', 'Precio'],
-      ['PROD-001', 'Producto ejemplo 1', 'General', 5.5, 9.95],
-      ['PROD-002', 'Producto ejemplo 2', 'Ferretería', 12.0, 19.5],
+      ['SKU', 'Descripción', 'Categoría', 'Costo', 'Precio', 'Existencias'],
+      ['PROD-001', 'Producto ejemplo 1', 'General', 5.5, 9.95, 25],
+      ['PROD-002', 'Producto ejemplo 2', 'Ferretería', 12.0, 19.5, 10],
     ];
     const ws = XLSX.utils.aoa_to_sheet(plantillaData);
-    ws['!cols'] = [{ wch: 18 }, { wch: 40 }, { wch: 18 }, { wch: 12 }, { wch: 12 }];
+    ws['!cols'] = [{ wch: 18 }, { wch: 40 }, { wch: 18 }, { wch: 12 }, { wch: 12 }, { wch: 14 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Productos');
     XLSX.writeFile(wb, 'plantilla_nexway_masiva.xlsx');
@@ -1202,9 +1213,9 @@ export default function InventoryTab({
 
   const handleDownloadCsvTemplate = () => {
     const csvContent =
-      '\uFEFFSKU,DESCRIPCION,CATEGORIA,COSTO,PRECIO\n' +
-      'PROD-001,Producto ejemplo 1,General,5.50,9.95\n' +
-      'PROD-002,Producto ejemplo 2,Ferretería,12.00,19.50\n';
+      '\uFEFFSKU,DESCRIPCION,CATEGORIA,COSTO,PRECIO,EXISTENCIAS\n' +
+      'PROD-001,Producto ejemplo 1,General,5.50,9.95,25\n' +
+      'PROD-002,Producto ejemplo 2,Ferretería,12.00,19.50,10\n';
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1214,7 +1225,7 @@ export default function InventoryTab({
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 3000);
-    toast({ title: 'Plantilla CSV UTF-8 descargada ✓', description: 'Ideal para cargas de 10,000+ códigos.' });
+    toast({ title: 'Plantilla CSV UTF-8 descargada ✓', description: 'Incluye columna EXISTENCIAS para cargar stock inicial.' });
   };
 
   const parseCsvLine = (line: string, delimiter: string): string[] => {
@@ -1247,6 +1258,7 @@ export default function InventoryTab({
     setBulkInvalidRows([]);
     setBulkFailedRows([]);
     setBulkDuplicateCount(0);
+    setBulkHasStockCol(false);
     setBulkProgressPercent(0);
     setBulkProgressText('');
 
@@ -1268,9 +1280,13 @@ export default function InventoryTab({
     }
 
     try {
-      const validTempMap = new Map<string, { sku: string; descripcion: string; category?: string; cost?: number; price?: number }>();
+      const validTempMap = new Map<
+        string,
+        { sku: string; descripcion: string; category?: string; cost?: number; price?: number; stock?: number }
+      >();
       const invalidTemp: any[] = [];
       let duplicatesFound = 0;
+      let detectedStockCol = false;
 
       const pushRowObj = (
         rowNum: number,
@@ -1278,7 +1294,8 @@ export default function InventoryTab({
         descRaw: string,
         catRaw?: string,
         costRaw?: any,
-        priceRaw?: any
+        priceRaw?: any,
+        stockRaw?: any
       ) => {
         const cleanSku = String(skuRaw || '').trim().toUpperCase();
         if (!cleanSku) {
@@ -1290,12 +1307,15 @@ export default function InventoryTab({
         const cleanCat = String(catRaw || '').trim() || 'General';
         const parsedCost = parseFloat(String(costRaw ?? '').replace(/[^0-9.-]/g, ''));
         const parsedPrice = parseFloat(String(priceRaw ?? '').replace(/[^0-9.-]/g, ''));
+        const hasStockVal = stockRaw !== undefined && stockRaw !== null && String(stockRaw).trim() !== '';
+        const parsedStock = hasStockVal ? parseFloat(String(stockRaw).replace(/[^0-9.-]/g, '')) : NaN;
         validTempMap.set(cleanSku, {
           sku: cleanSku,
           descripcion: cleanDesc,
           category: cleanCat,
           cost: !Number.isNaN(parsedCost) && parsedCost >= 0 ? parsedCost : 0,
           price: !Number.isNaN(parsedPrice) && parsedPrice >= 0 ? parsedPrice : 0,
+          stock: hasStockVal ? (!Number.isNaN(parsedStock) && parsedStock >= 0 ? parsedStock : 0) : undefined,
         });
       };
 
@@ -1312,6 +1332,7 @@ export default function InventoryTab({
         let catCol = -1;
         let costCol = -1;
         let priceCol = -1;
+        let stockCol = -1;
 
         const handleLine = (rawLine: string) => {
           const line = rawLine.replace(/^\uFEFF/, '').trim();
@@ -1327,11 +1348,14 @@ export default function InventoryTab({
             const cIdx = headers.findIndex((h) => h.includes('categ'));
             const coIdx = headers.findIndex((h) => h.includes('costo') || h.includes('cost'));
             const pIdx = headers.findIndex((h) => h.includes('precio') || h.includes('price') || h.includes('pvp'));
+            const stIdx = headers.findIndex((h) => h.includes('existenc') || h.includes('stock') || h.includes('cantid') || h === 'qty');
             skuCol = sIdx !== -1 ? sIdx : 0;
             descCol = dIdx !== -1 ? dIdx : headers.length >= 2 && skuCol !== 1 ? 1 : -1;
             catCol = cIdx;
             costCol = coIdx;
             priceCol = pIdx;
+            stockCol = stIdx;
+            if (stIdx !== -1) detectedStockCol = true;
             return;
           }
           const cols = parseCsvLine(line, delimiter);
@@ -1341,7 +1365,8 @@ export default function InventoryTab({
             descCol !== -1 ? cols[descCol] || '' : '',
             catCol !== -1 ? cols[catCol] : undefined,
             costCol !== -1 ? cols[costCol] : undefined,
-            priceCol !== -1 ? cols[priceCol] : undefined
+            priceCol !== -1 ? cols[priceCol] : undefined,
+            stockCol !== -1 ? cols[stockCol] : undefined
           );
         };
 
@@ -1377,13 +1402,28 @@ export default function InventoryTab({
             .map((l) => JSON.parse(l));
         }
         arr.forEach((obj, idx) => {
+          const rawSt =
+            obj?.existencias ??
+            obj?.EXISTENCIAS ??
+            obj?.existencia ??
+            obj?.EXISTENCIA ??
+            obj?.stock ??
+            obj?.STOCK ??
+            obj?.quantity ??
+            obj?.cantidad ??
+            obj?.CANTIDAD ??
+            obj?.qty;
+          if (rawSt !== undefined && rawSt !== null && String(rawSt).trim() !== '') {
+            detectedStockCol = true;
+          }
           pushRowObj(
             idx + 1,
             obj?.sku ?? obj?.SKU ?? obj?.codigo ?? obj?.CODIGO ?? '',
             obj?.name ?? obj?.nombre ?? obj?.descripcion ?? obj?.DESCRIPCION ?? '',
             obj?.category ?? obj?.categoria ?? obj?.CATEGORIA,
             obj?.cost ?? obj?.costo ?? obj?.COSTO,
-            obj?.price ?? obj?.precio ?? obj?.PRECIO
+            obj?.price ?? obj?.precio ?? obj?.PRECIO,
+            rawSt
           );
         });
       }
@@ -1404,8 +1444,10 @@ export default function InventoryTab({
         const catCol = headersRaw.findIndex((h) => h.includes('categ'));
         const costCol = headersRaw.findIndex((h) => h.includes('costo') || h.includes('cost'));
         const priceCol = headersRaw.findIndex((h) => h.includes('precio') || h.includes('price') || h.includes('pvp'));
+        const stockCol = headersRaw.findIndex((h) => h.includes('existenc') || h.includes('stock') || h.includes('cantid') || h === 'qty');
         if (skuCol === -1) skuCol = 0;
         if (descCol === -1 && headersRaw.length >= 2 && skuCol !== 1) descCol = 1;
+        if (stockCol !== -1) detectedStockCol = true;
 
         for (let i = 1; i < rows.length; i++) {
           const row = rows[i];
@@ -1416,7 +1458,8 @@ export default function InventoryTab({
             descCol !== -1 ? row[descCol] ?? '' : '',
             catCol !== -1 ? row[catCol] : undefined,
             costCol !== -1 ? row[costCol] : undefined,
-            priceCol !== -1 ? row[priceCol] : undefined
+            priceCol !== -1 ? row[priceCol] : undefined,
+            stockCol !== -1 ? row[stockCol] : undefined
           );
         }
       }
@@ -1425,6 +1468,7 @@ export default function InventoryTab({
       setBulkValidProducts(validTemp);
       setBulkInvalidRows(invalidTemp);
       setBulkDuplicateCount(duplicatesFound);
+      setBulkHasStockCol(detectedStockCol);
       setBulkProgressText('');
 
       if (invalidTemp.length > 0) {
@@ -1456,7 +1500,11 @@ export default function InventoryTab({
 
     const CHUNK_SIZE = 500;
     const totalChunks = Math.ceil(bulkValidProducts.length / CHUNK_SIZE);
+    const targetWarehouseId = restrictedWarehouseId || bulkStockWarehouseId || warehouses[0]?.id || '';
+    const shouldUploadStock = bulkHasStockCol && Boolean(targetWarehouseId);
+    const targetWarehouseName = warehouses.find((w) => w.id === targetWarehouseId)?.name || 'Bodega';
     let successCount = 0;
+    let stockUpdatedCount = 0;
     const failedList: Array<{ sku: string; reason: string }> = [];
     let cancelled = false;
 
@@ -1505,6 +1553,63 @@ export default function InventoryTab({
 
       if (chunkOk) {
         successCount += chunk.length;
+
+        if (shouldUploadStock) {
+          const rowsWithStock = chunk.filter((p: any) => p.stock !== undefined);
+          if (rowsWithStock.length > 0) {
+            const existingQtyMap: Record<string, number> = {};
+            if (bulkStockMode === 'ADD') {
+              const skusInChunk = rowsWithStock.map((p: any) => p.sku.toUpperCase());
+              const { data: currentStockRows } = await supabase
+                .from('inventory_stock')
+                .select('sku, quantity')
+                .eq('warehouse_id', targetWarehouseId)
+                .in('sku', skusInChunk);
+              (currentStockRows || []).forEach((r: any) => {
+                existingQtyMap[String(r.sku).toUpperCase()] = Number(r.quantity || 0);
+              });
+            }
+
+            const stockPayload = rowsWithStock.map((p: any) => {
+              const cleanSku = p.sku.toUpperCase();
+              const incomingQty = Math.max(0, Number(p.stock || 0));
+              const finalQty =
+                bulkStockMode === 'ADD'
+                  ? Number(((existingQtyMap[cleanSku] || 0) + incomingQty).toFixed(4))
+                  : incomingQty;
+              return {
+                sku: cleanSku,
+                warehouse_id: targetWarehouseId,
+                quantity: finalQty,
+              };
+            });
+
+            let stockOk = false;
+            let stockErrMsg = '';
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              const { error: stockErr } = await supabase
+                .from('inventory_stock')
+                .upsert(stockPayload, { onConflict: 'sku,warehouse_id' });
+              if (!stockErr) {
+                stockOk = true;
+                break;
+              }
+              stockErrMsg = stockErr.message || 'Error al guardar existencias';
+              if (attempt < 3) {
+                setBulkProgressText(`Reintentando existencias lote ${i + 1} (intento ${attempt + 1}/3)...`);
+                await new Promise((r) => setTimeout(r, 700 * attempt));
+              }
+            }
+
+            if (stockOk) {
+              stockUpdatedCount += stockPayload.length;
+            } else {
+              rowsWithStock.forEach((p: any) =>
+                failedList.push({ sku: p.sku, reason: `Stock: ${stockErrMsg}` })
+              );
+            }
+          }
+        }
       } else {
         chunk.forEach((p: any) => failedList.push({ sku: p.sku, reason: lastErrMsg }));
       }
@@ -1521,11 +1626,15 @@ export default function InventoryTab({
     } else if (failedList.length === 0) {
       toast({
         title: 'Carga masiva completada ✓',
-        description: `${successCount.toLocaleString()} productos guardados en Supabase correctamente.`,
+        description:
+          stockUpdatedCount > 0
+            ? `${successCount.toLocaleString()} productos y ${stockUpdatedCount.toLocaleString()} existencias guardadas en "${targetWarehouseName}".`
+            : `${successCount.toLocaleString()} productos guardados en Supabase correctamente.`,
       });
       setBulkValidProducts([]);
       setBulkInvalidRows([]);
       setBulkDuplicateCount(0);
+      setBulkHasStockCol(false);
       setBulkFile(null);
       if (bulkFileInputRef.current) bulkFileInputRef.current.value = '';
       await loadSupabaseData();
@@ -3289,7 +3398,7 @@ export default function InventoryTab({
                         <div className="flex items-start gap-2">
                           <span className="w-4 h-4 rounded-full bg-indigo-600 text-white text-[10px] font-black flex items-center justify-center shrink-0 mt-0.5">1</span>
                           <span className="text-muted-foreground">
-                            Descarga la plantilla (<strong className="text-foreground">SKU, Descripción, Categoría, Costo, Precio</strong>) y llena tus productos.
+                            Descarga la plantilla (<strong className="text-foreground">SKU, Descripción, Categoría, Costo, Precio, Existencias</strong>) y llena tus productos.
                           </span>
                         </div>
                         <div className="flex items-start gap-2">
@@ -3346,6 +3455,64 @@ export default function InventoryTab({
                               </Badge>
                             )}
                           </div>
+
+                          {bulkHasStockCol && (
+                            <div className="rounded-xl border border-blue-500/30 bg-blue-500/[0.06] p-3 space-y-2.5 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-bold text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
+                                  <Warehouse size={14} /> Columna EXISTENCIAS detectada
+                                </span>
+                                <Badge variant="outline" className="text-[10px] border-blue-500/40 text-blue-700 dark:text-blue-300">
+                                  {bulkValidProducts.filter((p: any) => Number(p.stock || 0) > 0).length.toLocaleString()} con stock &gt; 0
+                                </Badge>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div>
+                                  <Label className="text-[10px] font-bold uppercase text-muted-foreground">Bodega de Destino</Label>
+                                  <select
+                                    value={restrictedWarehouseId || bulkStockWarehouseId}
+                                    disabled={Boolean(restrictedWarehouseId)}
+                                    onChange={(e) => setBulkStockWarehouseId(e.target.value)}
+                                    className="w-full h-8 mt-1 rounded-lg border border-border bg-background px-2 text-xs font-semibold"
+                                  >
+                                    {warehouses.length === 0 && <option value="">Sin bodegas registradas</option>}
+                                    {warehouses.map((w) => (
+                                      <option key={w.id} value={w.id}>
+                                        {w.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <Label className="text-[10px] font-bold uppercase text-muted-foreground">Modo de Existencias</Label>
+                                  <div className="grid grid-cols-2 gap-1 mt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setBulkStockMode('REPLACE')}
+                                      className={`h-8 rounded-lg text-[10.5px] font-bold border transition-colors ${
+                                        bulkStockMode === 'REPLACE'
+                                          ? 'bg-blue-600 text-white border-blue-600'
+                                          : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                                      }`}
+                                    >
+                                      Reemplazar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setBulkStockMode('ADD')}
+                                      className={`h-8 rounded-lg text-[10.5px] font-bold border transition-colors ${
+                                        bulkStockMode === 'ADD'
+                                          ? 'bg-blue-600 text-white border-blue-600'
+                                          : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                                      }`}
+                                    >
+                                      Sumar stock
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          )}
 
                           {bulkInvalidRows.length > 0 && (
                             <div className="p-3 bg-rose-50 dark:bg-rose-950/20 rounded-xl border border-rose-100 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-400">
@@ -3463,6 +3630,7 @@ export default function InventoryTab({
                                   setBulkFile(null);
                                   setBulkValidProducts([]);
                                   setBulkInvalidRows([]);
+                                  setBulkHasStockCol(false);
                                   if (bulkFileInputRef.current) bulkFileInputRef.current.value = '';
                                 }}
                               >
@@ -3487,12 +3655,16 @@ export default function InventoryTab({
                               <TableRow>
                                 <TableHead className="text-[10px] font-black uppercase whitespace-nowrap px-4 py-3">CÓDIGO (SKU)</TableHead>
                                 <TableHead className="text-[10px] font-black uppercase whitespace-nowrap px-4 py-3">DESCRIPCIÓN</TableHead>
+                                <TableHead className="text-[10px] font-black uppercase whitespace-nowrap px-3 py-3 text-right">PRECIO</TableHead>
+                                {bulkHasStockCol && (
+                                  <TableHead className="text-[10px] font-black uppercase whitespace-nowrap px-3 py-3 text-right">EXIST.</TableHead>
+                                )}
                               </TableRow>
                             </TableHeader>
                             <TableBody>
                               {bulkValidProducts.length === 0 ? (
                                 <TableRow>
-                                  <TableCell colSpan={2} className="text-center py-32 text-slate-400 italic text-xs">
+                                  <TableCell colSpan={bulkHasStockCol ? 4 : 3} className="text-center py-32 text-slate-400 italic text-xs">
                                     Cargue un archivo CSV o Excel para ver la previsualización aquí.
                                   </TableCell>
                                 </TableRow>
@@ -3504,6 +3676,14 @@ export default function InventoryTab({
                                   <TableCell className="text-[11px] font-medium text-slate-700 dark:text-muted-foreground px-4 py-2.5">
                                     {row.descripcion}
                                   </TableCell>
+                                  <TableCell className="text-[11px] font-mono font-bold text-right px-3 py-2.5 whitespace-nowrap">
+                                    ${Number(row.price || 0).toFixed(2)}
+                                  </TableCell>
+                                  {bulkHasStockCol && (
+                                    <TableCell className="text-[11px] font-mono font-black text-right px-3 py-2.5 whitespace-nowrap text-blue-600 dark:text-blue-400">
+                                      {row.stock !== undefined ? Number(row.stock).toLocaleString() : '—'}
+                                    </TableCell>
+                                  )}
                                 </TableRow>
                               ))}
                             </TableBody>

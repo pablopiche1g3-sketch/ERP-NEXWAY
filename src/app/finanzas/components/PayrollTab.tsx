@@ -31,7 +31,7 @@ import {
   type PayrollRunEmployeeDetail,
   type PayrollRunRecord,
 } from '@/lib/payroll-helpers';
-import { loadUnifiedHrEmployees, loadHrOvertimeAndLeaves } from '@/lib/hr-sv-2026';
+import { loadUnifiedHrEmployees, loadHrOvertimeAndLeaves, type HrOvertimeOrLeaveRecord } from '@/lib/hr-sv-2026';
 import { useToast } from '@/hooks/use-toast';
 import {
   Banknote,
@@ -85,6 +85,8 @@ export default function PayrollTab() {
   const [baseSalaries, setBaseSalaries] = useState<Record<string, number>>({});
   const [overtimeMap, setOvertimeMap] = useState<Record<string, number>>({});
   const [otherDedMap, setOtherDedMap] = useState<Record<string, number>>({});
+  const [hrOvertimeLeaves, setHrOvertimeLeaves] = useState<HrOvertimeOrLeaveRecord[]>([]);
+  const [includeHrExtrasAuto, setIncludeHrExtrasAuto] = useState<boolean>(true);
   const [isProcessingPayroll, setIsProcessingPayroll] = useState(false);
   const [savingSalaries, setSavingSalaries] = useState(false);
 
@@ -138,12 +140,14 @@ export default function PayrollTab() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [appUsers, unifiedHr, cfgRes, salesRes] = await Promise.all([
+      const [appUsers, unifiedHr, hrNovelties, cfgRes, salesRes] = await Promise.all([
         fetchSystemAppUsers(),
         loadUnifiedHrEmployees().catch(() => []),
+        loadHrOvertimeAndLeaves().catch(() => []),
         supabase.from('system_config').select('value').eq('key', 'payroll_hr_registry').maybeSingle(),
         supabase.from('sales').select('id, total, status, created_at, seller_email, seller_name, cashier_email, created_by, user_id').order('created_at', { ascending: false }).limit(800),
       ]);
+      setHrOvertimeLeaves(hrNovelties || []);
 
       const erpProfs = (appUsers || []).filter((p: any) => !isPlatformOwnerHiddenEmail(p?.email));
       const erpIds = new Set(erpProfs.map((p: any) => String(p.id)));
@@ -294,10 +298,42 @@ export default function PayrollTab() {
     loadData();
   }, []);
 
+  // Resumen automático de Horas Extras y Permisos sin Goce registrados en RRHH para el período activo
+  const hrPeriodSummary = useMemo(() => {
+    const periodPrefix = String(payrollPeriod || '').trim().slice(0, 7);
+    const alreadyImportedIds = new Set(bonuses.map((b: any) => b?.hr_source_id).filter(Boolean));
+    const overtimeByEmp: Record<string, number> = {};
+    const deductionByEmp: Record<string, number> = {};
+    let totalOvertimeUsd = 0;
+    let totalDeductionUsd = 0;
+    let count = 0;
+
+    (hrOvertimeLeaves || []).forEach((r) => {
+      if (!r || !r.employeeId) return;
+      if (periodPrefix && !String(r.date || '').startsWith(periodPrefix)) return;
+      if (alreadyImportedIds.has(r.id)) return;
+      if (r.kind === 'OVERTIME' && Number(r.amountUsd || 0) > 0) {
+        const amt = Number(Number(r.amountUsd).toFixed(2));
+        overtimeByEmp[r.employeeId] = Number(((overtimeByEmp[r.employeeId] || 0) + amt).toFixed(2));
+        totalOvertimeUsd = Number((totalOvertimeUsd + amt).toFixed(2));
+        count += 1;
+      } else if (r.kind === 'LEAVE' && r.leaveType === 'PERMISO_SIN_GOCE' && Number(r.deductionUsd || 0) > 0) {
+        const ded = Number(Number(r.deductionUsd).toFixed(2));
+        deductionByEmp[r.employeeId] = Number(((deductionByEmp[r.employeeId] || 0) + ded).toFixed(2));
+        totalDeductionUsd = Number((totalDeductionUsd + ded).toFixed(2));
+        count += 1;
+      }
+    });
+
+    return { overtimeByEmp, deductionByEmp, totalOvertimeUsd, totalDeductionUsd, count };
+  }, [hrOvertimeLeaves, payrollPeriod, bonuses]);
+
   // Cálculo por colaborador para la corrida actual (baseSalaries almacena salario base MENSUAL)
   const calculatePayrollRow = (empId: string, baseMonthly: number) => {
-    const overtime = Number(overtimeMap[empId] || 0);
-    const otherDeductions = Number(otherDedMap[empId] || 0);
+    const autoOvertime = includeHrExtrasAuto ? Number(hrPeriodSummary.overtimeByEmp[empId] || 0) : 0;
+    const autoLeaveDed = includeHrExtrasAuto ? Number(hrPeriodSummary.deductionByEmp[empId] || 0) : 0;
+    const overtime = Number((Number(overtimeMap[empId] || 0) + autoOvertime).toFixed(2));
+    const otherDeductions = Number((Number(otherDedMap[empId] || 0) + autoLeaveDed).toFixed(2));
 
     // Buscar bonos/comisiones pendientes del empleado
     const empBonuses = bonuses.filter((b) => b.profile_id === empId && b.status === 'PENDIENTE');
@@ -323,7 +359,9 @@ export default function PayrollTab() {
     return {
       periodBase,
       overtime,
+      autoOvertime,
       otherDeductions,
+      autoLeaveDed,
       isss,
       afp,
       renta,
@@ -376,7 +414,7 @@ export default function PayrollTab() {
       net: Number(net.toFixed(2)),
       employeesCount: activeCount,
     };
-  }, [employees, baseSalaries, overtimeMap, otherDedMap, loans, bonuses, payrollFrequency]);
+  }, [employees, baseSalaries, overtimeMap, otherDedMap, loans, bonuses, payrollFrequency, includeHrExtrasAuto, hrPeriodSummary]);
 
   const totalBaseSalary = employees.reduce((sum, e) => sum + (Number(baseSalaries[e.id]) || 0), 0);
   const totalActiveLoans = loans
@@ -1259,19 +1297,37 @@ export default function PayrollTab() {
                     </Select>
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-[10px] font-black uppercase text-muted-foreground block">Novedades RRHH</Label>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={isImportingHrExtras}
-                      onClick={handleImportHrOvertimeAndLeaves}
-                      className="h-9 rounded-xl text-xs font-bold border-indigo-500/40 text-indigo-700 dark:text-indigo-300 gap-1.5"
-                      title="Importa horas extras y permisos sin goce registrados en /rrhh → Asistencia y Extras"
-                    >
-                      {isImportingHrExtras ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
-                      Importar Extras / Permisos
-                    </Button>
+                    <Label className="text-[10px] font-black uppercase text-muted-foreground block">Novedades RRHH ({payrollPeriod.slice(0, 7)})</Label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="flex items-center gap-2 h-9 px-2.5 rounded-xl border border-indigo-500/35 bg-indigo-500/[0.06] cursor-pointer">
+                        <Switch checked={includeHrExtrasAuto} onCheckedChange={setIncludeHrExtrasAuto} />
+                        <span className="text-[11px] font-bold text-foreground whitespace-nowrap">
+                          Incluir extras y permisos
+                        </span>
+                        {hrPeriodSummary.totalOvertimeUsd > 0 && (
+                          <Badge className="bg-emerald-600 text-white text-[10px] px-1.5 h-5 font-mono">
+                            +${hrPeriodSummary.totalOvertimeUsd.toFixed(2)}
+                          </Badge>
+                        )}
+                        {hrPeriodSummary.totalDeductionUsd > 0 && (
+                          <Badge variant="outline" className="border-rose-500/40 text-rose-600 dark:text-rose-400 text-[10px] px-1.5 h-5 font-mono">
+                            -${hrPeriodSummary.totalDeductionUsd.toFixed(2)}
+                          </Badge>
+                        )}
+                      </label>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isImportingHrExtras}
+                        onClick={handleImportHrOvertimeAndLeaves}
+                        className="h-9 rounded-xl text-xs font-bold border-indigo-500/40 text-indigo-700 dark:text-indigo-300 gap-1.5"
+                        title="Consolidar horas extras y permisos sin goce como bonos/descuentos fijos de la corrida"
+                      >
+                        {isImportingHrExtras ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                        Consolidar
+                      </Button>
+                    </div>
                   </div>
                   <div className="space-y-1">
                     <Label className="text-[10px] font-black uppercase text-muted-foreground block">Cuenta Pago</Label>
@@ -1504,6 +1560,11 @@ export default function PayrollTab() {
                               }
                               className="w-20 h-8 text-xs font-semibold text-emerald-600 rounded-lg"
                             />
+                            {calc.autoOvertime > 0 && (
+                              <span className="block text-[9.5px] font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                                +${calc.autoOvertime.toFixed(2)} RRHH
+                              </span>
+                            )}
                           </td>
                           <td className="p-3 text-right text-rose-500 font-medium">
                             <div>-${(calc.isss + calc.afp).toFixed(2)}</div>
@@ -1525,6 +1586,11 @@ export default function PayrollTab() {
                               }
                               className="w-20 h-8 text-xs font-semibold text-rose-500 rounded-lg"
                             />
+                            {calc.autoLeaveDed > 0 && (
+                              <span className="block text-[9.5px] font-mono font-bold text-rose-600 dark:text-rose-400 mt-0.5">
+                                -${calc.autoLeaveDed.toFixed(2)} Permiso
+                              </span>
+                            )}
                           </td>
                           <td className="p-3 text-right text-blue-500 font-bold">
                             {calc.bonusTotal > 0 ? `+$${calc.bonusTotal.toFixed(2)}` : '-'}
