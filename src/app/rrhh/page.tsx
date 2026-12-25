@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic';
 import { useSearchParams } from 'next/navigation';
 import {
   Banknote,
+  BarChart3,
   Calculator,
   Clock,
   Gift,
@@ -29,6 +30,7 @@ import EmployeesDirectoryTab from './components/EmployeesDirectoryTab';
 import OrgAndBenefitsSvTab from './components/OrgAndBenefitsSvTab';
 import AttendanceAndOvertimeTab from './components/AttendanceAndOvertimeTab';
 import SeveranceCalculatorTab from './components/SeveranceCalculatorTab';
+import HrExecutiveAnalyticsTab from './components/HrExecutiveAnalyticsTab';
 
 const PayrollTab = dynamic(() => import('@/app/finanzas/components/PayrollTab'), {
   ssr: false,
@@ -179,6 +181,12 @@ function RrhhContent() {
               >
                 <Calculator size={13} /> Liquidaciones SV
               </TabsTrigger>
+              <TabsTrigger
+                value="ejecutivo"
+                className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-sky-600 data-[state=active]:text-white"
+              >
+                <BarChart3 size={13} /> Tablero Ejecutivo
+              </TabsTrigger>
             </TabsList>
 
             <Button
@@ -227,6 +235,10 @@ function RrhhContent() {
 
         <TabsContent value="liquidaciones" className="m-0 outline-none">
           <SeveranceCalculatorTab employees={employees} />
+        </TabsContent>
+
+        <TabsContent value="ejecutivo" className="m-0 outline-none">
+          <HrExecutiveAnalyticsTab employees={employees} branches={branches} />
         </TabsContent>
       </Tabs>
 
