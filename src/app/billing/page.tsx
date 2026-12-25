@@ -7965,29 +7965,47 @@ export default function BillingPage() {
                             <span className="truncate">{method}</span>
                           </button>
                         ))}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (creditValidation.needsOverride) {
-                              setIsCreditAuthModalOpen(true);
-                              return;
-                            }
-                            if (!creditValidation.disabled) {
-                              setPaymentMethod('Credito');
-                            }
-                          }}
-                          disabled={!selectedCustomer}
-                          className={`flex items-center justify-center gap-1 px-2 py-2 rounded-xl text-[11px] font-bold transition-all border ${
-                            paymentMethod === 'Credito'
-                              ? 'bg-amber-600 border-amber-600 text-white'
-                              : creditValidation.needsOverride
-                              ? 'bg-amber-500/10 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
-                              : 'bg-background border-border text-muted-foreground hover:text-foreground hover:bg-muted/60'
-                          } ${!selectedCustomer ? 'opacity-45 cursor-not-allowed' : ''}`}
-                        >
-                          <Receipt size={12} /> Crédito {creditValidation.needsOverride ? '🔒' : ''}
-                        </button>
+                        {/* Solo mostrar botón Crédito en la barra del cajero si el cliente tiene crédito autorizado o ya fue aprobado por Encargado */}
+                        {selectedCustomer && (creditStatusDetail.isAuthorizedCredit || creditOverrideAuth) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (creditValidation.needsOverride) {
+                                setIsCreditAuthModalOpen(true);
+                                return;
+                              }
+                              if (!creditValidation.disabled) {
+                                setPaymentMethod('Credito');
+                              }
+                            }}
+                            className={`flex items-center justify-center gap-1 px-2 py-2 rounded-xl text-[11px] font-bold transition-all border ${
+                              paymentMethod === 'Credito'
+                                ? 'bg-amber-600 border-amber-600 text-white'
+                                : creditValidation.needsOverride
+                                ? 'bg-amber-500/10 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+                                : 'bg-background border-border text-muted-foreground hover:text-foreground hover:bg-muted/60'
+                            }`}
+                          >
+                            <Receipt size={12} /> Crédito {creditValidation.needsOverride ? '🔒' : ''}
+                          </button>
+                        )}
                       </div>
+
+                      {/* Si el cliente NO tiene crédito autorizado, el cajero no ve opción de crédito; solo botón de intervención de Encargado */}
+                      {selectedCustomer && !creditStatusDetail.isAuthorizedCredit && !creditOverrideAuth && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-muted/40 border border-border/70 text-[11px]">
+                          <span className="text-muted-foreground font-medium">
+                            Cliente de <strong className="text-foreground">Contado</strong> (sin crédito habilitado en Directorio).
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setIsCreditAuthModalOpen(true)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/35 text-indigo-700 dark:text-indigo-300 text-[10.5px] font-black transition-colors"
+                          >
+                            🔐 Solicitar Encargado (PIN)
+                          </button>
+                        </div>
+                      )}
 
                       {(paymentMethod === 'Tarjeta' || paymentMethod === 'Transferencia') && (
                         <div className="px-3 py-2 rounded-xl bg-muted/50 border border-border/70 text-[11px] text-muted-foreground flex items-center gap-2">
@@ -8002,9 +8020,10 @@ export default function BillingPage() {
 
                       {/* Semáforo de Crédito */}
                       {selectedCustomer && (() => {
-                        const isGreen = Boolean(creditOverrideAuth) || (!creditValidation.needsOverride && !creditValidation.disabled);
-                        const isRed = !creditOverrideAuth && (
-                          creditValidation.disabled ||
+                        const isCashOnly = !creditStatusDetail.isAuthorizedCredit && !creditOverrideAuth;
+                        const isGreen = Boolean(creditOverrideAuth) || (!isCashOnly && !creditValidation.needsOverride && !creditValidation.disabled);
+                        const isRed = !creditOverrideAuth && !isCashOnly && (
+                          creditStatusDetail.isExceeded ||
                           String(creditValidation.reason || '').toLowerCase().includes('exced') ||
                           String(creditValidation.reason || '').toLowerCase().includes('vencid') ||
                           String(creditValidation.reason || '').toLowerCase().includes('sobregiro')
@@ -8016,17 +8035,21 @@ export default function BillingPage() {
                                 type="button"
                                 onClick={() => setShowCreditDetails(prev => !prev)}
                                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10.5px] font-bold transition-all ${
-                                  isGreen
+                                  isCashOnly
+                                    ? 'bg-muted/70 border-border text-muted-foreground'
+                                    : isGreen
                                     ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                                     : isRed
                                     ? 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300'
                                     : 'bg-amber-500/15 border-amber-500/40 text-amber-800 dark:text-amber-200'
                                 }`}
                               >
-                                <span>{isGreen ? '🟢' : isRed ? '🔴' : '🟡'}</span>
+                                <span>{isCashOnly ? '⚪' : isGreen ? '🟢' : isRed ? '🔴' : '🟡'}</span>
                                 <span>
                                   {creditOverrideAuth
                                     ? 'Crédito Autorizado ✓'
+                                    : isCashOnly
+                                    ? 'Solo Contado (Sin crédito)'
                                     : isGreen
                                     ? 'Crédito Sano'
                                     : isRed

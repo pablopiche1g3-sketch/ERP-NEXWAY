@@ -40,6 +40,12 @@ import {
   printHtmlDocument
 } from '@/lib/print-engine';
 import {
+  GUARANTEE_TYPE_LABELS,
+  buildCreditApplicationContractHtml,
+  loadAllCustomerCreditDossiers,
+  type CustomerCreditDossier,
+} from '@/lib/credit-dossier';
+import {
   openWhatsappStatement,
   sendEmailAccountStatement
 } from '@/lib/statement-delivery';
@@ -132,11 +138,12 @@ export default function CxcTab() {
   const [pendingReportGrouping, setPendingReportGrouping] = useState<'BY_CLIENT' | 'CHRONOLOGICAL'>('BY_CLIENT');
   const [pendingReportOrder, setPendingReportOrder] = useState<'OLDEST_FIRST' | 'NEWEST_FIRST'>('OLDEST_FIRST');
   const [exportingPendingReport, setExportingPendingReport] = useState(false);
+  const [creditDossiersMap, setCreditDossiersMap] = useState<Record<string, CustomerCreditDossier>>({});
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const [salesRes, custRes, journalRes, cfgRes, banksData, receiptsData, followUpsData] = await Promise.all([
+      const [salesRes, custRes, journalRes, cfgRes, banksData, receiptsData, followUpsData, dossiersData] = await Promise.all([
         supabase
           .from('sales')
           .select('*, customers(name, phone, email, credit_limit, credit_days)')
@@ -150,12 +157,14 @@ export default function CxcTab() {
         loadBankAccountsForTreasury(),
         loadTreasuryReceipts('CXC_RECIBO'),
         loadCollectionFollowUps(),
+        loadAllCustomerCreditDossiers(),
       ]);
 
       if (custRes.data) setCustomersList(custRes.data);
       setBankAccounts(banksData || []);
       setReceiptsLog(receiptsData || []);
       setFollowUpsMap(followUpsData || {});
+      setCreditDossiersMap(dossiersData || {});
 
       const allSales = salesRes.data || [];
       // Filtrar ventas al crédito o pendientes (soportando acentos "Crédito", "Credito", "Mixto" o status "PENDIENTE")
@@ -1722,6 +1731,40 @@ export default function CxcTab() {
                             📱 {s.customers.phone}
                           </div>
                         )}
+                        {(() => {
+                          const dossier = s.customer_id ? creditDossiersMap[s.customer_id] : undefined;
+                          if (!dossier || !dossier.guaranteeType || dossier.guaranteeType === 'NINGUNA') return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const custObj = customersList.find((c: any) => c.id === s.customer_id) || s.customers || {};
+                                const branding = await loadPrintBranding('billing');
+                                const html = buildCreditApplicationContractHtml({
+                                  branding,
+                                  customer: {
+                                    name: s.customer_name || custObj.name || 'Cliente',
+                                    commercial_name: custObj.commercial_name,
+                                    nit: custObj.nit,
+                                    nrc: custObj.nrc,
+                                    giro: custObj.giro,
+                                    phone: custObj.phone,
+                                    email: custObj.email,
+                                    address: custObj.address,
+                                    credit_limit: Number(custObj.credit_limit || 0),
+                                    credit_days: Number(custObj.credit_days || s.creditDays || 30),
+                                  },
+                                  dossier,
+                                });
+                                printHtmlDocument(html, `Expediente_Credito_${(s.customer_name || 'Cliente').replace(/\s+/g, '_')}`);
+                              }}
+                              title={dossier.guaranteeDetail || 'Clic para ver/imprimir expediente de garantía'}
+                              className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded-md bg-indigo-500/10 border border-indigo-500/30 text-[9.5px] font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20"
+                            >
+                              🛡️ {GUARANTEE_TYPE_LABELS[dossier.guaranteeType]}
+                            </button>
+                          );
+                        })()}
                       </td>
                       <td className="p-4 text-xs">
                         <div className="text-muted-foreground flex items-center gap-1">
@@ -1730,6 +1773,26 @@ export default function CxcTab() {
                         <div className={`font-bold flex items-center gap-1 mt-0.5 ${s.computedStatus === 'VENCIDO' ? 'text-rose-500' : 'text-muted-foreground'}`}>
                           <Clock size={12} /> Vence: {s.dueDate.toLocaleDateString('es-SV')} ({s.creditDays}d)
                         </div>
+                        {s.saldoPendiente > 0.01 && (() => {
+                          const daysLeft = Math.ceil((s.dueDate.getTime() - Date.now()) / (24 * 60 * 60 * 1000));
+                          return (
+                            <span
+                              className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                                daysLeft < 0
+                                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/35'
+                                  : daysLeft <= 7
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+                              }`}
+                            >
+                              {daysLeft < 0
+                                ? `Vencida hace ${Math.abs(daysLeft)} día(s)`
+                                : daysLeft === 0
+                                ? 'Vence HOY'
+                                : `Faltan ${daysLeft} día(s)`}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="p-4 text-right font-mono font-bold text-foreground text-xs">
                         ${(parseFloat(s.total) || 0).toFixed(2)}

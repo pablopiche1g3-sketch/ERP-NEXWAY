@@ -1307,15 +1307,13 @@ export default function UserAccessManagementTab() {
               className="pl-10 text-xs h-9 rounded-xl"
             />
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => exportEmployeeDossiersExcel(users, dossiersMap)}
-            className="h-9 px-3 rounded-xl text-xs font-bold gap-1.5 border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+          <a
+            href="/rrhh"
+            className="inline-flex items-center h-9 px-3 rounded-xl text-xs font-bold gap-1.5 border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors"
+            title="Las fichas y expedientes laborales ahora se gestionan de forma centralizada en RRHH"
           >
-            <FileSpreadsheet size={14} /> Exportar Fichas (Excel)
-          </Button>
+            <Briefcase size={14} /> Expedientes en RRHH →
+          </a>
         </div>
 
         <Table>
@@ -1472,16 +1470,14 @@ export default function UserAccessManagementTab() {
                 </TableCell>
                 <TableCell className="text-right">
                   <div className="flex items-center justify-end gap-1">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => handleOpenDossierModal(u)}
-                      className="h-7 px-2 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 rounded-lg gap-1"
-                      title="Ver / Editar Ficha Laboral, DUI y Currículum (CV)"
+                    <a
+                      href="/rrhh"
+                      className="inline-flex items-center h-7 px-2 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 rounded-lg gap-1 transition-colors"
+                      title="Ver expediente laboral completo en el módulo de RRHH"
                     >
                       <Briefcase size={13} />
-                      Ficha{dossiersMap[u.email.toLowerCase().trim()]?.attachments?.length ? ` (${dossiersMap[u.email.toLowerCase().trim()].attachments.length})` : ''}
-                    </Button>
+                      RRHH
+                    </a>
 
                     <Button
                       size="sm"

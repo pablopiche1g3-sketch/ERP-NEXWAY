@@ -79,18 +79,18 @@ export function evaluateCustomerCreditStatus(params: {
     return {
       hasCustomer: true,
       isAuthorizedCredit: false,
-      limit,
+      limit: 0,
       outstandingDebt: debt,
       pendingInvoicesCount,
       availableCredit: 0,
       projectedDebt,
-      exceededAmount: projectedDebt,
-      isExceeded: true,
+      exceededAmount: 0,
+      isExceeded: false,
       hasOverdueOrPending,
       needsManagerOverride: true,
       canOverride: true,
       statusLevel: 'blocked',
-      message: `El cliente "${customer.name}" no tiene crédito habilitado en cartera. Requiere autorización de Encargado/Admin para despachar al crédito.`,
+      message: `El cliente "${customer.name}" es de Contado (sin línea de crédito autorizada). Solo un Encargado o Administrador puede autorizar un crédito excepcional con PIN.`,
     };
   }
 

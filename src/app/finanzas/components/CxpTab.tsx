@@ -1020,6 +1020,23 @@ export default function CxpTab() {
                         <div className={`font-bold flex items-center gap-1 mt-0.5 ${p.computedStatus === 'VENCIDO' ? 'text-rose-500' : 'text-muted-foreground'}`}>
                           <Clock size={12} /> Vence: {p.dueDate.toLocaleDateString('es-SV')}
                         </div>
+                        {p.saldoPendiente > 0.01 && (
+                          <span
+                            className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                              p.daysUntilDue < 0
+                                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/35'
+                                : p.daysUntilDue <= 7
+                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+                            }`}
+                          >
+                            {p.daysUntilDue < 0
+                              ? `Vencida hace ${Math.abs(p.daysUntilDue)} día(s)`
+                              : p.daysUntilDue === 0
+                              ? 'Vence HOY'
+                              : `Faltan ${p.daysUntilDue} día(s)`}
+                          </span>
+                        )}
                       </td>
                       <td className="p-4 text-right font-mono font-bold text-foreground text-xs">
                         ${(parseFloat(p.total) || 0).toFixed(2)}

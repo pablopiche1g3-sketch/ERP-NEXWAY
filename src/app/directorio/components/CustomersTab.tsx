@@ -42,6 +42,7 @@ import {
   Copy,
   Receipt,
   Save,
+  Printer,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -49,6 +50,14 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { verifySecurityPin } from '@/lib/credit-authorization';
+import {
+  DEFAULT_CREDIT_DOSSIER,
+  GUARANTEE_TYPE_LABELS,
+  buildCreditApplicationContractHtml,
+  type CreditGuaranteeType,
+  type CustomerCreditDossier,
+} from '@/lib/credit-dossier';
+import { loadPrintBranding, printHtmlDocument } from '@/lib/print-engine';
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
@@ -172,6 +181,7 @@ export default function CustomersTab() {
     price_list_id: '',
     notes: ''
   });
+  const [editCreditDossier, setEditCreditDossier] = useState<CustomerCreditDossier>({ ...DEFAULT_CREDIT_DOSSIER });
 
   // Modal de Ficha 360°
   const [selectedCust360, setSelectedCust360] = useState<CustomerRecord | null>(null);
@@ -473,7 +483,11 @@ export default function CustomersTab() {
         maps_url: editForm.maps_url.trim() || null,
         lat: parsedEditGps ? parsedEditGps.lat : null,
         lng: parsedEditGps ? parsedEditGps.lng : null,
-        notes: editForm.notes.trim() || null
+        notes: editForm.notes.trim() || null,
+        credit_dossier: {
+          ...editCreditDossier,
+          updatedAt: new Date().toISOString(),
+        },
       });
 
       toast({ title: "Cliente Actualizado", description: `${editForm.name} ha sido modificado.` });
@@ -786,7 +800,32 @@ export default function CustomersTab() {
       price_list_id: customer.price_list_id || '',
       notes: customer.notes || '',
     });
+    setEditCreditDossier({
+      ...DEFAULT_CREDIT_DOSSIER,
+      ...((customer as any).credit_dossier || {}),
+    });
     setIsEditOpen(true);
+  };
+
+  const handlePrintCreditContract = async () => {
+    const branding = await loadPrintBranding('billing');
+    const html = buildCreditApplicationContractHtml({
+      branding,
+      customer: {
+        name: editForm.name || 'Cliente',
+        commercial_name: editForm.commercial_name,
+        nit: editForm.nit,
+        nrc: editForm.nrc,
+        giro: editForm.giro,
+        phone: editForm.phone,
+        email: editForm.email,
+        address: editForm.address,
+        credit_limit: parseFloat(editForm.credit_limit) || 0,
+        credit_days: parseInt(editForm.credit_days) || 30,
+      },
+      dossier: editCreditDossier,
+    });
+    printHtmlDocument(html, `Contrato_Credito_${(editForm.name || 'Cliente').replace(/\s+/g, '_')}`);
   };
 
   const handleImportCustomerDteJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2162,24 +2201,174 @@ export default function CustomersTab() {
               </div>
 
               {editForm.is_authorized_credit && (
-                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-border/40">
-                  <div className="space-y-1">
-                    <Label className="text-[9px] font-bold uppercase text-muted-foreground">Límite ($)</Label>
-                    <Input 
-                      type="number" 
-                      value={editForm.credit_limit} 
-                      onChange={e => setEditForm({...editForm, credit_limit: e.target.value})} 
-                      className="h-7 text-xs font-bold text-emerald-500" 
-                    />
+                <div className="space-y-3 pt-2 border-t border-border/40">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="space-y-1">
+                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">Límite ($)</Label>
+                      <Input 
+                        type="number" 
+                        value={editForm.credit_limit} 
+                        onChange={e => setEditForm({...editForm, credit_limit: e.target.value})} 
+                        className="h-7 text-xs font-bold text-emerald-500" 
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">Plazo (Días)</Label>
+                      <Input 
+                        type="number" 
+                        value={editForm.credit_days} 
+                        onChange={e => setEditForm({...editForm, credit_days: e.target.value})} 
+                        className="h-7 text-xs font-bold" 
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">Mora % Mensual</Label>
+                      <Input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        value={editCreditDossier.lateFeeRatePct ?? 0}
+                        onChange={(e) =>
+                          setEditCreditDossier((prev) => ({
+                            ...prev,
+                            lateFeeRatePct: parseFloat(e.target.value) || 0,
+                          }))
+                        }
+                        className="h-7 text-xs font-mono"
+                      />
+                    </div>
                   </div>
-                  <div className="space-y-1">
-                    <Label className="text-[9px] font-bold uppercase text-muted-foreground">Plazo (Días)</Label>
-                    <Input 
-                      type="number" 
-                      value={editForm.credit_days} 
-                      onChange={e => setEditForm({...editForm, credit_days: e.target.value})} 
-                      className="h-7 text-xs font-bold" 
-                    />
+
+                  {/* Checklist de Requisitos Documentales */}
+                  <div className="space-y-1.5">
+                    <Label className="text-[9.5px] font-black uppercase text-muted-foreground">
+                      Requisitos Recibidos (Expediente de Crédito)
+                    </Label>
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                      {[
+                        { key: 'reqDuiNit', label: 'Copia DUI / NIT' },
+                        { key: 'reqNrcIva', label: 'Tarjeta NRC / IVA' },
+                        { key: 'reqAddressProof', label: 'Comprobante domicilio' },
+                        { key: 'reqFinancials', label: 'Constancia / Est. Fin.' },
+                      ].map((req) => (
+                        <label
+                          key={req.key}
+                          className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-background border border-border/70 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean((editCreditDossier as any)[req.key])}
+                            onChange={(e) =>
+                              setEditCreditDossier((prev) => ({ ...prev, [req.key]: e.target.checked }))
+                            }
+                            className="rounded"
+                          />
+                          <span className="truncate font-medium">{req.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Referencias Comerciales */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">Ref. Comercial 1</Label>
+                      <Input
+                        value={editCreditDossier.commercialRef1 || ''}
+                        onChange={(e) =>
+                          setEditCreditDossier((prev) => ({ ...prev, commercialRef1: e.target.value }))
+                        }
+                        placeholder="Empresa / Teléfono"
+                        className="h-7 text-[11px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">Ref. Comercial 2</Label>
+                      <Input
+                        value={editCreditDossier.commercialRef2 || ''}
+                        onChange={(e) =>
+                          setEditCreditDossier((prev) => ({ ...prev, commercialRef2: e.target.value }))
+                        }
+                        placeholder="Empresa / Teléfono"
+                        className="h-7 text-[11px]"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Garantía por Incumplimiento de Pago */}
+                  <div className="space-y-2 rounded-lg bg-indigo-500/[0.06] border border-indigo-500/25 p-2.5">
+                    <Label className="text-[9.5px] font-black uppercase text-indigo-700 dark:text-indigo-300 flex items-center gap-1">
+                      <ShieldCheck size={12} /> Garantía por Incumplimiento de Pago (Enlazada a Finanzas)
+                    </Label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <Select
+                        value={editCreditDossier.guaranteeType || 'NINGUNA'}
+                        onValueChange={(val) =>
+                          setEditCreditDossier((prev) => ({
+                            ...prev,
+                            guaranteeType: val as CreditGuaranteeType,
+                          }))
+                        }
+                      >
+                        <SelectTrigger className="h-7 text-[11px] font-semibold bg-background">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {Object.entries(GUARANTEE_TYPE_LABELS).map(([k, lbl]) => (
+                            <SelectItem key={k} value={k} className="text-xs">
+                              {lbl}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Input
+                        value={editCreditDossier.guaranteeDetail || ''}
+                        onChange={(e) =>
+                          setEditCreditDossier((prev) => ({ ...prev, guaranteeDetail: e.target.value }))
+                        }
+                        placeholder="N.° pagaré, cheque, banco o monto..."
+                        className="h-7 text-[11px] bg-background"
+                      />
+                    </div>
+
+                    {editCreditDossier.guaranteeType === 'FIADOR' && (
+                      <div className="grid grid-cols-3 gap-1.5 pt-1">
+                        <Input
+                          value={editCreditDossier.guarantorName || ''}
+                          onChange={(e) =>
+                            setEditCreditDossier((prev) => ({ ...prev, guarantorName: e.target.value }))
+                          }
+                          placeholder="Nombre fiador"
+                          className="h-7 text-[11px] bg-background"
+                        />
+                        <Input
+                          value={editCreditDossier.guarantorDui || ''}
+                          onChange={(e) =>
+                            setEditCreditDossier((prev) => ({ ...prev, guarantorDui: e.target.value }))
+                          }
+                          placeholder="DUI fiador"
+                          className="h-7 text-[11px] font-mono bg-background"
+                        />
+                        <Input
+                          value={editCreditDossier.guarantorPhone || ''}
+                          onChange={(e) =>
+                            setEditCreditDossier((prev) => ({ ...prev, guarantorPhone: e.target.value }))
+                          }
+                          placeholder="Teléfono"
+                          className="h-7 text-[11px] bg-background"
+                        />
+                      </div>
+                    )}
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handlePrintCreditContract}
+                      className="w-full h-8 rounded-lg text-[11px] font-bold border-indigo-500/40 text-indigo-700 dark:text-indigo-300 gap-1.5"
+                    >
+                      <Printer size={13} /> Imprimir Solicitud y Contrato de Crédito (Para Firma)
+                    </Button>
                   </div>
                 </div>
               )}

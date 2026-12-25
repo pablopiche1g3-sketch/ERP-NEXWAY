@@ -28,6 +28,7 @@ import {
   Loader2,
   Lightbulb,
   Upload,
+  Sparkles,
   ArrowUp,
   ArrowDown,
   Bold,
@@ -1146,22 +1147,62 @@ export default function PrintDesignerTab() {
         </div>
       </div>
 
-      {/* GALERÍA DE ESTILOS EJECUTIVOS NEXWAY / HACIENDA VER. 2 */}
-      <div className="bg-card border border-border rounded-2xl p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <span className="text-xs font-black text-foreground uppercase tracking-wide block">
-            Nivel de Diseño de Factura / Plantillas Rápidas
-          </span>
-          <span className="text-[10.5px] text-muted-foreground">
-            Aplica un estilo profesional en 1 clic (el formato Carta predeterminado ya usa estructura oficial Hacienda Ver. 2 con QR y Valor en Letras).
-          </span>
+      {/* GALERÍA DE ESTILOS EJECUTIVOS — VERSIÓN 3 (NEXWAY V3) */}
+      <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="text-xs font-black text-foreground uppercase tracking-wide flex items-center gap-2">
+              Diseño de Impresión — Versión 3 (NexWay V3)
+              <Badge className="bg-indigo-600 text-white text-[9.5px] font-black px-2 h-5">VER. 3</Badge>
+            </span>
+            <span className="text-[10.5px] text-muted-foreground block mt-0.5">
+              Aplica una estética simétrica y profesional (estilo Nota de Crédito / Hacienda Ver. 3) y unifícala en todos tus documentos en 1 clic.
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => {
+              const src = currentTemplate;
+              setTemplatesByArea((prev) => {
+                const next = { ...prev };
+                (Object.keys(next) as VisualDocArea[]).forEach((areaKey) => {
+                  const target = next[areaKey];
+                  if (!target) return;
+                  next[areaKey] = {
+                    ...target,
+                    accentColor: src.accentColor,
+                    designVersion: src.designVersion || 'v3',
+                    borderRadius: src.borderRadius || 'modern',
+                    tableDensity: src.tableDensity || 'standard',
+                    headerStyle: src.headerStyle || 'banner',
+                    watermarkText: src.watermarkText || '',
+                    blocks: target.blocks.map((b) => ({
+                      ...b,
+                      color: b.type === 'title_banner' ? '#ffffff' : src.accentColor,
+                      bgColor: b.type === 'title_banner' ? src.accentColor : b.bgColor,
+                    })),
+                  };
+                });
+                return next;
+              });
+              toast({
+                title: 'Estilo Versión 3 unificado en todos los documentos ✓',
+                description: 'Factura, CCF, Nota de Crédito, Cotización, Quedan y Remisión ahora comparten el mismo diseño. Presiona Guardar para confirmar.',
+              });
+            }}
+            className="h-8 text-[11px] font-black rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
+          >
+            <Sparkles size={13} /> Aplicar este estilo a todos los documentos
+          </Button>
         </div>
+
         <div className="flex flex-wrap items-center gap-1.5">
           {[
-            { id: 'mh_nexway', label: 'NexWay Fiscal MH Pro', color: '#1e3a8a', bg: '#eef2ff', font: 'Inter' as const },
-            { id: 'mh_classic', label: 'Clásico Hacienda Ver. 2', color: '#0f172a', bg: '#f8fafc', font: 'Roboto' as const },
-            { id: 'corp_modern', label: 'Corporativo Moderno', color: '#4f46e5', bg: '#f5f3ff', font: 'Montserrat' as const },
-            { id: 'minimal', label: 'Minimalista Boutique', color: '#18181b', bg: '#ffffff', font: 'Inter' as const },
+            { id: 'mh_v3', label: 'Hacienda Ver. 3 · NexWay Pro', color: '#1e3a8a', bg: '#eff6ff', font: 'Inter' as const, radius: 'modern' as const, density: 'standard' as const, header: 'banner' as const },
+            { id: 'mh_classic', label: 'Clásico Fiscal Ver. 3', color: '#0f172a', bg: '#f8fafc', font: 'Roboto' as const, radius: 'soft' as const, density: 'compact' as const, header: 'fiscal' as const },
+            { id: 'corp_modern', label: 'Corporativo Moderno', color: '#4f46e5', bg: '#f5f3ff', font: 'Montserrat' as const, radius: 'modern' as const, density: 'spacious' as const, header: 'banner' as const },
+            { id: 'minimal', label: 'Minimalista Boutique', color: '#18181b', bg: '#ffffff', font: 'Inter' as const, radius: 'sharp' as const, density: 'standard' as const, header: 'minimal' as const },
           ].map((preset) => (
             <Button
               key={preset.id}
@@ -1172,7 +1213,11 @@ export default function PrintDesignerTab() {
                 commitTemplateChange(
                   (tpl) => ({
                     ...tpl,
+                    designVersion: 'v3',
                     accentColor: preset.color,
+                    borderRadius: preset.radius,
+                    tableDensity: preset.density,
+                    headerStyle: preset.header,
                     blocks: tpl.blocks.map((b) => ({
                       ...b,
                       fontFamily: preset.font,
@@ -1198,6 +1243,83 @@ export default function PrintDesignerTab() {
               {preset.label}
             </Button>
           ))}
+        </div>
+
+        {/* Controles rápidos Versión 3 */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-2 border-t border-border/60 text-xs">
+          <div>
+            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Bordes y Tarjetas</Label>
+            <select
+              value={currentTemplate.borderRadius || 'soft'}
+              onChange={(e) =>
+                commitTemplateChange((tpl) => ({
+                  ...tpl,
+                  designVersion: 'v3',
+                  borderRadius: e.target.value as 'sharp' | 'soft' | 'modern',
+                }), true)
+              }
+              className="w-full h-8 mt-1 rounded-lg border border-border bg-background px-2 text-[11px] font-semibold"
+            >
+              <option value="sharp">Recto (0px)</option>
+              <option value="soft">Suave (5px)</option>
+              <option value="modern">Moderno (10px)</option>
+            </select>
+          </div>
+          <div>
+            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Densidad de Tabla</Label>
+            <select
+              value={currentTemplate.tableDensity || 'standard'}
+              onChange={(e) =>
+                commitTemplateChange((tpl) => ({
+                  ...tpl,
+                  designVersion: 'v3',
+                  tableDensity: e.target.value as 'compact' | 'standard' | 'spacious',
+                }), true)
+              }
+              className="w-full h-8 mt-1 rounded-lg border border-border bg-background px-2 text-[11px] font-semibold"
+            >
+              <option value="compact">Compacta (más ítems)</option>
+              <option value="standard">Estándar</option>
+              <option value="spacious">Amplia (ejecutiva)</option>
+            </select>
+          </div>
+          <div>
+            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Estilo de Encabezado</Label>
+            <select
+              value={currentTemplate.headerStyle || 'banner'}
+              onChange={(e) =>
+                commitTemplateChange((tpl) => ({
+                  ...tpl,
+                  designVersion: 'v3',
+                  headerStyle: e.target.value as 'banner' | 'minimal' | 'fiscal',
+                }), true)
+              }
+              className="w-full h-8 mt-1 rounded-lg border border-border bg-background px-2 text-[11px] font-semibold"
+            >
+              <option value="banner">Banda Ejecutiva</option>
+              <option value="minimal">Minimalista con línea</option>
+              <option value="fiscal">Clásico Fiscal</option>
+            </select>
+          </div>
+          <div>
+            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Marca de Agua</Label>
+            <select
+              value={currentTemplate.watermarkText || ''}
+              onChange={(e) =>
+                commitTemplateChange((tpl) => ({
+                  ...tpl,
+                  designVersion: 'v3',
+                  watermarkText: e.target.value as '' | 'ORIGINAL' | 'COPIA' | 'CREDITO',
+                }), true)
+              }
+              className="w-full h-8 mt-1 rounded-lg border border-border bg-background px-2 text-[11px] font-semibold"
+            >
+              <option value="">Ninguna</option>
+              <option value="ORIGINAL">ORIGINAL</option>
+              <option value="COPIA">COPIA</option>
+              <option value="CREDITO">CRÉDITO</option>
+            </select>
+          </div>
         </div>
       </div>
 

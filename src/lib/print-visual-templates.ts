@@ -55,6 +55,11 @@ export interface VisualTemplateConfig {
   paperSize: VisualPaperSize;
   accentColor: string;
   anchorTotalsBelowTable?: boolean;
+  designVersion?: 'v2' | 'v3';
+  borderRadius?: 'sharp' | 'soft' | 'modern';
+  tableDensity?: 'compact' | 'standard' | 'spacious';
+  headerStyle?: 'banner' | 'minimal' | 'fiscal';
+  watermarkText?: '' | 'ORIGINAL' | 'COPIA' | 'CREDITO';
   blocks: VisualBlock[];
 }
 
@@ -1043,6 +1048,21 @@ export function renderVisualTemplateHtml(
     .join('');
 
   const finalPageHeight = Math.max(paper.height, paper.height + extraYOffsetMm);
+  const densityPad =
+    template.tableDensity === 'compact'
+      ? '3px 6px'
+      : template.tableDensity === 'spacious'
+      ? '8px 10px'
+      : '5px 8px';
+  const radiusPx =
+    template.borderRadius === 'sharp'
+      ? '0px'
+      : template.borderRadius === 'modern'
+      ? '10px'
+      : '5px';
+  const watermarkHtml = template.watermarkText
+    ? `<div class="nx-watermark">${esc(template.watermarkText)}</div>`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="es">
@@ -1055,10 +1075,14 @@ export function renderVisualTemplateHtml(
     @page { size: ${template.paperSize === 'a4' ? 'A4' : 'letter'}; margin: 0; }
     html, body { margin: 0; padding: 0; background: #ffffff; color: #0f172a; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .sheet { position: relative; width: ${paper.width}mm; min-height: ${finalPageHeight}mm; background: #ffffff; overflow: hidden; }
+    .sheet table th, .sheet table td { padding: ${densityPad} !important; }
+    .sheet > div > div { border-radius: ${radiusPx}; }
+    .nx-watermark { position: absolute; top: 44%; left: 50%; transform: translate(-50%, -50%) rotate(-32deg); font-size: 72px; font-weight: 900; letter-spacing: 8px; color: rgba(15, 23, 42, 0.055); pointer-events: none; z-index: 0; user-select: none; white-space: nowrap; }
   </style>
 </head>
 <body>
   <div class="sheet">
+    ${watermarkHtml}
     ${blocksHtml}
   </div>
 </body>
