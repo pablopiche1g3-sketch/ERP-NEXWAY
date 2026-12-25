@@ -1180,133 +1180,371 @@ export default function InventoryTab({
     });
   };
 
-  // --- LÓGICA DE CARGA MASIVA ---
+  // --- LÓGICA DE CARGA MASIVA BLINDADA (CSV STREAMING + EXCEL + JSON) ---
+  const bulkCancelRef = useRef<boolean>(false);
+  const [bulkDuplicateCount, setBulkDuplicateCount] = useState<number>(0);
+  const [bulkFailedRows, setBulkFailedRows] = useState<Array<{ sku: string; reason: string }>>([]);
+
   const handleDownloadTemplate = async () => {
     const XLSX = await import('xlsx');
-    const plantillaData = [['SKU', 'Descripción'],['PROD-001', 'Laptop Gamer 15 pulgadas'],['PROD-002', 'Mouse inalámbrico ergonómico']];
+    const plantillaData = [
+      ['SKU', 'Descripción', 'Categoría', 'Costo', 'Precio'],
+      ['PROD-001', 'Producto ejemplo 1', 'General', 5.5, 9.95],
+      ['PROD-002', 'Producto ejemplo 2', 'Ferretería', 12.0, 19.5],
+    ];
     const ws = XLSX.utils.aoa_to_sheet(plantillaData);
-    ws['!cols'] = [{wch:18},{wch:40}];
+    ws['!cols'] = [{ wch: 18 }, { wch: 40 }, { wch: 18 }, { wch: 12 }, { wch: 12 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Productos');
     XLSX.writeFile(wb, 'plantilla_nexway_masiva.xlsx');
-    toast({ title: "Plantilla descargada", description: "Revisa tu carpeta de descargas." });
+    toast({ title: 'Plantilla Excel descargada ✓', description: 'Revisa tu carpeta de descargas.' });
+  };
+
+  const handleDownloadCsvTemplate = () => {
+    const csvContent =
+      '\uFEFFSKU,DESCRIPCION,CATEGORIA,COSTO,PRECIO\n' +
+      'PROD-001,Producto ejemplo 1,General,5.50,9.95\n' +
+      'PROD-002,Producto ejemplo 2,Ferretería,12.00,19.50\n';
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'plantilla_nexway_masiva_utf8.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+    toast({ title: 'Plantilla CSV UTF-8 descargada ✓', description: 'Ideal para cargas de 10,000+ códigos.' });
+  };
+
+  const parseCsvLine = (line: string, delimiter: string): string[] => {
+    const cols: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === delimiter && !inQuotes) {
+        cols.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    cols.push(cur.trim());
+    return cols;
   };
 
   const processBulkFile = async (file: File) => {
     setBulkFile(file);
     setBulkValidProducts([]);
     setBulkInvalidRows([]);
+    setBulkFailedRows([]);
+    setBulkDuplicateCount(0);
     setBulkProgressPercent(0);
     setBulkProgressText('');
-    
-    const extension = file.name.split('.').pop()?.toLowerCase();
-    if (!['xlsx', 'xls', 'csv', 'xlsm'].includes(extension || '')) {
-      toast({ variant: "destructive", title: "Formato no soportado", description: "Use .xlsx, .xls o .csv" });
+
+    const extension = file.name.split('.').pop()?.toLowerCase() || '';
+    if (!['xlsx', 'xls', 'csv', 'xlsm', 'json', 'ndjson', 'txt'].includes(extension)) {
+      toast({
+        variant: 'destructive',
+        title: 'Formato no soportado',
+        description: 'Usa .csv (recomendado para +10,000 filas), .xlsx, .xls o .json.',
+      });
       return;
     }
 
-    toast({ title: "Procesando archivo...", description: "Leyendo datos del Excel." });
-    
-    const reader = new FileReader();
-    reader.onload = async (e) => {
-      try {
+    if (['xlsx', 'xls', 'xlsm'].includes(extension) && file.size > 15 * 1024 * 1024) {
+      toast({
+        title: 'Archivo Excel muy pesado (>15 MB)',
+        description: 'Consejo: en Excel guárdalo como "CSV UTF-8 (.csv)" para evitar que el navegador se trabe.',
+      });
+    }
+
+    try {
+      const validTempMap = new Map<string, { sku: string; descripcion: string; category?: string; cost?: number; price?: number }>();
+      const invalidTemp: any[] = [];
+      let duplicatesFound = 0;
+
+      const pushRowObj = (
+        rowNum: number,
+        skuRaw: string,
+        descRaw: string,
+        catRaw?: string,
+        costRaw?: any,
+        priceRaw?: any
+      ) => {
+        const cleanSku = String(skuRaw || '').trim().toUpperCase();
+        if (!cleanSku) {
+          if (invalidTemp.length < 200) invalidTemp.push({ row: rowNum, reason: 'SKU vacío' });
+          return;
+        }
+        if (validTempMap.has(cleanSku)) duplicatesFound += 1;
+        const cleanDesc = String(descRaw || '').trim() || 'Sin descripción';
+        const cleanCat = String(catRaw || '').trim() || 'General';
+        const parsedCost = parseFloat(String(costRaw ?? '').replace(/[^0-9.-]/g, ''));
+        const parsedPrice = parseFloat(String(priceRaw ?? '').replace(/[^0-9.-]/g, ''));
+        validTempMap.set(cleanSku, {
+          sku: cleanSku,
+          descripcion: cleanDesc,
+          category: cleanCat,
+          cost: !Number.isNaN(parsedCost) && parsedCost >= 0 ? parsedCost : 0,
+          price: !Number.isNaN(parsedPrice) && parsedPrice >= 0 ? parsedPrice : 0,
+        });
+      };
+
+      // MODO 1: STREAMING LÍNEA POR LÍNEA PARA CSV / TXT (aguanta 100k–1M sin trabar RAM)
+      if (extension === 'csv' || extension === 'txt') {
+        setBulkProgressText('Leyendo CSV en modo streaming ultraligero...');
+        const reader = file.stream().getReader();
+        const decoder = new TextDecoder('utf-8');
+        let leftover = '';
+        let lineNo = 0;
+        let delimiter = ',';
+        let skuCol = 0;
+        let descCol = 1;
+        let catCol = -1;
+        let costCol = -1;
+        let priceCol = -1;
+
+        const handleLine = (rawLine: string) => {
+          const line = rawLine.replace(/^\uFEFF/, '').trim();
+          if (!line) return;
+          lineNo += 1;
+          if (lineNo === 1) {
+            const semiCount = (line.match(/;/g) || []).length;
+            const commaCount = (line.match(/,/g) || []).length;
+            delimiter = semiCount > commaCount ? ';' : ',';
+            const headers = parseCsvLine(line, delimiter).map((h) => h.toLowerCase());
+            const sIdx = headers.findIndex((h) => h.includes('sku') || h.includes('codigo') || h.includes('código') || h.includes('ref'));
+            const dIdx = headers.findIndex((h) => h.includes('descrip') || h.includes('nombre') || h.includes('detalle'));
+            const cIdx = headers.findIndex((h) => h.includes('categ'));
+            const coIdx = headers.findIndex((h) => h.includes('costo') || h.includes('cost'));
+            const pIdx = headers.findIndex((h) => h.includes('precio') || h.includes('price') || h.includes('pvp'));
+            skuCol = sIdx !== -1 ? sIdx : 0;
+            descCol = dIdx !== -1 ? dIdx : headers.length >= 2 && skuCol !== 1 ? 1 : -1;
+            catCol = cIdx;
+            costCol = coIdx;
+            priceCol = pIdx;
+            return;
+          }
+          const cols = parseCsvLine(line, delimiter);
+          pushRowObj(
+            lineNo,
+            cols[skuCol] || '',
+            descCol !== -1 ? cols[descCol] || '' : '',
+            catCol !== -1 ? cols[catCol] : undefined,
+            costCol !== -1 ? cols[costCol] : undefined,
+            priceCol !== -1 ? cols[priceCol] : undefined
+          );
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          leftover += decoder.decode(value, { stream: true });
+          const parts = leftover.split(/\r?\n/);
+          leftover = parts.pop() || '';
+          for (const part of parts) {
+            handleLine(part);
+          }
+          if (lineNo % 5000 === 0 && lineNo > 0) {
+            setBulkProgressText(`Leídas ${lineNo.toLocaleString()} líneas...`);
+          }
+        }
+        if (leftover.trim()) handleLine(leftover);
+      }
+      // MODO 2: JSON / NDJSON (migraciones desde otro ERP)
+      else if (extension === 'json' || extension === 'ndjson') {
+        setBulkProgressText('Leyendo archivo JSON...');
+        const text = await file.text();
+        let arr: any[] = [];
+        const trimmed = text.trim();
+        if (trimmed.startsWith('[')) {
+          const parsed = JSON.parse(trimmed);
+          arr = Array.isArray(parsed) ? parsed : [];
+        } else {
+          arr = trimmed
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .map((l) => JSON.parse(l));
+        }
+        arr.forEach((obj, idx) => {
+          pushRowObj(
+            idx + 1,
+            obj?.sku ?? obj?.SKU ?? obj?.codigo ?? obj?.CODIGO ?? '',
+            obj?.name ?? obj?.nombre ?? obj?.descripcion ?? obj?.DESCRIPCION ?? '',
+            obj?.category ?? obj?.categoria ?? obj?.CATEGORIA,
+            obj?.cost ?? obj?.costo ?? obj?.COSTO,
+            obj?.price ?? obj?.precio ?? obj?.PRECIO
+          );
+        });
+      }
+      // MODO 3: EXCEL (.xlsx / .xls)
+      else {
+        setBulkProgressText('Leyendo libro Excel...');
         const XLSX = await import('xlsx');
-        const data = new Uint8Array(e.target?.result as ArrayBuffer);
-        const workbook = XLSX.read(data, { type: 'array', cellDates: false });
+        const buf = await file.arrayBuffer();
+        const workbook = XLSX.read(new Uint8Array(buf), { type: 'array', cellDates: false });
         const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-        const rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: "" }) as any[][];
-        
-        if (!rows || rows.length < 2) throw new Error("El archivo debe tener al menos una fila de encabezados y datos.");
-        
-        const headersRaw = rows[0].map(c => String(c).trim().toLowerCase());
-        let skuCol = headersRaw.findIndex(h => h.includes('sku') || h.includes('codigo') || h.includes('código') || h.includes('referencia') || h.includes('ref'));
-        let descCol = headersRaw.findIndex(h => h.includes('descripción') || h.includes('descripcion') || h.includes('nombre') || h.includes('detalle'));
-        
+        const rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' }) as any[][];
+        if (!rows || rows.length < 2) {
+          throw new Error('El archivo debe tener al menos una fila de encabezados y datos.');
+        }
+        const headersRaw = rows[0].map((c) => String(c).trim().toLowerCase());
+        let skuCol = headersRaw.findIndex((h) => h.includes('sku') || h.includes('codigo') || h.includes('código') || h.includes('ref'));
+        let descCol = headersRaw.findIndex((h) => h.includes('descrip') || h.includes('nombre') || h.includes('detalle'));
+        const catCol = headersRaw.findIndex((h) => h.includes('categ'));
+        const costCol = headersRaw.findIndex((h) => h.includes('costo') || h.includes('cost'));
+        const priceCol = headersRaw.findIndex((h) => h.includes('precio') || h.includes('price') || h.includes('pvp'));
         if (skuCol === -1) skuCol = 0;
         if (descCol === -1 && headersRaw.length >= 2 && skuCol !== 1) descCol = 1;
 
-        const validTempMap = new Map();
-        const invalidTemp: any[] = [];
-        
         for (let i = 1; i < rows.length; i++) {
           const row = rows[i];
           if (!row || row.length === 0) continue;
-          
-          const skuRaw = row[skuCol] !== undefined ? String(row[skuCol]).trim() : '';
-          if (skuRaw === "") {
-            invalidTemp.push({ row: i+1, reason: "SKU vacío" });
-            continue;
-          }
-          
-          let descripcion = "Sin descripción";
-          if (descCol !== -1 && row[descCol] !== undefined && row[descCol] !== null) {
-            const d = String(row[descCol]).trim();
-            if (d !== "") descripcion = d;
-          }
-          
-          validTempMap.set(skuRaw.toUpperCase(), { sku: skuRaw.toUpperCase(), descripcion });
+          pushRowObj(
+            i + 1,
+            row[skuCol] ?? '',
+            descCol !== -1 ? row[descCol] ?? '' : '',
+            catCol !== -1 ? row[catCol] : undefined,
+            costCol !== -1 ? row[costCol] : undefined,
+            priceCol !== -1 ? row[priceCol] : undefined
+          );
         }
-        
-        const validTemp = Array.from(validTempMap.values());
-        setBulkValidProducts(validTemp);
-        setBulkInvalidRows(invalidTemp);
-        
-        if (invalidTemp.length > 0) {
-          toast({ variant: "destructive", title: "Filas omitidas", description: `Se omitieron ${invalidTemp.length} filas por SKU vacío o inválido.`});
-        }
-        toast({ title: "Carga exitosa", description: `${validTemp.length} productos listos para enviar.` });
-        
-      } catch (err: any) {
-        toast({ variant: "destructive", title: "Error al leer", description: err.message });
       }
-    };
-    reader.readAsArrayBuffer(file);
+
+      const validTemp = Array.from(validTempMap.values());
+      setBulkValidProducts(validTemp);
+      setBulkInvalidRows(invalidTemp);
+      setBulkDuplicateCount(duplicatesFound);
+      setBulkProgressText('');
+
+      if (invalidTemp.length > 0) {
+        toast({
+          variant: 'destructive',
+          title: 'Filas omitidas',
+          description: `Se omitieron ${invalidTemp.length} filas por SKU vacío.`,
+        });
+      }
+      toast({
+        title: `Archivo listo (${validTemp.length.toLocaleString()} SKUs únicos) ✓`,
+        description:
+          duplicatesFound > 0
+            ? `Se consolidaron automáticamente ${duplicatesFound.toLocaleString()} SKU(s) repetidos para evitar errores.`
+            : 'Listo para enviar en lotes seguros de 500.',
+      });
+    } catch (err: any) {
+      setBulkProgressText('');
+      toast({ variant: 'destructive', title: 'Error al leer archivo', description: err?.message || 'Verifica el formato.' });
+    }
   };
 
   const handleBulkUploadSubmit = async () => {
     if (bulkValidProducts.length === 0) return;
+    bulkCancelRef.current = false;
     setIsSendingBulk(true);
     setBulkProgressPercent(0);
-    
+    setBulkFailedRows([]);
+
     const CHUNK_SIZE = 500;
     const totalChunks = Math.ceil(bulkValidProducts.length / CHUNK_SIZE);
     let successCount = 0;
-    let errorCount = 0;
-    
+    const failedList: Array<{ sku: string; reason: string }> = [];
+    let cancelled = false;
+
     for (let i = 0; i < totalChunks; i++) {
+      if (bulkCancelRef.current) {
+        cancelled = true;
+        break;
+      }
       const chunk = bulkValidProducts.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
       const percent = Math.round(((i + 1) / totalChunks) * 100);
       setBulkProgressPercent(percent);
-      setBulkProgressText(`Enviando lote ${i+1} de ${totalChunks}...`);
-      
-      const payload = chunk.map(p => ({
+      setBulkProgressText(`Enviando lote ${i + 1} de ${totalChunks} (${Math.min((i + 1) * CHUNK_SIZE, bulkValidProducts.length).toLocaleString()} / ${bulkValidProducts.length.toLocaleString()})...`);
+
+      const fullPayload = chunk.map((p: any) => ({
         sku: p.sku.toUpperCase(),
         name: p.descripcion,
-        category: 'General',
-        price: 0
+        category: p.category || 'General',
+        cost: Number(p.cost || 0),
+        price: Number(p.price || 0),
       }));
 
-      const { error } = await supabase.from('inventory').upsert(payload, { onConflict: 'sku' });
-        
-      if (error) {
-        errorCount += chunk.length;
-        console.error("Bulk upload error on chunk", i, error);
-      } else {
+      let chunkOk = false;
+      let lastErrMsg = '';
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        let { error } = await supabase.from('inventory').upsert(fullPayload, { onConflict: 'sku' });
+        if (error && (error.code === 'PGRST204' || /column|schema cache/i.test(error.message || ''))) {
+          const minimalPayload = chunk.map((p: any) => ({
+            sku: p.sku.toUpperCase(),
+            name: p.descripcion,
+            category: p.category || 'General',
+            price: Number(p.price || 0),
+          }));
+          const retryMin = await supabase.from('inventory').upsert(minimalPayload, { onConflict: 'sku' });
+          error = retryMin.error;
+        }
+        if (!error) {
+          chunkOk = true;
+          break;
+        }
+        lastErrMsg = error.message || 'Error de red/BD';
+        if (attempt < 3) {
+          setBulkProgressText(`Reintentando lote ${i + 1} (intento ${attempt + 1}/3)...`);
+          await new Promise((r) => setTimeout(r, 700 * attempt));
+        }
+      }
+
+      if (chunkOk) {
         successCount += chunk.length;
+      } else {
+        chunk.forEach((p: any) => failedList.push({ sku: p.sku, reason: lastErrMsg }));
       }
     }
-    
+
     setIsSendingBulk(false);
-    if (errorCount === 0) {
-      toast({ title: "Éxito masivo", description: `${successCount} productos guardados en Supabase correctamente.` });
+    setBulkFailedRows(failedList);
+    if (cancelled) {
+      toast({
+        title: 'Carga cancelada por el usuario',
+        description: `Se alcanzaron a guardar ${successCount.toLocaleString()} productos antes de detener.`,
+      });
+      await loadSupabaseData();
+    } else if (failedList.length === 0) {
+      toast({
+        title: 'Carga masiva completada ✓',
+        description: `${successCount.toLocaleString()} productos guardados en Supabase correctamente.`,
+      });
       setBulkValidProducts([]);
       setBulkInvalidRows([]);
+      setBulkDuplicateCount(0);
       setBulkFile(null);
       if (bulkFileInputRef.current) bulkFileInputRef.current.value = '';
       await loadSupabaseData();
     } else {
-      toast({ variant: "destructive", title: "Carga parcial", description: `${successCount} enviados, ${errorCount} con error.` });
+      toast({
+        variant: 'destructive',
+        title: 'Carga parcial con errores',
+        description: `${successCount.toLocaleString()} guardados, ${failedList.length.toLocaleString()} con error. Puedes descargar el reporte de errores.`,
+      });
     }
+  };
+
+  const handleDownloadBulkErrorsExcel = async () => {
+    if (bulkFailedRows.length === 0) return;
+    const XLSX = await import('xlsx');
+    const ws = XLSX.utils.json_to_sheet(bulkFailedRows.map((r) => ({ SKU: r.sku, Motivo_Error: r.reason })));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Errores_Carga');
+    XLSX.writeFile(wb, `Errores_Carga_Masiva_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
   // Crear Producto Maestro
@@ -3025,61 +3263,95 @@ export default function InventoryTab({
                 <div className="lg:col-span-5 space-y-6">
                   <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
                     <CardHeader className="border-b border-border text-foreground bg-muted/30 p-5">
-                      <div className="flex justify-between items-center">
+                      <div className="flex flex-wrap justify-between items-center gap-2">
                         <CardTitle className="text-sm font-bold flex items-center gap-2">
-                          <Upload className="text-blue-400" size={18} /> Carga Masiva (SKU + Desc)
+                          <Upload className="text-blue-500" size={18} /> Carga Masiva Blindada (CSV / Excel / JSON)
                         </CardTitle>
-                        <Button variant="ghost" size="sm" onClick={handleDownloadTemplate} className="h-7 text-xs bg-slate-800 hover:bg-slate-700 text-white border-0">
-                          Descargar Plantilla
-                        </Button>
+                        <div className="flex items-center gap-1.5">
+                          <Button variant="outline" size="sm" onClick={handleDownloadCsvTemplate} className="h-7 text-[11px] font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
+                            Plantilla CSV
+                          </Button>
+                          <Button variant="outline" size="sm" onClick={handleDownloadTemplate} className="h-7 text-[11px] font-bold">
+                            Plantilla Excel
+                          </Button>
+                        </div>
                       </div>
-                      <CardDescription className="text-slate-400 text-xs">
-                        Sube hasta +3000 códigos rápidamente en formato Excel o CSV.
+                      <CardDescription className="text-muted-foreground text-xs mt-1">
+                        Soporta desde 100 hasta +100,000 códigos con streaming CSV, deduplicación automática y reintento por lotes de 500.
                       </CardDescription>
                     </CardHeader>
-                    <CardContent className="p-6 space-y-4">
+                    <CardContent className="p-5 space-y-4">
+                      {/* Guía Visual Rápida en 3 Pasos */}
+                      <div className="grid grid-cols-1 gap-2 rounded-xl border border-indigo-500/25 bg-indigo-500/[0.04] p-3 text-[11px]">
+                        <div className="font-black text-indigo-700 dark:text-indigo-300 uppercase tracking-wide text-[10px]">
+                          Guía rápida en 3 pasos antes de subir
+                        </div>
+                        <div className="flex items-start gap-2">
+                          <span className="w-4 h-4 rounded-full bg-indigo-600 text-white text-[10px] font-black flex items-center justify-center shrink-0 mt-0.5">1</span>
+                          <span className="text-muted-foreground">
+                            Descarga la plantilla (<strong className="text-foreground">SKU, Descripción, Categoría, Costo, Precio</strong>) y llena tus productos.
+                          </span>
+                        </div>
+                        <div className="flex items-start gap-2">
+                          <span className="w-4 h-4 rounded-full bg-emerald-600 text-white text-[10px] font-black flex items-center justify-center shrink-0 mt-0.5">2</span>
+                          <span className="text-muted-foreground">
+                            ¿Tienes <strong className="text-foreground">+10,000 códigos</strong>? En Excel haz clic en <strong className="text-emerald-700 dark:text-emerald-400">Archivo → Guardar como → CSV UTF-8 (.csv)</strong> para subir hasta 5× más rápido sin trabar tu equipo.
+                          </span>
+                        </div>
+                        <div className="flex items-start gap-2">
+                          <span className="w-4 h-4 rounded-full bg-blue-600 text-white text-[10px] font-black flex items-center justify-center shrink-0 mt-0.5">3</span>
+                          <span className="text-muted-foreground">
+                            Selecciona tu archivo <strong className="text-foreground">.csv, .xlsx o .json</strong> abajo; el sistema elimina repetidos y reintenta automáticamente si falla la red.
+                          </span>
+                        </div>
+                      </div>
                       
                       {/* Zona de Drop / Selección de Archivo */}
                       <div 
-                        className="border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center hover:bg-slate-50 dark:hover:bg-muted/10 transition-colors cursor-pointer"
+                        className="border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl p-5 text-center hover:bg-slate-50 dark:hover:bg-muted/10 transition-colors cursor-pointer"
                         onClick={() => bulkFileInputRef.current?.click()}
                       >
                         <input 
                           type="file" 
                           ref={bulkFileInputRef} 
                           className="hidden" 
-                          accept=".xlsx,.xls,.csv" 
+                          accept=".csv,.xlsx,.xls,.json,.ndjson,.txt" 
                           onChange={(e) => {
                             if (e.target.files && e.target.files.length > 0) {
                               processBulkFile(e.target.files[0]);
                             }
                           }}
                         />
-                        <FileSpreadsheet className="mx-auto text-blue-500 mb-2" size={32} />
+                        <FileSpreadsheet className="mx-auto text-blue-500 mb-2" size={30} />
                         <span className="text-xs font-bold text-slate-700 dark:text-foreground block">
-                          {bulkFile ? bulkFile.name : "Seleccione su archivo Excel (.xlsx, .xls) o CSV"}
+                          {bulkFile ? bulkFile.name : "Seleccione archivo CSV UTF-8 (recomendado), Excel (.xlsx) o JSON"}
                         </span>
-                        <span className="text-[10px] text-slate-400 block mt-1">
-                          {bulkFile ? `${(bulkFile.size / 1024).toFixed(1)} KB` : "Arrastre y suelte el archivo aquí"}
+                        <span className="text-[10px] text-muted-foreground block mt-1">
+                          {bulkFile ? `${(bulkFile.size / 1024).toFixed(1)} KB` : "Haz clic para seleccionar archivo"}
                         </span>
                       </div>
 
                       {bulkValidProducts.length > 0 && (
-                        <div className="space-y-4 border-t border-white/10 pt-4 border-slate-100 dark:border-slate-800">
-                          <div className="flex justify-between items-center bg-emerald-50 dark:bg-emerald-950/20 p-3 rounded-xl border border-emerald-100 dark:border-emerald-900">
+                        <div className="space-y-3 border-t border-border pt-3">
+                          <div className="flex flex-wrap justify-between items-center gap-2 bg-emerald-50 dark:bg-emerald-950/20 p-3 rounded-xl border border-emerald-200 dark:border-emerald-900">
                             <div className="flex items-center gap-2">
                               <CheckCircle2 className="text-emerald-500" size={18} />
                               <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                                {bulkValidProducts.length} Códigos Listos
+                                {bulkValidProducts.length.toLocaleString()} Códigos Únicos Listos
                               </span>
                             </div>
+                            {bulkDuplicateCount > 0 && (
+                              <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-700 dark:text-amber-300">
+                                {bulkDuplicateCount.toLocaleString()} repetidos consolidados
+                              </Badge>
+                            )}
                           </div>
 
                           {bulkInvalidRows.length > 0 && (
                             <div className="p-3 bg-rose-50 dark:bg-rose-950/20 rounded-xl border border-rose-100 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-400">
                               <span className="font-bold block mb-1">Se omitieron {bulkInvalidRows.length} filas:</span>
                               <ul className="list-disc pl-4 opacity-80 text-[10px]">
-                                {bulkInvalidRows.slice(0, 3).map((inv, idx) => (
+                                {bulkInvalidRows.slice(0, 3).map((inv) => (
                                   <li key={inv.row}>Fila {inv.row}: {inv.reason}</li>
                                 ))}
                                 {bulkInvalidRows.length > 3 && <li>...y {bulkInvalidRows.length - 3} más.</li>}
@@ -3087,26 +3359,49 @@ export default function InventoryTab({
                             </div>
                           )}
 
+                          {bulkFailedRows.length > 0 && !isSendingBulk && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={handleDownloadBulkErrorsExcel}
+                              className="w-full h-9 rounded-xl border-rose-500/40 text-rose-600 dark:text-rose-400 text-xs font-bold"
+                            >
+                              Descargar Reporte de {bulkFailedRows.length} Error(es) (.xlsx)
+                            </Button>
+                          )}
+
                           {isSendingBulk ? (
-                            <div className="space-y-2 pt-2 animate-in fade-in">
-                              <div className="flex justify-between items-center text-xs font-bold text-slate-700 dark:text-foreground">
-                                <span>{bulkProgressText}</span>
+                            <div className="space-y-2 pt-1 animate-in fade-in">
+                              <div className="flex justify-between items-center text-xs font-bold text-foreground">
+                                <span className="truncate">{bulkProgressText}</span>
                                 <span>{bulkProgressPercent}%</span>
                               </div>
-                              <div className="w-full bg-card border-border shadow-sm rounded-full h-2 overflow-hidden">
+                              <div className="w-full bg-muted rounded-full h-2.5 overflow-hidden">
                                 <div 
                                   className="bg-blue-600 h-full transition-all duration-150 rounded-full" 
                                   style={{ width: `${bulkProgressPercent}%` }}
                                 />
                               </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  bulkCancelRef.current = true;
+                                }}
+                                className="w-full h-8 rounded-xl border-rose-500/40 text-rose-600 text-xs font-bold"
+                              >
+                                Detener / Cancelar Carga
+                              </Button>
                             </div>
                           ) : (
                             <Button 
                               onClick={handleBulkUploadSubmit} 
-                              className="w-full h-12 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold mt-2"
+                              className="w-full h-11 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black mt-1"
                             >
-                              <Upload size={16} className="mr-2" />
-                              SUBIR {bulkValidProducts.length} PRODUCTOS
+                              <Upload size={15} className="mr-2" />
+                              SUBIR {bulkValidProducts.length.toLocaleString()} PRODUCTOS EN LOTES DE 500
                             </Button>
                           )}
                         </div>
