@@ -24,6 +24,10 @@ export interface InstitutionalInvoiceMeta {
   customerAddress?: string;
   remissionId?: string;
   remissionCorrelative?: string;
+  voidedAt?: string;
+  voidedBy?: string;
+  voidReasonType?: string;
+  voidReason?: string;
 }
 
 export interface InstitutionalProjectItem {
@@ -588,6 +592,95 @@ export async function saveInstitutionalInvoiceMeta(
   await supabase
     .from('system_config')
     .upsert({ key: INSTITUTIONAL_INVOICE_META_KEY, value: next }, { onConflict: 'key' });
+}
+
+/**
+ * Invalida (anula) una factura del Módulo Institucional:
+ * 1. Marca institutional_sales.status = 'ANULADA'
+ * 2. Guarda trazabilidad de invalidación en institutional_invoice_meta
+ * 3. Si estaba vinculada a una Nota de Remisión, la libera a ENTREGADA_COMPLETA para poder re-facturar
+ * 4. Si existe espejo en public.sales con el mismo correlativo, lo marca ANULADA
+ */
+export async function voidInstitutionalInvoice(params: {
+  saleId: string;
+  docNumber: string;
+  remissionCorrelative?: string;
+  reasonType: string;
+  reasonDetail: string;
+  approvedBy: string;
+}): Promise<{ ok: boolean; error?: string; releasedRemission?: string | null }> {
+  const { saleId, docNumber, remissionCorrelative, reasonType, reasonDetail, approvedBy } = params;
+  const nowIso = new Date().toISOString();
+
+  const { error: updErr } = await supabase
+    .from('institutional_sales')
+    .update({ status: 'ANULADA' })
+    .eq('id', saleId);
+
+  if (updErr) {
+    return { ok: false, error: updErr.message || 'No se pudo actualizar el estado de la factura.' };
+  }
+
+  try {
+    const currentMeta = await loadInstitutionalInvoiceMeta();
+    const existing = currentMeta[saleId] || currentMeta[docNumber] || {
+      docNumber,
+      docType: 'CCF' as const,
+      paymentMethod: 'Credito',
+    };
+    const updatedMeta: InstitutionalInvoiceMeta = {
+      ...existing,
+      docNumber: existing.docNumber || docNumber,
+      voidedAt: nowIso,
+      voidedBy: approvedBy,
+      voidReasonType: reasonType,
+      voidReason: reasonDetail,
+    };
+    await saveInstitutionalInvoiceMeta(saleId, updatedMeta);
+    if (docNumber && docNumber !== saleId) {
+      await saveInstitutionalInvoiceMeta(docNumber, updatedMeta);
+    }
+  } catch {
+    // non-fatal
+  }
+
+  let releasedRemission: string | null = null;
+  try {
+    const remList = await loadInstitutionalRemissions();
+    const docUp = String(docNumber || '').trim().toUpperCase();
+    const remCorrUp = String(remissionCorrelative || '').trim().toUpperCase();
+    let changed = false;
+    const nextRems = remList.map((r) => {
+      const matchByDoc = docUp && String(r.invoicedDocNumber || '').trim().toUpperCase() === docUp;
+      const matchByCorr = remCorrUp && String(r.correlative || '').trim().toUpperCase() === remCorrUp;
+      if (matchByDoc || matchByCorr) {
+        changed = true;
+        releasedRemission = r.correlative;
+        return {
+          ...r,
+          status: 'ENTREGADA_COMPLETA' as InstitutionalRemissionStatus,
+          invoicedDocNumber: undefined,
+        };
+      }
+      return r;
+    });
+    if (changed) {
+      await saveInstitutionalRemissions(nextRems);
+    }
+  } catch {
+    // non-fatal
+  }
+
+  if (docNumber) {
+    try {
+      await supabase.from('sales').update({ status: 'ANULADA' }).eq('correlative', docNumber);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  notifyInstitutionalUpdated();
+  return { ok: true, releasedRemission };
 }
 
 /**

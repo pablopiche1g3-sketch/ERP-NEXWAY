@@ -2,9 +2,12 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Ban,
   CheckCircle2,
   Eye,
   FileSpreadsheet,
+  Loader2,
+  Lock,
   Mail,
   Printer,
   Receipt,
@@ -15,6 +18,7 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
@@ -33,8 +37,11 @@ import {
 } from '@/lib/print-engine';
 import { sendDocumentEmailClient } from '@/lib/mail/client-mail';
 import { sanitizeVisibleEmail } from '@/lib/session-operator';
+import { verifySecurityPin } from '@/lib/credit-authorization';
+import { logAuditEvent } from '@/lib/audit-trail';
 import {
   loadInstitutionalInvoiceMeta,
+  voidInstitutionalInvoice,
   type InstitutionalInvoiceMeta,
   type InstitutionalProjectRecord,
   type InstitutionalRemissionRecord,
@@ -45,6 +52,7 @@ interface InstitutionalInvoicesTabProps {
   allSales: any[];
   remissions: InstitutionalRemissionRecord[];
   customers: any[];
+  onRefresh?: () => Promise<void> | void;
   toast: (opts: any) => void;
 }
 
@@ -53,6 +61,7 @@ export default function InstitutionalInvoicesTab({
   allSales,
   remissions,
   customers,
+  onRefresh,
   toast,
 }: InstitutionalInvoicesTabProps) {
   const [search, setSearch] = useState('');
@@ -61,6 +70,100 @@ export default function InstitutionalInvoicesTab({
   const [metaMap, setMetaMap] = useState<Record<string, InstitutionalInvoiceMeta>>({});
   const [selectedInvoice, setSelectedInvoice] = useState<any | null>(null);
   const [sendingEmailId, setSendingEmailId] = useState<string | null>(null);
+
+  // Modal de Invalidación de Factura Institucional (con PIN + Motivo + Bitácora)
+  const [voidingInvoice, setVoidingInvoice] = useState<any | null>(null);
+  const [voidReasonType, setVoidReasonType] = useState('Error en información del DTE');
+  const [voidReasonDetail, setVoidReasonDetail] = useState('');
+  const [voidPin, setVoidPin] = useState('');
+  const [voidSubmitting, setVoidSubmitting] = useState(false);
+
+  const handleConfirmVoidInvoice = async () => {
+    if (!voidingInvoice) return;
+    const cleanReason = voidReasonDetail.trim();
+    if (cleanReason.length < 5) {
+      toast({
+        variant: 'destructive',
+        title: 'Motivo requerido',
+        description: 'Escribe una justificación breve (mínimo 5 caracteres) para la invalidación.',
+      });
+      return;
+    }
+    if (voidPin.trim().length < 4) {
+      toast({
+        variant: 'destructive',
+        title: 'PIN requerido',
+        description: 'Ingresa tu PIN de Seguridad Interno para autorizar la invalidación.',
+      });
+      return;
+    }
+
+    setVoidSubmitting(true);
+    try {
+      const pinCheck = await verifySecurityPin(voidPin);
+      if (!pinCheck.valid) {
+        toast({
+          variant: 'destructive',
+          title: 'PIN inválido',
+          description: pinCheck.error || 'El PIN de autorización no es válido.',
+        });
+        return;
+      }
+
+      const approver = pinCheck.authorizedByName || pinCheck.authorizedByEmail || 'Autorizador PIN';
+      const res = await voidInstitutionalInvoice({
+        saleId: voidingInvoice.id,
+        docNumber: voidingInvoice.docNumber || voidingInvoice.id,
+        remissionCorrelative: voidingInvoice.remissionCorrelative || undefined,
+        reasonType: voidReasonType,
+        reasonDetail: cleanReason,
+        approvedBy: approver,
+      });
+
+      if (!res.ok) {
+        toast({
+          variant: 'destructive',
+          title: 'No se pudo invalidar',
+          description: res.error || 'Error actualizando la factura institucional.',
+        });
+        return;
+      }
+
+      await logAuditEvent({
+        module: 'INSTITUCIONAL',
+        action: 'INVALIDACION_FACTURA',
+        entity: voidingInvoice.docNumber || voidingInvoice.id,
+        summary: `Factura institucional ${voidingInvoice.docNumber || ''} (${voidingInvoice.customerName}) INVALIDADA por ${approver}. Tipo: ${voidReasonType}. Motivo: ${cleanReason}${res.releasedRemission ? ` · Remisión liberada: ${res.releasedRemission}` : ''}`,
+        userEmail: pinCheck.authorizedByEmail || approver,
+        severity: 'WARNING',
+        metadata: {
+          saleId: voidingInvoice.id,
+          docNumber: voidingInvoice.docNumber,
+          projectName: voidingInvoice.projectName,
+          total: Number(voidingInvoice.total || 0),
+          reasonType: voidReasonType,
+          reasonDetail: cleanReason,
+          releasedRemission: res.releasedRemission || null,
+        },
+      }).catch(() => {});
+
+      toast({
+        title: `Factura ${voidingInvoice.docNumber || ''} INVALIDADA ✓`,
+        description: res.releasedRemission
+          ? `Anulada correctamente y se liberó la remisión ${res.releasedRemission} para re-facturar si aplica.`
+          : 'Factura marcada como ANULADA y registrada en Bitácora.',
+      });
+
+      setVoidingInvoice(null);
+      setVoidReasonDetail('');
+      setVoidPin('');
+      setSelectedInvoice(null);
+      await loadInstitutionalInvoiceMeta().then(setMetaMap);
+      await onRefresh?.();
+    } finally {
+      setVoidSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     void loadInstitutionalInvoiceMeta().then(setMetaMap);
@@ -107,6 +210,10 @@ export default function InstitutionalInvoicesTab({
         creditDays: meta?.creditDays || 30,
         ivaRetention1: Number(meta?.ivaRetention1 || 0),
         remissionCorrelative: meta?.remissionCorrelative || linkedRem?.correlative || '',
+        voidedAt: meta?.voidedAt || null,
+        voidedBy: meta?.voidedBy || null,
+        voidReasonType: meta?.voidReasonType || null,
+        voidReason: meta?.voidReason || null,
         cartItems,
       };
     });
@@ -131,11 +238,14 @@ export default function InstitutionalInvoicesTab({
   }, [enrichedSales, search, projectFilter, statusFilter]);
 
   const kpis = useMemo(() => {
-    const totalAmount = filteredSales.reduce((acc, s) => acc + Number(s.total || 0), 0);
-    const totalRetention = filteredSales.reduce((acc, s) => acc + Number(s.ivaRetention1 || 0), 0);
-    const distinctProjects = new Set(filteredSales.map((s) => s.projectId).filter(Boolean)).size;
+    const activeSales = filteredSales.filter(
+      (s) => !['ANULADA', 'CANCELADA', 'INVALIDADA'].includes(String(s.status || '').toUpperCase())
+    );
+    const totalAmount = activeSales.reduce((acc, s) => acc + Number(s.total || 0), 0);
+    const totalRetention = activeSales.reduce((acc, s) => acc + Number(s.ivaRetention1 || 0), 0);
+    const distinctProjects = new Set(activeSales.map((s) => s.projectId).filter(Boolean)).size;
     return {
-      count: filteredSales.length,
+      count: activeSales.length,
       totalAmount,
       totalRetention,
       distinctProjects,
@@ -368,13 +478,17 @@ export default function InstitutionalInvoicesTab({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredSales.map((inv) => (
-                    <TableRow key={inv.id} className="text-xs">
+                  {filteredSales.map((inv) => {
+                    const isVoided = ['ANULADA', 'CANCELADA', 'INVALIDADA'].includes(
+                      String(inv.status || '').toUpperCase()
+                    );
+                    return (
+                    <TableRow key={inv.id} className={`text-xs ${isVoided ? 'opacity-65 bg-rose-500/[0.03]' : ''}`}>
                       <TableCell className="font-mono text-[11px] whitespace-nowrap">
                         {inv.date || (inv.createdAt ? String(inv.createdAt).slice(0, 10) : '—')}
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
-                        <div className="font-mono font-black text-indigo-600 dark:text-indigo-400">
+                        <div className={`font-mono font-black ${isVoided ? 'line-through text-rose-600 dark:text-rose-400' : 'text-indigo-600 dark:text-indigo-400'}`}>
                           {inv.docNumber || 'S/N'}
                         </div>
                         <Badge variant="outline" className="text-[9px] mt-0.5">
@@ -387,6 +501,11 @@ export default function InstitutionalInvoicesTab({
                           {inv.projectName}
                           {inv.purchaseOrder ? ` · OC ${inv.purchaseOrder}` : ''}
                         </div>
+                        {isVoided && inv.voidReason && (
+                          <div className="text-[10px] text-rose-600 dark:text-rose-400 truncate max-w-[280px] mt-0.5">
+                            Motivo: {inv.voidReason} {inv.voidedBy ? `(${inv.voidedBy})` : ''}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
                         {inv.remissionCorrelative ? (
@@ -397,21 +516,30 @@ export default function InstitutionalInvoicesTab({
                           <span className="text-[11px] text-muted-foreground">Directa</span>
                         )}
                       </TableCell>
-                      <TableCell className="text-right font-mono font-black whitespace-nowrap">
+                      <TableCell className={`text-right font-mono font-black whitespace-nowrap ${isVoided ? 'line-through text-muted-foreground' : ''}`}>
                         ${Number(inv.total || 0).toFixed(2)}
-                        {inv.ivaRetention1 > 0 && (
+                        {inv.ivaRetention1 > 0 && !isVoided && (
                           <div className="text-[9.5px] font-normal text-amber-600 dark:text-amber-400">
                             Ret. 1%: -${inv.ivaRetention1.toFixed(2)}
                           </div>
                         )}
                       </TableCell>
                       <TableCell className="text-center">
-                        <Badge
-                          variant="outline"
-                          className="text-[9.5px] font-black border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 gap-1"
-                        >
-                          <CheckCircle2 size={10} /> {inv.status || 'COMPLETADA'}
-                        </Badge>
+                        {isVoided ? (
+                          <Badge
+                            variant="outline"
+                            className="text-[9.5px] font-black border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400 gap-1"
+                          >
+                            <Ban size={10} /> ANULADA
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="outline"
+                            className="text-[9.5px] font-black border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 gap-1"
+                          >
+                            <CheckCircle2 size={10} /> {inv.status || 'COMPLETADA'}
+                          </Badge>
+                        )}
                       </TableCell>
                       <TableCell className="text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
@@ -439,17 +567,35 @@ export default function InstitutionalInvoicesTab({
                             size="sm"
                             variant="outline"
                             onClick={() => handleResendEmail(inv)}
-                            disabled={sendingEmailId === inv.id}
+                            disabled={sendingEmailId === inv.id || isVoided}
                             className="h-7 px-2 rounded-lg text-[10.5px] font-bold gap-1"
                             title="Reenviar DTE por correo"
                           >
                             {sendingEmailId === inv.id ? <Send size={11} className="animate-pulse" /> : <Mail size={11} />}
                             DTE
                           </Button>
+                          {!isVoided && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setVoidingInvoice(inv);
+                                setVoidReasonType('Error en información del DTE');
+                                setVoidReasonDetail('');
+                                setVoidPin('');
+                              }}
+                              className="h-7 px-2 rounded-lg text-[10.5px] font-bold gap-1 border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
+                              title="Invalidar / Anular factura institucional con PIN"
+                            >
+                              <Ban size={11} /> Invalidar
+                            </Button>
+                          )}
                         </div>
                       </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                 </TableBody>
               </Table>
             </div>
@@ -545,6 +691,21 @@ export default function InstitutionalInvoicesTab({
             </Button>
             {selectedInvoice && (
               <>
+                {!['ANULADA', 'CANCELADA', 'INVALIDADA'].includes(String(selectedInvoice.status || '').toUpperCase()) && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setVoidingInvoice(selectedInvoice);
+                      setVoidReasonType('Error en información del DTE');
+                      setVoidReasonDetail('');
+                      setVoidPin('');
+                    }}
+                    className="border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 gap-1.5"
+                  >
+                    <Ban size={13} /> Invalidar Factura
+                  </Button>
+                )}
                 <Button variant="outline" size="sm" onClick={() => handlePrintInvoice(selectedInvoice, '80mm')} className="gap-1.5">
                   <Printer size={13} /> Ticket 80mm
                 </Button>
@@ -553,6 +714,73 @@ export default function InstitutionalInvoicesTab({
                 </Button>
               </>
             )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal de Invalidación de Factura Institucional (con PIN y motivo obligatorio) */}
+      <Dialog open={Boolean(voidingInvoice)} onOpenChange={(o) => !o && setVoidingInvoice(null)}>
+        <DialogContent className="max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-black flex items-center gap-2 text-rose-600 dark:text-rose-400">
+              <Ban size={17} /> Invalidar Factura {voidingInvoice?.docNumber}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Cliente: <strong>{voidingInvoice?.customerName}</strong> · Monto:{' '}
+              <strong>${Number(voidingInvoice?.total || 0).toFixed(2)}</strong>. Quedará marcada como <strong>ANULADA</strong> y registrada en Bitácora.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-1 text-xs">
+            <div>
+              <Label className="text-[10.5px] font-bold uppercase text-muted-foreground">Tipo de Invalidación (MH)</Label>
+              <select
+                value={voidReasonType}
+                onChange={(e) => setVoidReasonType(e.target.value)}
+                className="w-full mt-1 h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold"
+              >
+                <option value="Error en información del DTE">1. Error en información del DTE</option>
+                <option value="Rescisión de la operación">2. Rescisión total de la operación</option>
+                <option value="Devolución o cambio de ítems">3. Devolución / cambio de ítems</option>
+                <option value="Otro">4. Otro motivo administrativo</option>
+              </select>
+            </div>
+            <div>
+              <Label className="text-[10.5px] font-bold uppercase text-muted-foreground">Justificación Obligatoria *</Label>
+              <Input
+                value={voidReasonDetail}
+                onChange={(e) => setVoidReasonDetail(e.target.value)}
+                placeholder="Ej. Error en número de OC o cantidad facturada..."
+                className="h-9 mt-1 text-xs"
+              />
+            </div>
+            <div>
+              <Label className="text-[10.5px] font-bold uppercase text-muted-foreground">PIN de Seguridad Interno *</Label>
+              <Input
+                type="password"
+                value={voidPin}
+                onChange={(e) => setVoidPin(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleConfirmVoidInvoice();
+                }}
+                placeholder="Ingrese PIN de autorización..."
+                className="h-10 mt-1 font-mono tracking-widest"
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setVoidingInvoice(null)} className="rounded-xl">
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={voidSubmitting || voidReasonDetail.trim().length < 5 || voidPin.trim().length < 4}
+              onClick={handleConfirmVoidInvoice}
+              className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black gap-1.5"
+            >
+              {voidSubmitting ? <Loader2 size={13} className="animate-spin" /> : <Lock size={13} />}
+              Confirmar Invalidación
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

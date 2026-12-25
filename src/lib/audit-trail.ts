@@ -8,7 +8,8 @@ export type AuditModule =
   | 'INVENTARIO'
   | 'CRM'
   | 'GERENCIA'
-  | 'CONTABILIDAD';
+  | 'CONTABILIDAD'
+  | 'INSTITUCIONAL';
 
 export type AuditSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
 

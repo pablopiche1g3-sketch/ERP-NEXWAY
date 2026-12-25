@@ -271,7 +271,7 @@ export default function InstitutionalModulePage() {
   const accountingSummary = useMemo(() => {
     const totalBudget = projects.reduce((s, p) => s + Number(p.totalBudget || 0), 0);
     const totalBilled = allSales
-      .filter((s) => s.status !== 'CANCELADA')
+      .filter((s) => !['CANCELADA', 'ANULADA', 'INVALIDADA'].includes(String(s.status || '').toUpperCase()))
       .reduce((s, x) => s + Number(x.total || 0), 0);
     const totalCosts = allPurchases.reduce((s, x) => s + Number(x.total || 0), 0);
     const ivaDebito = totalBilled - totalBilled / 1.13;
@@ -431,6 +431,7 @@ export default function InstitutionalModulePage() {
                 allSales={allSales}
                 remissions={remissions}
                 customers={customers}
+                onRefresh={loadData}
                 toast={toast}
               />
             </TabsContent>

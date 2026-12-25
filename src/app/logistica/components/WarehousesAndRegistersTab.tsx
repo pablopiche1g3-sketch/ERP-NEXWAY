@@ -43,6 +43,8 @@ interface PosStationRow {
   name: string;
   warehouse_id: string;
   warehouse_name: string;
+  backup_warehouse_id?: string | null;
+  backup_warehouse_name?: string | null;
   station_role?: 'EMISORA_PRINCIPAL' | 'PREFACTURACION_ONLY';
 }
 
@@ -91,9 +93,11 @@ export default function WarehousesAndRegistersTab() {
       .upsert({ key: 'warehouse_roles_map', value: nextMap }, { onConflict: 'key' });
   };
 
-  // Paso 3: Cajas POS
+  // Paso 3: Cajas POS (Eje Principal: Caja Matriz -> Sala de Venta + Bodega)
   const [newStationName, setNewStationName] = useState('');
   const [newStationWarehouseId, setNewStationWarehouseId] = useState<string>('');
+  const [newStationBackupWarehouseId, setNewStationBackupWarehouseId] = useState<string>('__none');
+  const [autoCreateCajaPair, setAutoCreateCajaPair] = useState<boolean>(false);
   const [newStationRole, setNewStationRole] = useState<'EMISORA_PRINCIPAL' | 'PREFACTURACION_ONLY'>('EMISORA_PRINCIPAL');
   const [savingStation, setSavingStation] = useState(false);
 
@@ -272,12 +276,24 @@ export default function WarehousesAndRegistersTab() {
     }
     if (!window.confirm(`¿Eliminar la sucursal "${branch.name}"?`)) return;
     try {
-      const { error } = await supabase.from('branches').delete().eq('id', branch.id);
-      if (error) throw error;
-      toast({ title: 'Sucursal Eliminada' });
+      const { data: sess } = await supabase.auth.getSession();
+      const token = sess?.session?.access_token || '';
+      const res = await fetch('/api/logistics/delete-entity', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ entityType: 'branch', id: branch.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || 'No se pudo eliminar la sucursal.');
+      }
+      toast({ title: 'Sucursal Eliminada ✓' });
       await loadAll();
     } catch (err: any) {
-      toast({ variant: 'destructive', title: 'Error al eliminar sucursal', description: err?.message });
+      toast({ variant: 'destructive', title: 'No se pudo eliminar sucursal', description: err?.message });
     }
   };
 
@@ -353,7 +369,9 @@ export default function WarehousesAndRegistersTab() {
   };
 
   const handleDeleteWarehouse = async (wh: WarehouseRow) => {
-    const linkedStations = posStations.filter((st) => st.warehouse_id === wh.id);
+    const linkedStations = posStations.filter(
+      (st) => st.warehouse_id === wh.id || st.backup_warehouse_id === wh.id
+    );
     if (linkedStations.length > 0) {
       toast({
         variant: 'destructive',
@@ -362,14 +380,26 @@ export default function WarehousesAndRegistersTab() {
       });
       return;
     }
-    if (!window.confirm(`¿Eliminar la bodega "${wh.name}"? Esta acción afectará los registros de stock de esta bodega.`)) return;
+    if (!window.confirm(`¿Eliminar la bodega "${wh.name}"? Si tiene stock en 0 se limpiará automáticamente.`)) return;
     try {
-      const { error } = await supabase.from('warehouses').delete().eq('id', wh.id);
-      if (error) throw error;
-      toast({ title: 'Bodega Eliminada' });
+      const { data: sess } = await supabase.auth.getSession();
+      const token = sess?.session?.access_token || '';
+      const res = await fetch('/api/logistics/delete-entity', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ entityType: 'warehouse', id: wh.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || 'No se pudo eliminar la bodega.');
+      }
+      toast({ title: 'Bodega Eliminada ✓', description: `"${wh.name}" eliminada correctamente.` });
       await loadAll();
     } catch (err: any) {
-      toast({ variant: 'destructive', title: 'Error al eliminar bodega', description: err?.message });
+      toast({ variant: 'destructive', title: 'No se pudo eliminar bodega', description: err?.message });
     }
   };
 
@@ -385,26 +415,84 @@ export default function WarehousesAndRegistersTab() {
 
   const handleCreateStation = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newStationName.trim() || !newStationWarehouseId) {
-      toast({ variant: 'destructive', title: 'Campos requeridos', description: 'Ingresa nombre de caja y elige su bodega.' });
+    const cleanCajaName = newStationName.trim();
+    if (!cleanCajaName) {
+      toast({ variant: 'destructive', title: 'Nombre requerido', description: 'Ingresa el nombre de la caja (ej. Caja Matriz).' });
+      return;
+    }
+    if (!autoCreateCajaPair && !newStationWarehouseId) {
+      toast({ variant: 'destructive', title: 'Sala / Bodega requerida', description: 'Elige una Sala de Venta/Bodega o activa la creación automática.' });
       return;
     }
     setSavingStation(true);
     try {
-      const wh = warehouses.find((w) => w.id === newStationWarehouseId);
+      let salesWhId = newStationWarehouseId;
+      let salesWhName = warehouses.find((w) => w.id === newStationWarehouseId)?.name || 'Sala de Venta';
+      let backupWhId: string | null = newStationBackupWarehouseId !== '__none' ? newStationBackupWarehouseId : null;
+      let backupWhName: string | null = backupWhId
+        ? warehouses.find((w) => w.id === backupWhId)?.name || null
+        : null;
+
+      if (autoCreateCajaPair) {
+        const suffix = cleanCajaName.replace(/^caja\s+/i, '').trim() || cleanCajaName;
+        const defaultBranchId = branches[0]?.id || null;
+        const [{ data: createdSala, error: sErr }, { data: createdBod, error: bErr }] = await Promise.all([
+          supabase.from('warehouses').insert({ name: `Sala de Venta - ${suffix}`, branch_id: defaultBranchId }).select('id, name').single(),
+          supabase.from('warehouses').insert({ name: `Bodega - ${suffix}`, branch_id: defaultBranchId }).select('id, name').single(),
+        ]);
+        if (sErr) throw sErr;
+        if (bErr) throw bErr;
+        if (createdSala?.id) {
+          salesWhId = createdSala.id;
+          salesWhName = createdSala.name;
+        }
+        if (createdBod?.id) {
+          backupWhId = createdBod.id;
+          backupWhName = createdBod.name;
+        }
+        const nextRoles = { ...warehouseRoles };
+        if (createdSala?.id) nextRoles[createdSala.id] = 'SALA_VENTA';
+        if (createdBod?.id) nextRoles[createdBod.id] = 'BODEGA';
+        await persistWarehouseRoles(nextRoles);
+      }
+
       const nextStation: PosStationRow = {
         id: crypto.randomUUID(),
-        name: newStationName.trim(),
-        warehouse_id: newStationWarehouseId,
-        warehouse_name: wh?.name || 'Bodega',
-        station_role: newStationRole
+        name: cleanCajaName,
+        warehouse_id: salesWhId,
+        warehouse_name: salesWhName,
+        backup_warehouse_id: backupWhId,
+        backup_warehouse_name: backupWhName,
+        station_role: newStationRole,
       };
-      await persistStations([...posStations, nextStation], `Caja "${nextStation.name}" vinculada a "${nextStation.warehouse_name}"`);
+      await persistStations(
+        [...posStations, nextStation],
+        `Caja "${nextStation.name}" creada (Sala: ${salesWhName}${backupWhName ? ` · Bodega: ${backupWhName}` : ''})`
+      );
       setNewStationName('');
+      setAutoCreateCajaPair(false);
+      await loadAll();
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Error al crear caja', description: err?.message });
     } finally {
       setSavingStation(false);
+    }
+  };
+
+  const handleChangeStationBackupWarehouse = async (stationId: string, newBackupWhId: string) => {
+    const wh = newBackupWhId === '__none' ? null : warehouses.find((w) => w.id === newBackupWhId);
+    try {
+      const updated = posStations.map((st) =>
+        st.id === stationId
+          ? { ...st, backup_warehouse_id: wh?.id || null, backup_warehouse_name: wh?.name || null }
+          : st
+      );
+      await persistStations(
+        updated,
+        wh ? `Bodega de respaldo actualizada a "${wh.name}"` : 'Bodega de respaldo desvinculada'
+      );
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error al cambiar bodega de respaldo', description: err?.message });
     }
   };
 
@@ -558,6 +646,183 @@ export default function WarehousesAndRegistersTab() {
           </div>
         )
       )}
+
+      {/* EJE PRINCIPAL: CAJAS PRINCIPALES (EJ. CAJA MATRIZ -> DESGLOSE SALA DE VENTA + BODEGA) */}
+      <Card className="bg-card border-emerald-500/35 rounded-2xl shadow-sm overflow-hidden">
+        <CardHeader className="p-4 bg-emerald-500/5 border-b border-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <CardTitle className="text-sm font-black flex items-center gap-2 text-foreground">
+              <Store size={16} className="text-emerald-600 dark:text-emerald-400" />
+              Cajas Principales (Eje Operativo: Caja Matriz → Sala de Venta + Bodega)
+            </CardTitle>
+            <CardDescription className="text-xs mt-0.5">
+              Define cada Caja principal (ej. <strong>Caja Matriz</strong>) y desglosa directamente su <strong>Sala de Venta</strong> (facturación POS) y su <strong>Bodega de respaldo</strong> (compras/traslados).
+            </CardDescription>
+          </div>
+          <Badge variant="outline" className="border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-black self-start lg:self-center">
+            {posStations.length} Caja(s) activa(s)
+          </Badge>
+        </CardHeader>
+        <CardContent className="p-4 space-y-4">
+          <form onSubmit={handleCreateStation} className="p-3 rounded-xl bg-muted/30 border border-border space-y-2.5">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+              <div className="md:col-span-3">
+                <Input
+                  placeholder="Ej. Caja Matriz"
+                  value={newStationName}
+                  onChange={(e) => setNewStationName(e.target.value)}
+                  className="h-9 text-xs font-bold bg-background"
+                />
+              </div>
+              {!autoCreateCajaPair && (
+                <>
+                  <div className="md:col-span-3">
+                    <Select value={newStationWarehouseId} onValueChange={setNewStationWarehouseId}>
+                      <SelectTrigger className="h-9 text-xs bg-background">
+                        <SelectValue placeholder="🏪 Sala de Venta (POS)..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {warehouses.map((w) => (
+                          <SelectItem key={w.id} value={w.id} className="text-xs">
+                            {resolveWarehouseRole(w) === 'SALA_VENTA' ? '🏪 ' : '📦 '}
+                            {w.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="md:col-span-3">
+                    <Select value={newStationBackupWarehouseId} onValueChange={setNewStationBackupWarehouseId}>
+                      <SelectTrigger className="h-9 text-xs bg-background">
+                        <SelectValue placeholder="📦 Bodega de Respaldo..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none" className="text-xs">Sin bodega de respaldo</SelectItem>
+                        {warehouses.map((w) => (
+                          <SelectItem key={w.id} value={w.id} className="text-xs">
+                            {resolveWarehouseRole(w) === 'SALA_VENTA' ? '🏪 ' : '📦 '}
+                            {w.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </>
+              )}
+              <div className={autoCreateCajaPair ? 'md:col-span-5' : 'md:col-span-3'}>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={savingStation || !newStationName.trim() || (!autoCreateCajaPair && !newStationWarehouseId)}
+                  className="w-full h-9 bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 text-xs font-black rounded-xl"
+                >
+                  {savingStation ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+                  {autoCreateCajaPair ? 'Crear Caja + Sala + Bodega' : 'Crear Caja Principal'}
+                </Button>
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoCreateCajaPair}
+                onChange={(e) => setAutoCreateCajaPair(e.target.checked)}
+                className="rounded border-border accent-emerald-600"
+              />
+              <span>
+                Crear automáticamente su desglose (<strong className="text-emerald-600 dark:text-emerald-400">Sala de Venta</strong> + <strong className="text-indigo-600 dark:text-indigo-400">Bodega</strong>) con el nombre de esta Caja
+              </span>
+            </label>
+          </form>
+
+          {posStations.length === 0 ? (
+            <div className="py-6 text-center text-xs text-muted-foreground">
+              Crea tu primera caja principal arriba (por ejemplo <strong>Caja Matriz</strong>) para desglosar su Sala de Venta y Bodega.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {posStations.map((st) => {
+                const salesStats = stockByWarehouse[st.warehouse_id] || { skuCount: 0, totalUnits: 0 };
+                const backupStats = st.backup_warehouse_id
+                  ? stockByWarehouse[st.backup_warehouse_id] || { skuCount: 0, totalUnits: 0 }
+                  : null;
+                return (
+                  <div key={st.id} className="p-3.5 rounded-2xl bg-muted/25 border border-border space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-border/60">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                          <Store size={14} />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-black text-foreground truncate">{st.name}</div>
+                          <div className="text-[10px] text-muted-foreground">
+                            {st.station_role === 'PREFACTURACION_ONLY' ? 'Pre-Facturación' : 'Caja Emisora DTE'}
+                          </div>
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 text-rose-500 hover:bg-rose-500/10 shrink-0"
+                        title="Eliminar caja"
+                        onClick={() => handleDeleteStation(st)}
+                      >
+                        <Trash2 size={13} />
+                      </Button>
+                    </div>
+
+                    {/* Desglose 1: Sala de Venta */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400">
+                        <span>🏪 Sala de Venta (POS)</span>
+                        <span className="font-mono">{salesStats.totalUnits.toLocaleString()} u.</span>
+                      </div>
+                      <Select value={st.warehouse_id} onValueChange={(val) => handleChangeStationWarehouse(st.id, val)}>
+                        <SelectTrigger className="h-8 text-[11px] bg-background">
+                          <SelectValue placeholder="Sala de Venta..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {warehouses.map((w) => (
+                            <SelectItem key={w.id} value={w.id} className="text-xs">
+                              {w.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {/* Desglose 2: Bodega de Respaldo */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-400">
+                        <span>📦 Bodega de Respaldo</span>
+                        <span className="font-mono">
+                          {backupStats ? `${backupStats.totalUnits.toLocaleString()} u.` : 'Sin asignar'}
+                        </span>
+                      </div>
+                      <Select
+                        value={st.backup_warehouse_id || '__none'}
+                        onValueChange={(val) => handleChangeStationBackupWarehouse(st.id, val)}
+                      >
+                        <SelectTrigger className="h-8 text-[11px] bg-background">
+                          <SelectValue placeholder="Bodega de respaldo..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__none" className="text-xs">Sin bodega de respaldo</SelectItem>
+                          {warehouses.map((w) => (
+                            <SelectItem key={w.id} value={w.id} className="text-xs">
+                              {w.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       {/* FLUJO DE GESTIÓN EN 3 PASOS: 1. SUCURSALES -> 2. BODEGAS -> 3. CAJAS POS */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
