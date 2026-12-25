@@ -36,6 +36,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { ModeToggle } from '@/components/mode-toggle';
+import { ModuleManualButton } from '@/components/ModuleManualButton';
 import ProjectDetailsModal from './components/ProjectDetailsModal';
 import ProjectCardsGrid from './components/ProjectCardsGrid';
 import TenderSheetWorkspace from './components/TenderSheetWorkspace';
@@ -366,6 +367,7 @@ export default function InstitutionalModulePage() {
               <FileSpreadsheet size={14} /> Importar Excel OC
             </Button>
 
+            <ModuleManualButton moduleKey="institutional" />
             <ModeToggle />
           </div>
         </div>

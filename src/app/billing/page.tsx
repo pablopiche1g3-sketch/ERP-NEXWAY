@@ -166,6 +166,7 @@ import { useRouter } from 'next/navigation';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { ModeToggle } from '@/components/mode-toggle';
+import { ModuleManualButton } from '@/components/ModuleManualButton';
 import { sendDocumentEmailClient } from '@/lib/mail/client-mail';
 import { CustomerHistoryDialog } from './components/CustomerHistoryDialog';
 import { CustomerQuickDrawer } from './components/CustomerQuickDrawer';
@@ -7144,6 +7145,7 @@ export default function BillingPage() {
             )}
           </div>
 
+          <ModuleManualButton moduleKey="billing" compact />
           <ModeToggle />
         </div>
       </div>

@@ -63,6 +63,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { useRouter } from 'next/navigation';
 import { ModeToggle } from '@/components/mode-toggle';
+import { ModuleManualButton } from '@/components/ModuleManualButton';
 import {
   buildSalesByTaxTypeReportHtml,
   loadPrintBranding,
@@ -1776,6 +1777,7 @@ export default function AccountingPage() {
         </div>
         
         <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+          <ModuleManualButton moduleKey="accounting" />
           <ModeToggle />
           <Button
             type="button"

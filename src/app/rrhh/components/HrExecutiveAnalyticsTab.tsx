@@ -370,7 +370,7 @@ export default function HrExecutiveAnalyticsTab({
             Tablero Ejecutivo de Recursos Humanos
           </h3>
           <p className="text-xs text-muted-foreground">
-            Cruce en tiempo real de Costo Laboral SV 2026, Ventas por Sucursal, ROI por Colaborador y Asistencia.
+            Cruce en tiempo real de Costo Laboral, Ventas por Sucursal, ROI por Colaborador y Novedades del mes.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -424,13 +424,13 @@ export default function HrExecutiveAnalyticsTab({
         <Card className="rounded-2xl border-border bg-card">
           <CardContent className="p-4">
             <div className="text-[10px] font-black uppercase text-muted-foreground flex items-center gap-1">
-              <Clock size={11} className="text-indigo-500" /> Puntualidad y Ausentismo
+              <Clock size={11} className="text-indigo-500" /> Horas Extras y Novedades
             </div>
             <div className="text-xl font-black font-mono text-indigo-600 dark:text-indigo-400 mt-1">
-              {globalKpis.punctualityPct !== null ? `${globalKpis.punctualityPct}%` : '—'}
+              ${globalKpis.totalOvertime.toFixed(2)}
             </div>
             <div className="text-[10.5px] text-muted-foreground mt-0.5">
-              {globalKpis.totalMarks} marca(s) · {globalKpis.totalLateMinutes} min tarde · {globalKpis.totalLeaveDays}d incap./perm.
+              Extras del mes · {globalKpis.totalLeaveDays} día(s) de incapacidad / permiso
             </div>
           </CardContent>
         </Card>

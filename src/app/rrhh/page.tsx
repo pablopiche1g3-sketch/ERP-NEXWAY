@@ -9,20 +9,15 @@ import {
   Calculator,
   Clock,
   Gift,
-  Landmark,
   Loader2,
-  RefreshCw,
-  ShieldCheck,
   Users,
 } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { ModeToggle } from '@/components/mode-toggle';
+import { ModuleManualButton } from '@/components/ModuleManualButton';
 import { supabase } from '@/supabase/client';
 import {
   HR_UPDATED_EVENT,
-  SV_2026_LEGAL_PARAMS,
   loadUnifiedHrEmployees,
   type HrEmployeeRecord,
 } from '@/lib/hr-sv-2026';
@@ -36,16 +31,7 @@ const PayrollTab = dynamic(() => import('@/app/finanzas/components/PayrollTab'),
   ssr: false,
   loading: () => (
     <div className="py-16 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-      <Loader2 className="h-4 w-4 animate-spin text-indigo-500" /> Cargando Planilla SV 2026...
-    </div>
-  ),
-});
-
-const AdvancesTab = dynamic(() => import('@/app/finanzas/components/AdvancesTab'), {
-  ssr: false,
-  loading: () => (
-    <div className="py-16 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-      <Loader2 className="h-4 w-4 animate-spin text-amber-500" /> Cargando Anticipos y Préstamos...
+      <Loader2 className="h-4 w-4 animate-spin text-indigo-500" /> Cargando Planilla...
     </div>
   ),
 });
@@ -129,16 +115,11 @@ function RrhhContent() {
               <Users className="h-5 w-5" />
             </div>
             <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg md:text-xl font-black tracking-tight text-foreground leading-none">
-                  Recursos Humanos y Planilla SV
-                </h2>
-                <Badge variant="outline" className="text-[10px] font-black border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-                  MTPS / MH 2026 · Mín. ${SV_2026_LEGAL_PARAMS.minimumWages.COMERCIO_SERVICIOS.monthly.toFixed(2)}
-                </Badge>
-              </div>
+              <h2 className="text-lg md:text-xl font-black tracking-tight text-foreground leading-none">
+                Recursos Humanos y Planilla
+              </h2>
               <p className="text-[11px] text-muted-foreground font-medium mt-1">
-                Expediente 360°, Planilla SV (Decreto 10), Costo Patronal (ISSS/AFP/INCAF), Anticipos y Prestaciones (Decreto 669).
+                Gestión integral de expedientes, planilla, préstamos, prestaciones de ley, novedades laborales y análisis ejecutivo.
               </p>
             </div>
           </div>
@@ -155,13 +136,7 @@ function RrhhContent() {
                 value="planilla"
                 className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-emerald-600 data-[state=active]:text-white"
               >
-                <Banknote size={13} /> Planilla SV
-              </TabsTrigger>
-              <TabsTrigger
-                value="anticipos"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-amber-600 data-[state=active]:text-white"
-              >
-                <Landmark size={13} /> Anticipos y Préstamos
+                <Banknote size={13} /> Planilla
               </TabsTrigger>
               <TabsTrigger
                 value="prestaciones"
@@ -173,13 +148,13 @@ function RrhhContent() {
                 value="asistencia"
                 className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-teal-600 data-[state=active]:text-white"
               >
-                <Clock size={13} /> Asistencia y Extras
+                <Clock size={13} /> Horas Extras y Permisos
               </TabsTrigger>
               <TabsTrigger
                 value="liquidaciones"
                 className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-rose-600 data-[state=active]:text-white"
               >
-                <Calculator size={13} /> Liquidaciones SV
+                <Calculator size={13} /> Liquidaciones
               </TabsTrigger>
               <TabsTrigger
                 value="ejecutivo"
@@ -189,16 +164,7 @@ function RrhhContent() {
               </TabsTrigger>
             </TabsList>
 
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={loadAll}
-              disabled={loading}
-              className="h-9 rounded-xl text-xs font-bold gap-1.5"
-            >
-              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Actualizar
-            </Button>
+            <ModuleManualButton moduleKey="rrhh" />
             <ModeToggle />
           </div>
         </div>
@@ -215,10 +181,6 @@ function RrhhContent() {
 
         <TabsContent value="planilla" className="m-0 outline-none">
           <PayrollTab />
-        </TabsContent>
-
-        <TabsContent value="anticipos" className="m-0 outline-none">
-          <AdvancesTab />
         </TabsContent>
 
         <TabsContent value="prestaciones" className="m-0 outline-none">
@@ -241,13 +203,6 @@ function RrhhContent() {
           <HrExecutiveAnalyticsTab employees={employees} branches={branches} />
         </TabsContent>
       </Tabs>
-
-      <div className="pt-2 text-[10.5px] text-muted-foreground flex flex-wrap items-center gap-2">
-        <ShieldCheck size={12} className="text-emerald-600" />
-        <span>
-          Parámetros 2026 aplicados: Salario Mín. Comercio/Servicios $408.80 · ISR Decreto 10 (exento ≤ $550) · ISSS 3%/7.5% (tope $1,000) · AFP 7.25%/8.75% · INCAF 1% (≥10 emp.) · Aguinaldo Decreto 669 (1 oct – 20 dic, exento ISR ≤ $1,500).
-        </span>
-      </div>
     </div>
   );
 }

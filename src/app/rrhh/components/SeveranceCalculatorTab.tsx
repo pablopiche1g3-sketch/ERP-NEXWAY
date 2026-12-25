@@ -171,15 +171,15 @@ export default function SeveranceCalculatorTab({ employees }: SeveranceCalculato
       <Card className="lg:col-span-5 rounded-2xl border-border bg-card shadow-sm">
         <CardHeader className="p-4 border-b border-border">
           <CardTitle className="text-sm font-black flex items-center gap-2">
-            <Calculator size={16} className="text-indigo-500" /> Simulador de Liquidación / Finiquito SV 2026
+            <Calculator size={16} className="text-indigo-500" /> Simulador de Liquidación y Finiquito
           </CardTitle>
           <CardDescription className="text-xs">
-            Art. 58 Código de Trabajo (tope 4 salarios mín.) · Ley de Renuncia Voluntaria (tope 2 salarios mín.) · Aguinaldo D669.
+            Cálculo conforme al Código de Trabajo vigente (Art. 58, Ley de Renuncia Voluntaria y prestaciones proporcionales).
           </CardDescription>
         </CardHeader>
         <CardContent className="p-4 space-y-3 text-xs">
           <div>
-            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Colaborador Real</Label>
+            <Label className="text-[10px] font-bold uppercase text-muted-foreground">Colaborador</Label>
             <select
               value={selectedEmpId}
               onChange={(e) => handleSelectEmployee(e.target.value)}
@@ -255,7 +255,7 @@ export default function SeveranceCalculatorTab({ employees }: SeveranceCalculato
       <Card className="lg:col-span-7 rounded-2xl border-border bg-card shadow-sm flex flex-col justify-between">
         <CardHeader className="p-4 border-b border-border flex flex-row items-center justify-between gap-2">
           <div>
-            <CardTitle className="text-sm font-black">Desglose de Liquidación (El Salvador 2026)</CardTitle>
+            <CardTitle className="text-sm font-black">Desglose de Liquidación</CardTitle>
             <CardDescription className="text-xs">
               Antigüedad calculada: <strong>{result.yearsOfService} años</strong> ({result.totalDaysWorked} días) · Salario diario: <strong>${result.dailySalary.toFixed(2)}</strong>
             </CardDescription>

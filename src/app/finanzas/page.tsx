@@ -30,6 +30,7 @@ import {
   Landmark,
 } from 'lucide-react';
 import { ModeToggle } from '@/components/mode-toggle';
+import { ModuleManualButton } from '@/components/ModuleManualButton';
 import { supabase } from '@/supabase/client';
 import { loadBankAccountsForTreasury } from '@/lib/treasury-documents';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
@@ -174,7 +175,10 @@ function FinanzasContent() {
             </p>
           </div>
         </div>
-        <ModeToggle />
+        <div className="flex items-center gap-2 shrink-0">
+          <ModuleManualButton moduleKey="finanzas" />
+          <ModeToggle />
+        </div>
       </div>
 
       {/* Barra Ejecutiva de Tesorería y Liquidez Semanal (Estilo Dynamics 365) */}

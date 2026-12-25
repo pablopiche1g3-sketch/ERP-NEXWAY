@@ -1112,70 +1112,70 @@ export default function PayrollTab() {
 
   return (
     <div className="space-y-6">
-      {/* Tarjetas de Métricas RH & Nómina */}
+      {/* Tarjetas de Métricas RH & Nómina (adaptables a tema claro y oscuro) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="bg-slate-900 border border-slate-800 text-white rounded-2xl p-4 relative overflow-hidden shadow-sm">
+        <Card className="bg-card border border-border text-foreground rounded-2xl p-4 relative overflow-hidden shadow-sm">
           <div className="flex justify-between items-start">
             <div>
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Neto Planilla Actual</p>
-              <h3 className="text-2xl font-black mt-1 text-emerald-400">
+              <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Neto Planilla Actual</p>
+              <h3 className="text-2xl font-black mt-1 text-emerald-600 dark:text-emerald-400">
                 ${currentPayrollTotals.net.toLocaleString('en-US', { minimumFractionDigits: 2 })}
               </h3>
-              <p className="text-[10px] text-slate-400 mt-0.5">Base: ${totalBaseSalary.toFixed(2)}</p>
+              <p className="text-[10px] text-muted-foreground mt-0.5">Base: ${totalBaseSalary.toFixed(2)}</p>
             </div>
-            <div className="p-2.5 bg-emerald-500/10 rounded-xl text-emerald-400">
+            <div className="p-2.5 bg-emerald-500/10 rounded-xl text-emerald-600 dark:text-emerald-400">
               <Banknote size={20} />
             </div>
           </div>
           <div className="h-1 bg-emerald-500 w-full absolute bottom-0 left-0" />
         </Card>
 
-        <Card className="bg-slate-900 border border-slate-800 text-white rounded-2xl p-4 relative overflow-hidden shadow-sm">
+        <Card className="bg-card border border-border text-foreground rounded-2xl p-4 relative overflow-hidden shadow-sm">
           <div className="flex justify-between items-start">
             <div>
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Préstamos Activos</p>
-              <h3 className="text-2xl font-black mt-1 text-amber-400">
+              <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Préstamos Activos</p>
+              <h3 className="text-2xl font-black mt-1 text-amber-600 dark:text-amber-400">
                 ${totalActiveLoans.toLocaleString('en-US', { minimumFractionDigits: 2 })}
               </h3>
-              <p className="text-[10px] text-slate-400 mt-0.5">
+              <p className="text-[10px] text-muted-foreground mt-0.5">
                 {loans.filter((l) => l.status === 'ACTIVO').length} crédito(s) vigentes
               </p>
             </div>
-            <div className="p-2.5 bg-amber-500/10 rounded-xl text-amber-400">
+            <div className="p-2.5 bg-amber-500/10 rounded-xl text-amber-600 dark:text-amber-400">
               <Landmark size={20} />
             </div>
           </div>
           <div className="h-1 bg-amber-500 w-full absolute bottom-0 left-0" />
         </Card>
 
-        <Card className="bg-slate-900 border border-slate-800 text-white rounded-2xl p-4 relative overflow-hidden shadow-sm">
+        <Card className="bg-card border border-border text-foreground rounded-2xl p-4 relative overflow-hidden shadow-sm">
           <div className="flex justify-between items-start">
             <div>
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Comisiones / Bonos Pend.</p>
-              <h3 className="text-2xl font-black mt-1 text-blue-400">
+              <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Comisiones / Bonos Pend.</p>
+              <h3 className="text-2xl font-black mt-1 text-blue-600 dark:text-blue-400">
                 ${totalPendingBonuses.toLocaleString('en-US', { minimumFractionDigits: 2 })}
               </h3>
-              <p className="text-[10px] text-slate-400 mt-0.5">
+              <p className="text-[10px] text-muted-foreground mt-0.5">
                 {Object.keys(commissionGoals).length} meta(s) configurada(s)
               </p>
             </div>
-            <div className="p-2.5 bg-blue-500/10 rounded-xl text-blue-400">
+            <div className="p-2.5 bg-blue-500/10 rounded-xl text-blue-600 dark:text-blue-400">
               <Gift size={20} />
             </div>
           </div>
           <div className="h-1 bg-blue-500 w-full absolute bottom-0 left-0" />
         </Card>
 
-        <Card className="bg-slate-900 border border-slate-800 text-white rounded-2xl p-4 relative overflow-hidden shadow-sm">
+        <Card className="bg-card border border-border text-foreground rounded-2xl p-4 relative overflow-hidden shadow-sm">
           <div className="flex justify-between items-start">
             <div>
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Planillas Historial</p>
-              <h3 className="text-2xl font-black mt-1 text-purple-400">
+              <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Planillas Historial</p>
+              <h3 className="text-2xl font-black mt-1 text-purple-600 dark:text-purple-400">
                 {payrollHistory.filter((r) => r.status === 'PAGADA').length} Pagadas
               </h3>
-              <p className="text-[10px] text-slate-400 mt-0.5">{employees.length} colaborador(es)</p>
+              <p className="text-[10px] text-muted-foreground mt-0.5">{employees.length} colaborador(es)</p>
             </div>
-            <div className="p-2.5 bg-purple-500/10 rounded-xl text-purple-400">
+            <div className="p-2.5 bg-purple-500/10 rounded-xl text-purple-600 dark:text-purple-400">
               <History size={20} />
             </div>
           </div>
@@ -1184,44 +1184,44 @@ export default function PayrollTab() {
       </div>
 
       {/* Navegación Interna de Nómina */}
-      <Card className="border shadow-md rounded-2xl bg-card">
-        <CardHeader className="bg-slate-900 text-white p-5 rounded-t-2xl flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+      <Card className="border border-border shadow-sm rounded-2xl bg-card">
+        <CardHeader className="bg-muted/35 border-b border-border text-foreground p-5 rounded-t-2xl flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
           <div>
-            <CardTitle className="text-base font-black uppercase tracking-tight flex items-center gap-2">
-              <Banknote className="text-emerald-400" size={18} />
+            <CardTitle className="text-base font-black uppercase tracking-tight flex items-center gap-2 text-foreground">
+              <Banknote className="text-emerald-600 dark:text-emerald-400" size={18} />
               Gestión Integral de Nóminas, Préstamos y Comisiones
             </CardTitle>
-            <CardDescription className="text-slate-400 text-xs">
-              Deducciones de ley El Salvador, cronograma de préstamos por quincena, metas de comisión y enlace directo con Contabilidad.
+            <CardDescription className="text-muted-foreground text-xs">
+              Deducciones de ley, cronograma de préstamos por quincena, metas de comisión y enlace directo con Contabilidad.
             </CardDescription>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 bg-white/5 p-1 rounded-xl border border-white/10">
+          <div className="flex flex-wrap items-center gap-1.5 bg-muted/60 dark:bg-white/5 p-1 rounded-xl border border-border">
             <Button
               variant={subTab === 'salaries' ? 'default' : 'ghost'}
               onClick={() => setSubTab('salaries')}
-              className={`h-8 text-xs font-bold rounded-lg ${subTab === 'salaries' ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'text-slate-300'}`}
+              className={`h-8 text-xs font-bold rounded-lg ${subTab === 'salaries' ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'text-muted-foreground hover:text-foreground'}`}
             >
               <Calculator size={13} className="mr-1.5" /> 1. Planilla
             </Button>
             <Button
               variant={subTab === 'loans' ? 'default' : 'ghost'}
               onClick={() => setSubTab('loans')}
-              className={`h-8 text-xs font-bold rounded-lg ${subTab === 'loans' ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'text-slate-300'}`}
+              className={`h-8 text-xs font-bold rounded-lg ${subTab === 'loans' ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'text-muted-foreground hover:text-foreground'}`}
             >
               <Landmark size={13} className="mr-1.5" /> 2. Préstamos
             </Button>
             <Button
               variant={subTab === 'bonuses' ? 'default' : 'ghost'}
               onClick={() => setSubTab('bonuses')}
-              className={`h-8 text-xs font-bold rounded-lg ${subTab === 'bonuses' ? 'bg-blue-600 hover:bg-blue-700 text-white' : 'text-slate-300'}`}
+              className={`h-8 text-xs font-bold rounded-lg ${subTab === 'bonuses' ? 'bg-blue-600 hover:bg-blue-700 text-white' : 'text-muted-foreground hover:text-foreground'}`}
             >
               <Target size={13} className="mr-1.5" /> 3. Comisiones y Metas
             </Button>
             <Button
               variant={subTab === 'history' ? 'default' : 'ghost'}
               onClick={() => setSubTab('history')}
-              className={`h-8 text-xs font-bold rounded-lg ${subTab === 'history' ? 'bg-purple-600 hover:bg-purple-700 text-white' : 'text-slate-300'}`}
+              className={`h-8 text-xs font-bold rounded-lg ${subTab === 'history' ? 'bg-purple-600 hover:bg-purple-700 text-white' : 'text-muted-foreground hover:text-foreground'}`}
             >
               <History size={13} className="mr-1.5" /> 4. Historial ({payrollHistory.length})
             </Button>

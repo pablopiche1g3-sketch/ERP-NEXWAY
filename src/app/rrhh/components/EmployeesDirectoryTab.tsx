@@ -228,10 +228,10 @@ export default function EmployeesDirectoryTab({
           <div>
             <CardTitle className="text-sm font-black flex items-center gap-2">
               <Users size={16} className="text-indigo-500" />
-              Expediente 360° de Colaboradores (Datos Reales · Cero Demo)
+              Expediente de Colaboradores
             </CardTitle>
             <CardDescription className="text-xs mt-0.5">
-              Unifica tus usuarios reales del ERP con colaboradores sin cuenta de sistema (bodegueros, motoristas, personal de tienda). Normativa MTPS/MH 2026.
+              Directorio laboral, documentación legal, cargos, sucursales y estructura salarial del personal.
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -251,7 +251,7 @@ export default function EmployeesDirectoryTab({
               onClick={openNewHrOnlyEmployee}
               className="h-8 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black gap-1.5"
             >
-              <UserPlus size={13} /> Nuevo Colaborador (Solo RRHH)
+              <UserPlus size={13} /> Nuevo Colaborador
             </Button>
           </div>
         </CardHeader>
@@ -312,7 +312,7 @@ export default function EmployeesDirectoryTab({
                   <TableRow>
                     <TableHead className="text-[10px] font-black uppercase">Colaborador</TableHead>
                     <TableHead className="text-[10px] font-black uppercase">Sucursal / Puesto</TableHead>
-                    <TableHead className="text-[10px] font-black uppercase">Documentos SV</TableHead>
+                    <TableHead className="text-[10px] font-black uppercase">Documentación</TableHead>
                     <TableHead className="text-[10px] font-black uppercase">Ingreso</TableHead>
                     <TableHead className="text-right text-[10px] font-black uppercase">Salario Base</TableHead>
                     <TableHead className="text-right text-[10px] font-black uppercase">Costo Empresa</TableHead>

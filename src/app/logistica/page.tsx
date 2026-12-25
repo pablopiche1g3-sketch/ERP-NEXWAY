@@ -18,6 +18,7 @@ import { useUser, hasTabPermission } from '@/supabase/use-user';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { Package, Factory, Scissors, ArrowLeftRight, BarChart3, Warehouse, Gift, Shield, ClipboardList, FileJson } from 'lucide-react';
 import { ModeToggle } from '@/components/mode-toggle';
+import { ModuleManualButton } from '@/components/ModuleManualButton';
 
 type LogisticsTabId = 'inventario' | 'bodegas' | 'fraccionamiento' | 'produccion' | 'traslados' | 'kardex-valued' | 'hoja-pedido' | 'descargos-dte';
 
@@ -89,7 +90,10 @@ function LogisticaContent() {
             </p>
           </div>
         </div>
-        <ModeToggle />
+        <div className="flex items-center gap-2 shrink-0">
+          <ModuleManualButton moduleKey="logistica" />
+          <ModeToggle />
+        </div>
       </div>
 
       {allowedTabs.length === 0 ? (

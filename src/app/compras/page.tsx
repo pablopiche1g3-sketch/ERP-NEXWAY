@@ -9,6 +9,7 @@ import type { FormalPurchaseOrder } from '@/lib/procurement-flow';
 import { Truck, Loader2 } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { ModeToggle } from '@/components/mode-toggle';
+import { ModuleManualButton } from '@/components/ModuleManualButton';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
 
 const ProcurementHubTab = dynamic(() => import('./components/ProcurementHubTab'), {
@@ -148,6 +149,7 @@ function ComprasContent() {
                 Otros DTE (FSE / Ret.)
               </TabsTrigger>
             </TabsList>
+            <ModuleManualButton moduleKey="compras" />
             <ModeToggle />
           </div>
         </div>
