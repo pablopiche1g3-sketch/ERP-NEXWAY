@@ -2132,6 +2132,26 @@ export default function CustomersTab() {
               />
             </div>
 
+            <div className="space-y-1">
+              <Label className="text-[10px] font-bold uppercase text-muted-foreground tracking-wider">Lista de Precios Especial Vinculada</Label>
+              <Select
+                value={editForm.price_list_id || '__none'}
+                onValueChange={(val) => setEditForm({ ...editForm, price_list_id: val === '__none' ? '' : val })}
+              >
+                <SelectTrigger className="h-8 text-xs font-semibold">
+                  <SelectValue placeholder="Precio General (Por Defecto)" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none" className="text-xs">Precio General (Sin Lista Especial)</SelectItem>
+                  {priceLists.map((pl) => (
+                    <SelectItem key={pl.id} value={pl.id} className="text-xs">
+                      {pl.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
             <div className="p-3 rounded-xl bg-muted/20 border border-border/60 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-foreground">¿Autorizar Línea de Crédito?</span>
