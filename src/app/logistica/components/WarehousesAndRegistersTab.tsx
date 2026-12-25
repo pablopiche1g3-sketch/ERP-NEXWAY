@@ -18,6 +18,7 @@ import {
   X
 } from 'lucide-react';
 import { supabase } from '@/supabase/client';
+import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import { useToast } from '@/hooks/use-toast';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -104,11 +105,14 @@ export default function WarehousesAndRegistersTab() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [brRes, whRes, stRes, stockRes, rolesRes] = await Promise.all([
+      const [brRes, whRes, stRes, stockRows, rolesRes] = await Promise.all([
         supabase.from('branches').select('id, name').order('name'),
         supabase.from('warehouses').select('id, name, branch_id').order('name'),
         supabase.from('system_config').select('value').eq('key', 'pos_stations').maybeSingle(),
-        supabase.from('inventory_stock').select('warehouse_id, sku, quantity'),
+        fetchAllSupabaseRows<{ warehouse_id: string; sku: string; quantity: number }>(
+          'inventory_stock',
+          'warehouse_id, sku, quantity'
+        ),
         supabase.from('system_config').select('value').eq('key', 'warehouse_roles_map').maybeSingle()
       ]);
 
@@ -121,7 +125,7 @@ export default function WarehousesAndRegistersTab() {
           : {};
 
       const statsMap: Record<string, { skuCount: number; totalUnits: number }> = {};
-      (stockRes.data || []).forEach((row: any) => {
+      (stockRows || []).forEach((row: any) => {
         const wId = row.warehouse_id;
         if (!wId) return;
         const qty = Number(row.quantity) || 0;

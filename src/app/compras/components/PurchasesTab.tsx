@@ -41,6 +41,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { supabase } from '@/supabase/client';
+import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import { useToast } from '@/hooks/use-toast';
 import { smartFilterAndSort } from '@/lib/smart-search';
 import { Badge } from '@/components/ui/badge';
@@ -425,7 +426,7 @@ export default function PurchasesTab({
         whQuery = whQuery.eq('branch_id', activeBranchId);
       }
 
-      const [whRes, allWhRes, branchesRes, supRes, invRes, mapRes, gmailDteRes] = await Promise.all([
+      const [whRes, allWhRes, branchesRes, supRes, invRows, mapRes, gmailDteRes] = await Promise.all([
         whQuery,
         supabase.from('warehouses').select('id, name, branch_id').order('name'),
         supabase.from('branches').select('id, name').order('name'),
@@ -433,7 +434,7 @@ export default function PurchasesTab({
           .from('suppliers')
           .select('id, name, nit, nrc, giro, email, phone, address, apply_retention, apply_perception')
           .order('name'),
-        supabase.from('inventory').select('sku, name, category, price').order('sku'),
+        fetchAllSupabaseRows<any>('inventory', 'sku, name, category, price', { orderBy: 'sku' }),
         supabase.from('supplier_mappings').select('supplier_code, internal_sku'),
         supabase
           .from('system_config')
@@ -441,6 +442,7 @@ export default function PurchasesTab({
           .eq('key', 'gmail_pending_dtes')
           .maybeSingle()
       ]);
+      const invRes = { data: invRows };
 
       const whData = whRes.data || [];
       setWarehouses(whData);

@@ -29,6 +29,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { supabase } from '@/supabase/client';
+import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import { useUser } from '@/supabase/use-user';
 import { useBms } from '@/contexts/BmsContext';
 import { useToast } from '@/hooks/use-toast';
@@ -114,21 +115,21 @@ export default function ProcurementRequisitionSheet({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [reqItems, supRes, invRes, stockRes, mapRes] = await Promise.all([
+      const [reqItems, supRes, invRows, stockRows, mapRes] = await Promise.all([
         loadRequisitionItems(originArea),
-        supabase.from('suppliers').select('id, name, email, phone').order('name').limit(300),
-        supabase.from('inventory').select('sku, name, category, cost, price, unit').order('name').limit(1500),
-        supabase.from('inventory_stock').select('sku, quantity').limit(3000),
+        supabase.from('suppliers').select('id, name, email, phone').order('name').limit(500),
+        fetchAllSupabaseRows<any>('inventory', 'sku, name, category, cost, price, unit', { orderBy: 'name' }),
+        fetchAllSupabaseRows<any>('inventory_stock', 'sku, quantity'),
         loadSkuDefaultSuppliers(),
       ]);
 
       setItems(reqItems);
       setSuppliers(supRes.data || []);
-      setInventoryList(invRes.data || []);
+      setInventoryList(invRows || []);
       setSkuSupplierMap(mapRes);
 
       const stMap: Record<string, number> = {};
-      (stockRes.data || []).forEach((r: any) => {
+      (stockRows || []).forEach((r: any) => {
         const k = String(r.sku || '').trim().toUpperCase();
         if (!k) return;
         stMap[k] = (stMap[k] || 0) + (Number(r.quantity) || 0);

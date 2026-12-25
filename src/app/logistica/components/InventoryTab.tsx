@@ -2794,7 +2794,8 @@ export default function InventoryTab({
                 <Table>
                   <TableHeader className="bg-muted/25 border-b border-border">
                     <TableRow className="hover:bg-transparent">
-                      <TableHead className="text-[10px] font-bold uppercase px-4 w-32">SKU</TableHead>
+                      <TableHead className="text-[10px] font-bold uppercase pl-4 pr-2 w-12 text-center">#</TableHead>
+                      <TableHead className="text-[10px] font-bold uppercase px-3 w-32">SKU</TableHead>
                       <TableHead className="text-[10px] font-bold uppercase">Producto / Categoría / Ubicación</TableHead>
                       <TableHead className="text-center text-[10px] font-bold uppercase w-36">Stock en Bodega</TableHead>
                       {effectiveCanSeeCosts && (
@@ -2806,14 +2807,14 @@ export default function InventoryTab({
                   <TableBody>
                     {loadingInv ? (
                       <TableRow>
-                        <TableCell colSpan={effectiveCanSeeCosts ? 5 : 4} className="text-center py-12 text-xs text-muted-foreground">
+                        <TableCell colSpan={effectiveCanSeeCosts ? 6 : 5} className="text-center py-12 text-xs text-muted-foreground">
                           <Loader2 size={22} className="animate-spin mx-auto mb-2 text-primary" />
                           Cargando inventario...
                         </TableCell>
                       </TableRow>
                     ) : !isInventorySearchActive ? (
                       <TableRow>
-                        <TableCell colSpan={effectiveCanSeeCosts ? 5 : 4} className="text-center py-12 px-4">
+                        <TableCell colSpan={effectiveCanSeeCosts ? 6 : 5} className="text-center py-12 px-4">
                           <div className="max-w-md mx-auto space-y-2.5">
                             <Search size={26} className="mx-auto text-indigo-500/60" />
                             <p className="text-xs font-black text-foreground">
@@ -2836,7 +2837,7 @@ export default function InventoryTab({
                       </TableRow>
                     ) : filteredItems.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={effectiveCanSeeCosts ? 5 : 4} className="text-center py-14 text-muted-foreground text-xs">
+                        <TableCell colSpan={effectiveCanSeeCosts ? 6 : 5} className="text-center py-14 text-muted-foreground text-xs">
                           <Package size={28} className="mx-auto mb-2 opacity-30" />
                           {selectedWarehouse === 'Todas'
                             ? 'No se encontraron productos con los filtros aplicados.'
@@ -2844,7 +2845,7 @@ export default function InventoryTab({
                         </TableCell>
                       </TableRow>
                     ) : (
-                      filteredItems.map((item) => {
+                      filteredItems.map((item, rowIdx) => {
                         const stockToShow =
                           selectedWarehouse === 'Todas'
                             ? item.quantity
@@ -2857,7 +2858,10 @@ export default function InventoryTab({
                               isGlobalMatch ? 'bg-amber-500/[0.04]' : ''
                             }`}
                           >
-                            <TableCell className="px-4 font-mono font-bold text-muted-foreground text-[11px] whitespace-nowrap">
+                            <TableCell className="pl-4 pr-2 text-center font-mono text-[10.5px] font-semibold text-muted-foreground/75 whitespace-nowrap">
+                              {rowIdx + 1}
+                            </TableCell>
+                            <TableCell className="px-3 font-mono font-bold text-muted-foreground text-[11px] whitespace-nowrap">
                               {item.sku}
                             </TableCell>
                             <TableCell className="py-2.5 min-w-[180px]">

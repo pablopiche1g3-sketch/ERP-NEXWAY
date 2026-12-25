@@ -160,6 +160,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { useUser } from '@/supabase/compat';
 import { canViewAllBranches, isSupervisorOrAdmin } from '@/supabase/use-user';
 import { supabase } from '@/supabase/client';
+import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
 import { useRouter } from 'next/navigation';
@@ -1484,28 +1485,27 @@ export default function BillingPage() {
       setQtLoadingCatalog(true);
       try {
         const cleanTerm = qtSkuSearch.trim();
-        let invQuery = supabase
-          .from('inventory')
-          .select('sku, name, cost')
-          .order('name')
-          .limit(60);
-
+        let rows: any[] = [];
         if (cleanTerm) {
-          invQuery = invQuery.or(`sku.ilike.%${cleanTerm}%,name.ilike.%${cleanTerm}%`);
+          const { data: invRows, error } = await supabase
+            .from('inventory')
+            .select('sku, name, cost')
+            .order('name')
+            .or(`sku.ilike.%${cleanTerm}%,name.ilike.%${cleanTerm}%`)
+            .limit(200);
+          if (error) throw error;
+          rows = invRows || [];
+        } else {
+          rows = await fetchAllSupabaseRows<any>('inventory', 'sku, name, cost', {
+            orderBy: 'name',
+          });
         }
 
-        const { data: invRows, error } = await invQuery;
-        if (error) throw error;
-
-        const rows = invRows || [];
         const stockMap: Record<string, number> = {};
         if (rows.length > 0 && qtOriginWh) {
-          const skus = rows.map((r: any) => r.sku);
-          const { data: stRows } = await supabase
-            .from('inventory_stock')
-            .select('sku, quantity')
-            .eq('warehouse_id', qtOriginWh)
-            .in('sku', skus);
+          const stRows = await fetchAllSupabaseRows<any>('inventory_stock', 'sku, quantity', {
+            eq: { warehouse_id: qtOriginWh },
+          });
           (stRows || []).forEach((s: any) => {
             stockMap[s.sku] = Number(s.quantity || 0);
           });
@@ -3327,7 +3327,7 @@ export default function BillingPage() {
         supabase.from('journal').select('*').eq('type', 'Ingreso').order('created_at', { ascending: false }).limit(200),
         supabase.from('system_config').select('value').eq('key', 'cash_config').maybeSingle(),
         supabase.from('transfers').select('*').in('status', ['PETICION', 'ENVIADO']).limit(50),
-        supabase.from('inventory').select('*').limit(1000),
+        fetchAllSupabaseRows<any>('inventory', '*', { orderBy: 'sku' }).then((data) => ({ data })),
         supabase.from('system_config').select('value').eq('key', 'bank_accounts_registry').maybeSingle(),
         supabase.from('system_config').select('value').eq('key', 'sales_payment_metadata').maybeSingle()
       ]);
@@ -3443,17 +3443,23 @@ export default function BillingPage() {
 
       const initInvData = initInvRes.data || [];
       if (initInvData.length > 0) {
-        const initSkus = initInvData.map(item => item.sku);
-        const { data: initStData } = await supabase
-          .from('inventory_stock')
-          .select('sku, warehouse_id, quantity')
-          .in('sku', initSkus);
+        const initStData = await fetchAllSupabaseRows<any>(
+          'inventory_stock',
+          'sku, warehouse_id, quantity'
+        );
 
         const whMap: Record<string, string> = {};
         whData.forEach((w: any) => { whMap[w.id] = w.name; });
 
+        const stockBySkuMap = new Map<string, Array<{ warehouse_id: string; quantity: any }>>();
+        (initStData || []).forEach((s: any) => {
+          const list = stockBySkuMap.get(s.sku) || [];
+          list.push(s);
+          stockBySkuMap.set(s.sku, list);
+        });
+
         const mappedInit = initInvData.map(item => {
-          const itemStocks = (initStData || []).filter(s => s.sku === item.sku);
+          const itemStocks = stockBySkuMap.get(item.sku) || [];
           const bodegasMap: Record<string, number> = {};
           itemStocks.forEach(s => {
             const whName = whMap[s.warehouse_id];

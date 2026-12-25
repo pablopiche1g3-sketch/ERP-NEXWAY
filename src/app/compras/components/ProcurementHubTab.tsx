@@ -45,6 +45,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { supabase } from '@/supabase/client';
+import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import { useUser } from '@/supabase/use-user';
 import { useToast } from '@/hooks/use-toast';
 import { loadPrintBranding } from '@/lib/print-engine';
@@ -122,11 +123,9 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
     setDirectPoItems([]);
     setShowNewDirectPoModal(true);
     if (directPoCatalog.length === 0) {
-      const { data } = await supabase
-        .from('inventory')
-        .select('sku, name, cost, unit')
-        .order('name')
-        .limit(800);
+      const data = await fetchAllSupabaseRows<any>('inventory', 'sku, name, cost, unit', {
+        orderBy: 'name',
+      });
       setDirectPoCatalog(
         (data || []).map((r: any) => ({
           sku: String(r.sku || '').toUpperCase(),
