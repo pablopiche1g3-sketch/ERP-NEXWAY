@@ -162,7 +162,7 @@ export default function ProcurementRequisitionSheet({
           String(p.sku || '').toUpperCase().includes(q) ||
           String(p.name || '').toUpperCase().includes(q)
       )
-      .slice(0, 8);
+      .slice(0, 40);
   }, [productSearch, inventoryList, selectedProd]);
 
   const handlePickProduct = (prod: any) => {

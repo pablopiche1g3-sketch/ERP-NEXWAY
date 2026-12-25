@@ -109,6 +109,7 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
   const [directPoPaymentTerms, setDirectPoPaymentTerms] = useState('Crédito 30 días');
   const [directPoNotes, setDirectPoNotes] = useState('');
   const [directPoSearch, setDirectPoSearch] = useState('');
+  const [directPoVisibleLimit, setDirectPoVisibleLimit] = useState<number>(100);
   const [directPoCatalog, setDirectPoCatalog] = useState<Array<{ sku: string; name: string; cost: number; unit: string }>>([]);
   const [directPoItems, setDirectPoItems] = useState<Array<{ sku: string; description: string; presentation: string; qty: number; cost: number }>>([]);
   const [creatingDirectPo, setCreatingDirectPo] = useState(false);
@@ -120,6 +121,7 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
     setDirectPoPaymentTerms('Crédito 30 días');
     setDirectPoNotes('');
     setDirectPoSearch('');
+    setDirectPoVisibleLimit(100);
     setDirectPoItems([]);
     setShowNewDirectPoModal(true);
     if (directPoCatalog.length === 0) {
@@ -137,12 +139,16 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
     }
   };
 
-  const filteredDirectCatalog = useMemo(() => {
+  const matchedDirectCatalog = useMemo(() => {
     const q = directPoSearch.trim().toLowerCase();
-    return directPoCatalog
-      .filter((p) => !q || p.sku.toLowerCase().includes(q) || p.name.toLowerCase().includes(q))
-      .slice(0, 25);
+    return directPoCatalog.filter(
+      (p) => !q || p.sku.toLowerCase().includes(q) || p.name.toLowerCase().includes(q)
+    );
   }, [directPoCatalog, directPoSearch]);
+
+  const filteredDirectCatalog = useMemo(() => {
+    return matchedDirectCatalog.slice(0, directPoVisibleLimit);
+  }, [matchedDirectCatalog, directPoVisibleLimit]);
 
   const handleCreateDirectPo = async (openPinAfter: boolean) => {
     const sup = suppliers.find((s) => s.id === directPoSupplierId);
@@ -1455,12 +1461,30 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
                 <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   value={directPoSearch}
-                  onChange={(e) => setDirectPoSearch(e.target.value)}
-                  placeholder="Escribe SKU o nombre del producto..."
+                  onChange={(e) => {
+                    setDirectPoSearch(e.target.value);
+                    setDirectPoVisibleLimit(100);
+                  }}
+                  placeholder={`Escribe SKU o nombre del producto (${directPoCatalog.length.toLocaleString()} cargados)...`}
                   className="pl-8 h-8 text-xs rounded-lg"
                 />
               </div>
-              <div className="max-h-36 overflow-y-auto rounded-xl border border-border bg-background divide-y divide-border/50">
+              <div className="flex items-center justify-between text-[10px] text-muted-foreground px-1">
+                <span>
+                  Mostrando <strong className="text-foreground">{filteredDirectCatalog.length.toLocaleString()}</strong> de{' '}
+                  <strong className="text-foreground">{matchedDirectCatalog.length.toLocaleString()}</strong> productos
+                </span>
+                {matchedDirectCatalog.length > directPoVisibleLimit && (
+                  <button
+                    type="button"
+                    onClick={() => setDirectPoVisibleLimit(matchedDirectCatalog.length)}
+                    className="font-bold text-indigo-500 hover:underline"
+                  >
+                    Mostrar todos
+                  </button>
+                )}
+              </div>
+              <div className="max-h-48 overflow-y-auto rounded-xl border border-border bg-background divide-y divide-border/50">
                 {filteredDirectCatalog.map((p) => (
                   <button
                     key={p.sku}
@@ -1483,6 +1507,15 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
                     <span className="text-[10px] font-bold text-teal-600 shrink-0">+ Agregar</span>
                   </button>
                 ))}
+                {matchedDirectCatalog.length > directPoVisibleLimit && (
+                  <button
+                    type="button"
+                    onClick={() => setDirectPoVisibleLimit((prev) => prev + 200)}
+                    className="w-full py-2 text-center text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10"
+                  >
+                    Cargar más (+200) · quedan {(matchedDirectCatalog.length - directPoVisibleLimit).toLocaleString()}
+                  </button>
+                )}
               </div>
             </div>
 
