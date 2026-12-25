@@ -219,6 +219,30 @@ export function calculateElSalvadorStatutory(grossTaxable: number, frequency: Pa
 }
 
 /**
+ * Aportes patronales vigentes en El Salvador 2026:
+ * - ISSS Patronal: 7.5% (techo $1,000/mes → máx. $75.00/mes o $37.50/quincena)
+ * - AFP Patronal: 8.75%
+ * - INCAF (antes INSAFORP): 1.0% (obligatorio con 10 o más empleados)
+ */
+export function calculateElSalvadorEmployerCost(
+  grossTaxable: number,
+  frequency: PayrollFrequency,
+  applyIncaf = false
+) {
+  const safeGross = Math.max(0, Number(grossTaxable) || 0);
+  const isssEmployerCap = frequency === 'QUINCENAL' ? 37.5 : 75.0;
+  const isssEmployer = Number(Math.min(safeGross * 0.075, isssEmployerCap).toFixed(2));
+  const afpEmployer = Number((safeGross * 0.0875).toFixed(2));
+  const incafEmployer = applyIncaf ? Number((safeGross * 0.01).toFixed(2)) : 0;
+  return {
+    isssEmployer,
+    afpEmployer,
+    incafEmployer,
+    totalEmployerTaxes: Number((isssEmployer + afpEmployer + incafEmployer).toFixed(2)),
+  };
+}
+
+/**
  * Verifica si el mes tributario de una fecha ya fue cerrado en Contabilidad (`accounting_closed_periods`).
  */
 export async function isAccountingPeriodClosedForDate(dateLike: Date = new Date()): Promise<{ closed: boolean; periodKey: string }> {

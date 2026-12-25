@@ -10,6 +10,7 @@ export type OptionalModuleKey =
   | 'logistica'
   | 'compras'
   | 'finanzas'
+  | 'rrhh'
   | 'institutional'
   | 'crm'
   | 'accounting';
@@ -202,6 +203,12 @@ export const VISIBILITY_TREE: VisibilityTreeModule[] = [
     ],
   },
   {
+    key: 'rrhh',
+    label: 'Recursos Humanos y Planilla SV',
+    desc: 'Expedientes 360°, Planilla SV 2026, Costo Patronal, Anticipos y Prestaciones',
+    tabs: [],
+  },
+  {
     key: 'institutional',
     label: 'Ventas Institucionales',
     desc: 'Licitaciones, órdenes de compra gobierno y entregas parciales',
@@ -218,6 +225,7 @@ export const DEFAULT_COMPANY_VISIBILITY: CompanyVisibilityConfig = {
     logistica: true,
     compras: true,
     finanzas: true,
+    rrhh: true,
     institutional: true,
     crm: true,
     accounting: true,
@@ -299,6 +307,7 @@ export function normalizeCompanyVisibility(raw: any): CompanyVisibilityConfig {
       logistica: rawMods.logistica !== false,
       compras: rawMods.compras !== false,
       finanzas: rawMods.finanzas !== false,
+      rrhh: rawMods.rrhh !== false,
       institutional:
         typeof rawMods.institutional === 'boolean'
           ? rawMods.institutional

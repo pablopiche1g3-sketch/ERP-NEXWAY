@@ -6,7 +6,7 @@ import { User } from '@supabase/supabase-js';
 import { isAdminEmail } from '@/lib/admin-emails';
 
 const FULL_MODULE_LIST = [
-  'billing', 'accounting', 'crm', 'management', 'finanzas', 'directorio', 'logistica', 'compras', 'institutional'
+  'billing', 'accounting', 'crm', 'management', 'finanzas', 'rrhh', 'directorio', 'logistica', 'compras', 'institutional'
 ];
 
 export const ROLE_PERMISSIONS: Record<string, string[]> = {
@@ -63,6 +63,8 @@ const MODULE_ALIAS_TO_CANONICAL: Record<string, string> = {
   customers: 'directorio',
   suppliers: 'directorio',
   quedan: 'finanzas',
+  payroll: 'rrhh',
+  nomina: 'rrhh',
   quotations: 'billing',
   documents: 'management',
 };

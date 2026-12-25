@@ -41,6 +41,7 @@ const ROUTE_TO_MODULE: Record<string, string> = {
   '/logistica': 'logistica',
   '/compras': 'compras',
   '/finanzas': 'finanzas',
+  '/rrhh': 'rrhh',
   '/directorio': 'directorio',
   '/purchases': 'compras',
   '/suppliers': 'directorio',

@@ -155,6 +155,7 @@ export function isModuleEnabledByPlan(plan: TenantPlan | null | undefined, modul
       return Boolean(plan.institutional_enabled);
     case 'payroll':
     case 'nomina':
+    case 'rrhh':
       return Boolean(plan.payroll_enabled);
     default:
       // Core siempre activo: billing, logistica, compras, directorio, management, dashboard

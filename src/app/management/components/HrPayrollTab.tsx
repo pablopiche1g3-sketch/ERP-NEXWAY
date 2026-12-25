@@ -1,116 +1,152 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Users, Banknote, Landmark, FileText, Loader2, Save } from 'lucide-react';
-import { fetchSystemAppUsers } from '@/lib/session-operator';
-import { useToast } from '@/hooks/use-toast';
-import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
+import { ArrowRight, Banknote, Gift, Landmark, Loader2, Users } from 'lucide-react';
+import {
+  SV_2026_LEGAL_PARAMS,
+  calculateAguinaldo2026,
+  calculateSv2026FullCost,
+  calculateVacationSv,
+  loadUnifiedHrEmployees,
+  type HrEmployeeRecord,
+} from '@/lib/hr-sv-2026';
 
 export default function HrPayrollTab() {
-  const { toast } = useToast();
-  const [users, setUsers] = useState<any[]>([]);
+  const router = useRouter();
+  const [employees, setEmployees] = useState<HrEmployeeRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      const list = await fetchSystemAppUsers();
-      setUsers(list);
-    } catch (e: any) {
-      console.error(e);
-      toast({ variant: 'destructive', title: 'Error', description: 'No se pudo cargar colaboradores para RH.' });
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadData();
+    setLoading(true);
+    loadUnifiedHrEmployees()
+      .then(setEmployees)
+      .catch(() => setEmployees([]))
+      .finally(() => setLoading(false));
   }, []);
 
-  const handleSaveSalary = (userId: string, email: string) => {
-    toast({
-      title: "Salario Guardado",
-      description: `Se actualizó la configuración salarial para ${email}.`
+  const summary = useMemo(() => {
+    const active = employees.filter((e) => e.status === 'ACTIVO');
+    const applyIncaf =
+      active.filter((e) => e.fiscalRegime === 'PLANILLA').length >=
+      SV_2026_LEGAL_PARAMS.incafMinEmployeesThreshold;
+
+    let monthlyCompanyCost = 0;
+    let totalPassive = 0;
+    const yr = new Date().getFullYear();
+
+    active.forEach((emp) => {
+      const ag =
+        emp.fiscalRegime === 'PLANILLA'
+          ? calculateAguinaldo2026(emp.baseSalary, emp.hireDate, yr)
+          : calculateAguinaldo2026(0, null, yr);
+      const vac =
+        emp.fiscalRegime === 'PLANILLA'
+          ? calculateVacationSv(emp.baseSalary)
+          : calculateVacationSv(0);
+      const cost = calculateSv2026FullCost({
+        grossSalary: emp.baseSalary,
+        frequency: 'MENSUAL',
+        fiscalRegime: emp.fiscalRegime,
+        applyIncaf,
+        yearsOfService: ag.yearsOfService,
+      });
+      monthlyCompanyCost += cost.totalCompanyCost;
+      totalPassive += ag.grossAguinaldo + vac.totalVacationPay;
     });
-  };
+
+    return {
+      activeCount: active.length,
+      monthlyCompanyCost,
+      totalPassive,
+    };
+  }, [employees]);
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
-      <Card className="border shadow-md rounded-2xl bg-card overflow-hidden">
-        <CardHeader className="bg-slate-900 text-white p-6 dark:bg-slate-950">
-          <CardTitle className="flex items-center gap-2 text-base font-black uppercase tracking-tight">
-            <Users className="text-emerald-400" size={20} />
-            Recursos Humanos & Planilla
-          </CardTitle>
-          <CardDescription className="text-slate-400 text-xs">Administración de salarios base, préstamos y bonificaciones.</CardDescription>
+    <div className="space-y-4 animate-in fade-in duration-300">
+      <Card className="border-border shadow-sm rounded-2xl bg-card overflow-hidden">
+        <CardHeader className="border-b border-border p-5 bg-muted/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-base font-black text-foreground">
+              <Users className="text-emerald-500" size={18} />
+              Módulo Unificado de Recursos Humanos y Planilla SV (2026)
+            </CardTitle>
+            <CardDescription className="text-xs mt-0.5">
+              Expedientes 360°, Planilla SV, Costo Patronal, Anticipos y Prestaciones de Ley ahora viven unificados en <strong>/rrhh</strong>.
+            </CardDescription>
+          </div>
+          <Button
+            type="button"
+            onClick={() => router.push('/rrhh')}
+            className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs gap-1.5"
+          >
+            Abrir Módulo RRHH <ArrowRight size={14} />
+          </Button>
         </CardHeader>
-        <CardContent className="p-6">
+        <CardContent className="p-5 space-y-4">
           {loading ? (
-            <div className="flex justify-center p-8"><Loader2 className="animate-spin text-emerald-500" /></div>
+            <div className="py-10 flex justify-center">
+              <Loader2 className="animate-spin text-emerald-500" />
+            </div>
           ) : (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-                <Button variant="outline" className="h-14 font-bold border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10">
-                  <Banknote className="mr-2" size={18} /> Salarios y Deducciones
-                </Button>
-                <Button variant="outline" className="h-14 font-bold border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10">
-                  <Landmark className="mr-2" size={18} /> Gestión de Préstamos
-                </Button>
-                <Button variant="outline" className="h-14 font-bold border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10">
-                  <FileText className="mr-2" size={18} /> Comisiones y Bonos
-                </Button>
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="p-4 rounded-2xl border border-border bg-muted/20">
+                  <div className="text-[10px] font-black uppercase text-muted-foreground">Colaboradores Activos</div>
+                  <div className="text-2xl font-black font-mono mt-1">{summary.activeCount}</div>
+                  <Badge variant="outline" className="text-[9.5px] mt-1">
+                    Datos reales (ERP + Solo RRHH)
+                  </Badge>
+                </div>
+                <div className="p-4 rounded-2xl border border-border bg-muted/20">
+                  <div className="text-[10px] font-black uppercase text-muted-foreground">Costo Real Mensual Empresa</div>
+                  <div className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400 mt-1">
+                    ${summary.monthlyCompanyCost.toFixed(2)}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground mt-1">Incluye ISSS 7.5%, AFP 8.75% y provisiones</div>
+                </div>
+                <div className="p-4 rounded-2xl border border-border bg-muted/20">
+                  <div className="text-[10px] font-black uppercase text-muted-foreground">Pasivo Laboral Estimado</div>
+                  <div className="text-2xl font-black font-mono text-amber-600 dark:text-amber-400 mt-1">
+                    ${summary.totalPassive.toFixed(2)}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground mt-1">Aguinaldo (Decreto 669) + Vacaciones +30%</div>
+                </div>
               </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-white/10 overflow-hidden bg-white/5">
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-100 dark:bg-white/5 border-b border-slate-200 dark:border-white/10">
-                    <tr className="text-left text-slate-500 dark:text-slate-400">
-                      <th className="p-4 font-bold text-xs uppercase">Colaborador / Empleado</th>
-                      <th className="p-4 font-bold text-xs uppercase">Rol en el ERP</th>
-                      <th className="p-4 font-bold text-xs uppercase">Salario Base ($)</th>
-                      <th className="p-4 font-bold text-xs uppercase text-right">Acciones</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {users.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="p-6 text-center text-slate-400">No hay usuarios registrados en el sistema.</td>
-                      </tr>
-                    ) : (
-                      users.map(u => (
-                        <tr key={u.id} className="border-b border-slate-100 dark:border-white/5 last:border-0 hover:bg-slate-50 dark:hover:bg-white/5 transition-colors">
-                          <td className="p-4">
-                            <p className="font-bold text-slate-800 dark:text-slate-200">{u.full_name || u.username || 'Usuario NexWay'}</p>
-                            <p className="text-xs text-slate-400">{u.email}</p>
-                          </td>
-                          <td className="p-4">
-                            <span className="uppercase text-[10px] font-black text-indigo-500 bg-indigo-500/10 px-2.5 py-1 rounded-md tracking-widest">
-                              {u.role || 'Cajero'}
-                            </span>
-                          </td>
-                          <td className="p-4">
-                            <Input type="number" step="0.01" placeholder="0.00" className="w-32 h-9 text-sm font-bold bg-white dark:bg-black/20" />
-                          </td>
-                          <td className="p-4 text-right">
-                            <Button 
-                              size="sm" 
-                              variant="ghost" 
-                              onClick={() => handleSaveSalary(u.id, u.email)}
-                              className="h-9 font-bold text-emerald-600 hover:text-emerald-700 hover:bg-emerald-500/10"
-                            >
-                              <Save size={14} className="mr-2" /> Guardar
-                            </Button>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => router.push('/rrhh?tab=expedientes')}
+                  className="h-11 rounded-xl font-bold text-xs justify-between"
+                >
+                  <span className="flex items-center gap-2"><Users size={15} className="text-indigo-500" /> Expedientes 360°</span>
+                  <ArrowRight size={13} />
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => router.push('/rrhh?tab=planilla')}
+                  className="h-11 rounded-xl font-bold text-xs justify-between"
+                >
+                  <span className="flex items-center gap-2"><Banknote size={15} className="text-emerald-500" /> Planilla SV y Boletas</span>
+                  <ArrowRight size={13} />
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => router.push('/rrhh?tab=prestaciones')}
+                  className="h-11 rounded-xl font-bold text-xs justify-between"
+                >
+                  <span className="flex items-center gap-2"><Gift size={15} className="text-amber-500" /> Organigrama y Prestaciones</span>
+                  <ArrowRight size={13} />
+                </Button>
               </div>
-            </div>
+            </>
           )}
         </CardContent>
       </Card>

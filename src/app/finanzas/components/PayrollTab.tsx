@@ -31,6 +31,7 @@ import {
   type PayrollRunEmployeeDetail,
   type PayrollRunRecord,
 } from '@/lib/payroll-helpers';
+import { loadUnifiedHrEmployees } from '@/lib/hr-sv-2026';
 import { useToast } from '@/hooks/use-toast';
 import {
   Banknote,
@@ -137,13 +138,26 @@ export default function PayrollTab() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [appUsers, cfgRes, salesRes] = await Promise.all([
+      const [appUsers, unifiedHr, cfgRes, salesRes] = await Promise.all([
         fetchSystemAppUsers(),
+        loadUnifiedHrEmployees().catch(() => []),
         supabase.from('system_config').select('value').eq('key', 'payroll_hr_registry').maybeSingle(),
         supabase.from('sales').select('id, total, status, created_at, seller_email, seller_name, cashier_email, created_by, user_id').order('created_at', { ascending: false }).limit(800),
       ]);
 
-      const profs = (appUsers || []).filter((p: any) => !isPlatformOwnerHiddenEmail(p?.email));
+      const erpProfs = (appUsers || []).filter((p: any) => !isPlatformOwnerHiddenEmail(p?.email));
+      const erpIds = new Set(erpProfs.map((p: any) => String(p.id)));
+      const hrOnlyProfs = (unifiedHr || [])
+        .filter((e) => !e.hasErpAccount && e.status === 'ACTIVO' && !erpIds.has(e.id))
+        .map((e) => ({
+          id: e.id,
+          email: e.email || `${e.id}@rrhh.local`,
+          full_name: e.fullName,
+          role: e.position || 'Colaborador RRHH',
+          base_salary: Number(e.baseSalary || 0),
+          isHrOnly: true,
+        }));
+      const profs = [...erpProfs, ...hrOnlyProfs];
       setEmployees(profs);
       setSalesRecords(salesRes.data || []);
 
