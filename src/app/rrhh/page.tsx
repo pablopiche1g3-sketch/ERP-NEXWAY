@@ -5,6 +5,8 @@ import dynamic from 'next/dynamic';
 import { useSearchParams } from 'next/navigation';
 import {
   Banknote,
+  Calculator,
+  Clock,
   Gift,
   Landmark,
   Loader2,
@@ -25,6 +27,8 @@ import {
 } from '@/lib/hr-sv-2026';
 import EmployeesDirectoryTab from './components/EmployeesDirectoryTab';
 import OrgAndBenefitsSvTab from './components/OrgAndBenefitsSvTab';
+import AttendanceAndOvertimeTab from './components/AttendanceAndOvertimeTab';
+import SeveranceCalculatorTab from './components/SeveranceCalculatorTab';
 
 const PayrollTab = dynamic(() => import('@/app/finanzas/components/PayrollTab'), {
   ssr: false,
@@ -161,7 +165,19 @@ function RrhhContent() {
                 value="prestaciones"
                 className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-violet-600 data-[state=active]:text-white"
               >
-                <Gift size={13} /> Organigrama y Prestaciones 2026
+                <Gift size={13} /> Organigrama y Prestaciones
+              </TabsTrigger>
+              <TabsTrigger
+                value="asistencia"
+                className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-teal-600 data-[state=active]:text-white"
+              >
+                <Clock size={13} /> Asistencia y Extras
+              </TabsTrigger>
+              <TabsTrigger
+                value="liquidaciones"
+                className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-rose-600 data-[state=active]:text-white"
+              >
+                <Calculator size={13} /> Liquidaciones SV
               </TabsTrigger>
             </TabsList>
 
@@ -203,6 +219,14 @@ function RrhhContent() {
             branches={branches}
             monthlySalesTotal={monthlySalesTotal}
           />
+        </TabsContent>
+
+        <TabsContent value="asistencia" className="m-0 outline-none">
+          <AttendanceAndOvertimeTab employees={employees} />
+        </TabsContent>
+
+        <TabsContent value="liquidaciones" className="m-0 outline-none">
+          <SeveranceCalculatorTab employees={employees} />
         </TabsContent>
       </Tabs>
 

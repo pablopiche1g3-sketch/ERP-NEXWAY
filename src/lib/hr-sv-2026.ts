@@ -498,3 +498,279 @@ export async function deleteHrOnlyEmployeeRecord(id: string): Promise<{ ok: bool
     return { ok: false, error: err?.message || 'No se pudo eliminar el colaborador.' };
   }
 }
+
+// ============================================================================
+// FASE 2: ASISTENCIA (PIN), HORAS EXTRAS, INCAPACIDADES ISSS Y FINIQUITO SV 2026
+// ============================================================================
+
+export const HR_ATTENDANCE_LOGS_KEY = 'hr_attendance_logs';
+export const HR_OVERTIME_LEAVES_KEY = 'hr_overtime_and_leaves';
+
+export interface HrAttendanceRecord {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  branchName: string;
+  date: string; // YYYY-MM-DD
+  checkInTime: string; // HH:mm
+  checkOutTime?: string; // HH:mm
+  workedHours?: number;
+  isLate?: boolean;
+  lateMinutes?: number;
+  verifiedByPin?: boolean;
+  verifiedBy?: string;
+  note?: string;
+  createdAt: string;
+}
+
+export type HrOvertimeType = 'DIURNA_2X' | 'NOCTURNA_2_5X' | 'ASUETO_2X';
+export type HrLeaveType = 'INCAPACIDAD_ISSS' | 'PERMISO_CON_GOCE' | 'PERMISO_SIN_GOCE' | 'VACACION_GOZADA';
+
+export interface HrOvertimeOrLeaveRecord {
+  id: string;
+  kind: 'OVERTIME' | 'LEAVE';
+  employeeId: string;
+  employeeName: string;
+  branchName: string;
+  date: string; // YYYY-MM-DD
+  // Para horas extras
+  overtimeType?: HrOvertimeType;
+  hours?: number;
+  amountUsd?: number;
+  // Para permisos / incapacidades
+  leaveType?: HrLeaveType;
+  days?: number;
+  employerPaidDays?: number;
+  isssSubsidyDays?: number;
+  employerCostUsd?: number;
+  deductionUsd?: number;
+  isssCertNumber?: string;
+  reason?: string;
+  approvedBy?: string;
+  createdAt: string;
+}
+
+export type TerminationTypeSv = 'DESPIDO_SIN_CAUSA' | 'RENUNCIA_VOLUNTARIA' | 'RENUNCIA_ORDINARIA';
+
+export interface SeveranceSv2026Result {
+  yearsOfService: number;
+  totalDaysWorked: number;
+  dailySalary: number;
+  indemnityCapApplied: boolean;
+  indemnityCappedDailySalary: number;
+  indemnityAmount: number;
+  pendingSalaryAmount: number;
+  proportionalVacationDays: number;
+  proportionalVacationAmount: number;
+  proportionalAguinaldoDays: number;
+  proportionalAguinaldoAmount: number;
+  aguinaldoExemptAmount: number;
+  aguinaldoTaxableExcess: number;
+  grossTotal: number;
+  loansDeduction: number;
+  netTotal: number;
+}
+
+/**
+ * Horas extras y recargos de ley Código de Trabajo El Salvador (Art. 168, 169, 192):
+ * - Diurna: 2.0× valor hora ordinaria
+ * - Nocturna: 2.5× (hora ordinaria + 25% nocturnidad, luego +100%)
+ * - Asueto / Descanso laborado: 2.0×
+ */
+export function calculateOvertimeSv(
+  monthlySalary: number,
+  hours: number,
+  type: HrOvertimeType
+): { hourlyRate: number; multiplier: number; totalUsd: number } {
+  const safeSalary = Math.max(0, Number(monthlySalary) || 0);
+  const safeHours = Math.max(0, Number(hours) || 0);
+  const hourlyRate = safeSalary / 30 / 8;
+  const multiplier = type === 'NOCTURNA_2_5X' ? 2.5 : 2.0;
+  const totalUsd = Number((hourlyRate * multiplier * safeHours).toFixed(2));
+  return {
+    hourlyRate: Number(hourlyRate.toFixed(4)),
+    multiplier,
+    totalUsd,
+  };
+}
+
+/**
+ * Incapacidad ISSS El Salvador:
+ * - Días 1 al 3: patrono cubre el 75% del salario diario.
+ * - Día 4 en adelante: subsidio lo cubre el ISSS (75%).
+ */
+export function calculateIsssLeaveSv(monthlySalary: number, totalDays: number) {
+  const daily = Math.max(0, Number(monthlySalary) || 0) / 30;
+  const safeDays = Math.max(1, Math.round(Number(totalDays) || 1));
+  const employerPaidDays = Math.min(3, safeDays);
+  const isssSubsidyDays = Math.max(0, safeDays - 3);
+  const employerCostUsd = Number((employerPaidDays * daily * 0.75).toFixed(2));
+  return {
+    totalDays: safeDays,
+    employerPaidDays,
+    isssSubsidyDays,
+    employerCostUsd,
+  };
+}
+
+/**
+ * Simulador oficial de Liquidación / Finiquito El Salvador 2026:
+ * - Despido sin causa (Art. 58 CT): 30 días/año, tope legal 4 salarios mínimos diarios del sector (mín. 15 días).
+ * - Renuncia Voluntaria (Ley Prestación Económica Renuncia Voluntaria): si >= 2 años, 15 días/año, tope 2 salarios mínimos diarios.
+ * - Siempre incluye días pendientes trabajados + vacación proporcional (+30%) + aguinaldo proporcional (Decreto 669, corte 12 dic, exento <= $1,500).
+ */
+export function calculateSeveranceSv2026(params: {
+  monthlySalary: number;
+  hireDate: string;
+  terminationDate: string;
+  terminationType: TerminationTypeSv;
+  wageSector: MinimumWageSector;
+  pendingWorkedDays: number;
+  pendingLoansDeduction: number;
+}): SeveranceSv2026Result {
+  const safeMonthly = Math.max(0, Number(params.monthlySalary) || 0);
+  const dailySalary = safeMonthly / 30;
+  const sectorDailyMin = SV_2026_LEGAL_PARAMS.minimumWages[params.wageSector]?.daily || 13.44;
+
+  const hire = new Date(`${params.hireDate}T00:00:00`);
+  const term = new Date(`${params.terminationDate}T00:00:00`);
+  const validDates = !Number.isNaN(hire.getTime()) && !Number.isNaN(term.getTime()) && term >= hire;
+
+  const totalDaysWorked = validDates
+    ? Math.max(1, Math.floor((term.getTime() - hire.getTime()) / (1000 * 60 * 60 * 24)))
+    : 0;
+  const yearsOfService = Number((totalDaysWorked / 365.25).toFixed(2));
+
+  // 1. Indemnización / Prestación
+  let indemnityCapApplied = false;
+  let indemnityCappedDailySalary = dailySalary;
+  let indemnityAmount = 0;
+
+  if (params.terminationType === 'DESPIDO_SIN_CAUSA' && totalDaysWorked > 0) {
+    const cap4x = sectorDailyMin * 4;
+    if (dailySalary > cap4x) {
+      indemnityCapApplied = true;
+      indemnityCappedDailySalary = cap4x;
+    }
+    const rawIndemnity = indemnityCappedDailySalary * 30 * (totalDaysWorked / 365);
+    const min15Days = indemnityCappedDailySalary * 15;
+    indemnityAmount = Number(Math.max(rawIndemnity, totalDaysWorked >= 30 ? min15Days : rawIndemnity).toFixed(2));
+  } else if (params.terminationType === 'RENUNCIA_VOLUNTARIA' && yearsOfService >= 2) {
+    const cap2x = sectorDailyMin * 2;
+    if (dailySalary > cap2x) {
+      indemnityCapApplied = true;
+      indemnityCappedDailySalary = cap2x;
+    }
+    indemnityAmount = Number((indemnityCappedDailySalary * 15 * (totalDaysWorked / 365)).toFixed(2));
+  }
+
+  // 2. Salario días pendientes trabajados
+  const pendingSalaryAmount = Number((dailySalary * Math.max(0, Number(params.pendingWorkedDays) || 0)).toFixed(2));
+
+  // 3. Vacación proporcional (desde último aniversario laboral hasta fecha retiro)
+  let daysSinceLastAnniversary = 0;
+  if (validDates) {
+    const lastAnniv = new Date(term.getFullYear(), hire.getMonth(), hire.getDate());
+    if (lastAnniv > term) lastAnniv.setFullYear(lastAnniv.getFullYear() - 1);
+    daysSinceLastAnniversary = Math.max(
+      0,
+      Math.floor((term.getTime() - lastAnniv.getTime()) / (1000 * 60 * 60 * 24))
+    );
+  }
+  const proportionalVacationDays = Number(((15 * Math.min(365, daysSinceLastAnniversary)) / 365).toFixed(2));
+  const proportionalVacationAmount = Number((dailySalary * proportionalVacationDays * 1.3).toFixed(2));
+
+  // 4. Aguinaldo proporcional (desde el último 12 de diciembre o fecha de ingreso si es más reciente)
+  let daysSinceLastDec12 = 0;
+  if (validDates) {
+    const lastDec12 = new Date(term.getFullYear(), 11, 12);
+    if (lastDec12 > term) lastDec12.setFullYear(lastDec12.getFullYear() - 1);
+    const effectiveStart = hire > lastDec12 ? hire : lastDec12;
+    daysSinceLastDec12 = Math.max(
+      0,
+      Math.floor((term.getTime() - effectiveStart.getTime()) / (1000 * 60 * 60 * 24))
+    );
+  }
+  const fullAguinaldoScale = yearsOfService >= 10 ? 21 : yearsOfService >= 3 ? 19 : 15;
+  const proportionalAguinaldoDays = Number(
+    ((fullAguinaldoScale * Math.min(365, daysSinceLastDec12)) / 365).toFixed(2)
+  );
+  const proportionalAguinaldoAmount = Number((dailySalary * proportionalAguinaldoDays).toFixed(2));
+  const aguinaldoExemptAmount = Number(
+    Math.min(proportionalAguinaldoAmount, SV_2026_LEGAL_PARAMS.aguinaldoIsrExemptCap).toFixed(2)
+  );
+  const aguinaldoTaxableExcess = Number(
+    Math.max(0, proportionalAguinaldoAmount - SV_2026_LEGAL_PARAMS.aguinaldoIsrExemptCap).toFixed(2)
+  );
+
+  const grossTotal = Number(
+    (pendingSalaryAmount + indemnityAmount + proportionalVacationAmount + proportionalAguinaldoAmount).toFixed(2)
+  );
+  const loansDeduction = Number(Math.max(0, Number(params.pendingLoansDeduction) || 0).toFixed(2));
+  const netTotal = Number(Math.max(0, grossTotal - loansDeduction).toFixed(2));
+
+  return {
+    yearsOfService,
+    totalDaysWorked,
+    dailySalary: Number(dailySalary.toFixed(4)),
+    indemnityCapApplied,
+    indemnityCappedDailySalary: Number(indemnityCappedDailySalary.toFixed(4)),
+    indemnityAmount,
+    pendingSalaryAmount,
+    proportionalVacationDays,
+    proportionalVacationAmount,
+    proportionalAguinaldoDays,
+    proportionalAguinaldoAmount,
+    aguinaldoExemptAmount,
+    aguinaldoTaxableExcess,
+    grossTotal,
+    loansDeduction,
+    netTotal,
+  };
+}
+
+export async function loadHrAttendanceLogs(): Promise<HrAttendanceRecord[]> {
+  try {
+    const { data } = await supabase
+      .from('system_config')
+      .select('value')
+      .eq('key', HR_ATTENDANCE_LOGS_KEY)
+      .maybeSingle();
+    return Array.isArray(data?.value) ? (data.value as HrAttendanceRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveHrAttendanceLogs(list: HrAttendanceRecord[]): Promise<{ ok: boolean; error?: string }> {
+  const { error } = await supabase
+    .from('system_config')
+    .upsert({ key: HR_ATTENDANCE_LOGS_KEY, value: list.slice(0, 1000) }, { onConflict: 'key' });
+  if (error) return { ok: false, error: error.message };
+  notifyHrUpdated();
+  return { ok: true };
+}
+
+export async function loadHrOvertimeAndLeaves(): Promise<HrOvertimeOrLeaveRecord[]> {
+  try {
+    const { data } = await supabase
+      .from('system_config')
+      .select('value')
+      .eq('key', HR_OVERTIME_LEAVES_KEY)
+      .maybeSingle();
+    return Array.isArray(data?.value) ? (data.value as HrOvertimeOrLeaveRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveHrOvertimeAndLeaves(
+  list: HrOvertimeOrLeaveRecord[]
+): Promise<{ ok: boolean; error?: string }> {
+  const { error } = await supabase
+    .from('system_config')
+    .upsert({ key: HR_OVERTIME_LEAVES_KEY, value: list.slice(0, 1000) }, { onConflict: 'key' });
+  if (error) return { ok: false, error: error.message };
+  notifyHrUpdated();
+  return { ok: true };
+}
