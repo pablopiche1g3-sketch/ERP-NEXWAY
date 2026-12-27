@@ -59,6 +59,7 @@ import InventoryReconciliationAndNiifTab from './components/InventoryReconciliat
 import { verifySecurityPin } from '@/lib/credit-authorization';
 import { logAuditEvent } from '@/lib/audit-trail';
 import { reverseDoubleEntryJournal } from '@/lib/accounting-journal';
+import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import UtilityBillsTab, {
   UTILITY_BILLS_CONFIG_KEY,
   type UtilityBillRecord,
@@ -215,11 +216,11 @@ export default function AccountingPage() {
       const [
         custRes,
         suppRes,
-        salesRes,
-        purchasesRes,
-        invRes,
-        journalRes,
-        linesRes,
+        salesRows,
+        purchasesRows,
+        invRows,
+        journalRows,
+        linesRows,
         bRes,
         instProjRes,
         instSalesRes,
@@ -227,16 +228,21 @@ export default function AccountingPage() {
       ] = await Promise.all([
         supabase.from('customers').select('id, name, nit, nrc'),
         supabase.from('suppliers').select('id, name, nit, nrc'),
-        supabase.from('sales').select('*').order('created_at', { ascending: false }).limit(500),
-        supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(500),
-        supabase.from('inventory').select('sku, name, category, price, cost'),
-        supabase.from('journal').select('*').order('created_at', { ascending: false }).limit(500),
-        supabase.from('journal_lines').select('*').limit(1000),
+        fetchAllSupabaseRows<any>('sales', '*', { orderBy: 'created_at', ascending: false, pageSize: 1000, maxPages: 10 }),
+        fetchAllSupabaseRows<any>('purchases', '*', { orderBy: 'created_at', ascending: false, pageSize: 1000, maxPages: 10 }),
+        fetchAllSupabaseRows<any>('inventory', 'sku, name, category, price, cost', { pageSize: 1000, maxPages: 10 }),
+        fetchAllSupabaseRows<any>('journal', '*', { orderBy: 'created_at', ascending: false, pageSize: 1000, maxPages: 10 }),
+        fetchAllSupabaseRows<any>('journal_lines', '*', { pageSize: 1000, maxPages: 20 }),
         supabase.from('branches').select('*'),
         supabase.from('institutional_projects').select('*').order('created_at', { ascending: false }).limit(200),
         supabase.from('institutional_sales').select('*').order('created_at', { ascending: false }).limit(300),
         supabase.from('institutional_purchases').select('*').order('created_at', { ascending: false }).limit(300)
       ]);
+      const salesRes = { data: salesRows, error: null as any };
+      const purchasesRes = { data: purchasesRows, error: null as any };
+      const invRes = { data: invRows, error: null as any };
+      const journalRes = { data: journalRows, error: null as any };
+      const linesRes = { data: linesRows, error: null as any };
 
       const custData = custRes.data || [];
       const suppData = suppRes.data || [];

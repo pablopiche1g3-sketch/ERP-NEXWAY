@@ -28,6 +28,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { postDoubleEntryJournal } from '@/lib/accounting-journal';
 import { Switch } from '@/components/ui/switch';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -732,6 +733,25 @@ export default function QuedanTab() {
         paidAt: nextStatus === 'PAGADO' ? new Date().toISOString() : undefined,
         paymentReference: nextStatus === 'PAGADO' ? refPago?.trim() || q.meta.paymentReference : undefined
       });
+
+      if (nextStatus === 'PAGADO') {
+        const payAmt = Number(q.meta?.netPayable || q.totalAmount || 0);
+        if (payAmt > 0) {
+          try {
+            await postDoubleEntryJournal({
+              description: `Liquidación Quedan [${q.meta.quedanNumber}] · ${q.supplier}${refPago?.trim() ? ` | Ref: ${refPago.trim()}` : ''}`,
+              amount: payAmt,
+              type: 'Avanzado',
+              lines: [
+                { account_code: '2101', account_name: `Proveedores (${q.supplier})`, debit: payAmt, credit: 0 },
+                { account_code: '1102', account_name: 'Bancos e Instituciones Financieras', debit: 0, credit: payAmt },
+              ],
+            });
+          } catch {
+            // non-blocking
+          }
+        }
+      }
 
       toast({
         title: nextStatus === 'PAGADO' ? 'Quedan Liquidado / Pagado' : 'Quedan Reabierto como Pendiente',

@@ -33,6 +33,13 @@ export interface HrLegalParamsConfig {
   aguinaldoIsrExemptCap: number;
   vacationDaysPerYear: number;
   vacationBonusRate: number;
+  vigenciaDesde?: string;
+  vigenciaHasta?: string | null;
+}
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __nexwayHrLegalParamsCache: HrLegalParamsConfig | undefined;
 }
 
 export const SV_2026_LEGAL_PARAMS: HrLegalParamsConfig = {
@@ -57,19 +64,20 @@ export const SV_2026_LEGAL_PARAMS: HrLegalParamsConfig = {
   aguinaldoIsrExemptCap: 1500.0,
   vacationDaysPerYear: 15,
   vacationBonusRate: 0.3,
+  vigenciaDesde: '2026-01-01',
+  vigenciaHasta: null,
 };
 
-let activeParamsCache: HrLegalParamsConfig = {
-  ...SV_2026_LEGAL_PARAMS,
-  minimumWages: { ...SV_2026_LEGAL_PARAMS.minimumWages },
-};
+function getInitialCache(): HrLegalParamsConfig {
+  return {
+    ...SV_2026_LEGAL_PARAMS,
+    minimumWages: { ...SV_2026_LEGAL_PARAMS.minimumWages },
+  };
+}
 
 export function mergeHrLegalParams(overrides?: Partial<Record<string, any>> | null): HrLegalParamsConfig {
   if (!overrides || typeof overrides !== 'object') {
-    return {
-      ...SV_2026_LEGAL_PARAMS,
-      minimumWages: { ...SV_2026_LEGAL_PARAMS.minimumWages },
-    };
+    return getInitialCache();
   }
   const merged: HrLegalParamsConfig = {
     ...SV_2026_LEGAL_PARAMS,
@@ -89,10 +97,14 @@ export function mergeHrLegalParams(overrides?: Partial<Record<string, any>> | nu
 }
 
 export function setActiveHrLegalParamsCache(overrides?: Partial<Record<string, any>> | null): HrLegalParamsConfig {
-  activeParamsCache = mergeHrLegalParams(overrides);
-  return activeParamsCache;
+  const next = mergeHrLegalParams(overrides);
+  globalThis.__nexwayHrLegalParamsCache = next;
+  return next;
 }
 
 export function getActiveHrLegalParams(): HrLegalParamsConfig {
-  return activeParamsCache;
+  if (!globalThis.__nexwayHrLegalParamsCache) {
+    globalThis.__nexwayHrLegalParamsCache = getInitialCache();
+  }
+  return globalThis.__nexwayHrLegalParamsCache;
 }

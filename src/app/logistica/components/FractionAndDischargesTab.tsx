@@ -68,6 +68,8 @@ import {
   setSkuInternalSupply,
 } from '@/lib/internal-supplies';
 import { postDoubleEntryJournal } from '@/lib/accounting-journal';
+import { verifySecurityPin } from '@/lib/credit-authorization';
+import { logAuditEvent } from '@/lib/audit-trail';
 import VisualProductionMixer from './VisualProductionMixer';
 
 export interface SpecialDischargeRecord {
@@ -1658,6 +1660,21 @@ export default function FractionAndDischargesTab({
       return;
     }
 
+    // Exigir PIN de autorización de supervisor/encargado para mermas y ajustes de inventario
+    const enteredPin =
+      typeof window !== 'undefined'
+        ? window.prompt(`🔐 Ingresa PIN de Encargado/Gerencia para autorizar salida por ${dischargeType} (${qty} u. de ${selectedProd.sku}):`)
+        : '';
+    if (!enteredPin || enteredPin.trim().length < 4) {
+      toast({ title: 'Autorización cancelada', description: 'Se requiere PIN válido de supervisor para registrar mermas o ajustes.', variant: 'destructive' });
+      return;
+    }
+    const pinCheck = await verifySecurityPin(enteredPin.trim(), user?.email || undefined);
+    if (!pinCheck.valid || pinCheck.source === 'user_pin') {
+      toast({ title: 'PIN no autorizado', description: 'Solo un Encargado o Administrador puede autorizar salidas por merma o ajuste.', variant: 'destructive' });
+      return;
+    }
+
     setIsProcessing(true);
     const docRef = `SAL-${Date.now()}`;
     try {
@@ -1744,6 +1761,18 @@ export default function FractionAndDischargesTab({
       toast({
         title: 'Salida Registrada',
         description: `Se descargaron ${qty} unidades de ${selectedProd.name} por concepto de ${dischargeType}.`
+      });
+
+      void logAuditEvent({
+        module: 'INVENTARIO',
+        action: `SALIDA_${dischargeType}`,
+        entity: `${docRef} · ${selectedProd.sku}`,
+        summary: `Salida ${dischargeType} de ${qty} u. de ${selectedProd.name} en ${warehouseName}. Motivo: ${dischargeReason}`,
+        userEmail: operatorName || user?.email || 'Bodega',
+        severity: 'WARNING',
+        warehouseId: selectedWarehouseId,
+        warehouseName,
+        metadata: { reason: dischargeReason, authorizedBy: pinCheck.authorizedByName || pinCheck.authorizedByEmail, qty, sku: selectedProd.sku },
       });
 
       setDischargeQuantity('1');

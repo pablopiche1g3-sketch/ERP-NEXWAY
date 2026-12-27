@@ -185,17 +185,23 @@ export function buildLoanSchedule(params: {
 /**
  * Cálculo de deducciones legales de El Salvador (ISSS, AFP, ISR) adaptado a modalidad Quincenal o Mensual.
  */
+function roundMoney2(n: number): number {
+  const val = Number(n || 0);
+  const sign = val < 0 ? -1 : 1;
+  return (sign * Math.round((Math.abs(val) + 1e-9) * 100)) / 100;
+}
+
 export function calculateElSalvadorStatutory(grossTaxable: number, frequency: PayrollFrequency) {
   const cfg = getActiveHrLegalParams();
   const safeGross = Math.max(0, Number(grossTaxable) || 0);
   const monthlyIsssCap = Number(cfg.isssMonthlyCapSalary || 1000) * Number(cfg.isssEmployeeRate || 0.03);
   const isssCap = frequency === 'QUINCENAL' ? monthlyIsssCap / 2 : monthlyIsssCap;
-  const isss = Number(Math.min(safeGross * Number(cfg.isssEmployeeRate || 0.03), isssCap).toFixed(2));
-  const afp = Number((safeGross * Number(cfg.afpEmployeeRate || 0.0725)).toFixed(2));
-  const taxableRenta = Math.max(0, safeGross - isss - afp);
+  const isss = roundMoney2(Math.min(safeGross * Number(cfg.isssEmployeeRate || 0.03), isssCap));
+  const afp = roundMoney2(safeGross * Number(cfg.afpEmployeeRate || 0.0725));
+  const taxableRenta = Math.max(0, roundMoney2(safeGross - isss - afp));
 
   const exemptMonthly = Number(cfg.isrMonthlyExemptThreshold || 550);
-  const exemptBiweekly = Number((exemptMonthly / 2).toFixed(2));
+  const exemptBiweekly = roundMoney2(exemptMonthly / 2);
 
   let renta = 0;
   if (frequency === 'QUINCENAL') {
@@ -221,7 +227,7 @@ export function calculateElSalvadorStatutory(grossTaxable: number, frequency: Pa
   return {
     isss,
     afp,
-    renta: Number(Math.max(0, renta).toFixed(2)),
+    renta: roundMoney2(Math.max(0, renta)),
   };
 }
 
@@ -237,14 +243,14 @@ export function calculateElSalvadorEmployerCost(
   const safeGross = Math.max(0, Number(grossTaxable) || 0);
   const monthlyCap = Number(cfg.isssMonthlyCapSalary || 1000) * Number(cfg.isssEmployerRate || 0.075);
   const isssEmployerCap = frequency === 'QUINCENAL' ? monthlyCap / 2 : monthlyCap;
-  const isssEmployer = Number(Math.min(safeGross * Number(cfg.isssEmployerRate || 0.075), isssEmployerCap).toFixed(2));
-  const afpEmployer = Number((safeGross * Number(cfg.afpEmployerRate || 0.0875)).toFixed(2));
-  const incafEmployer = applyIncaf ? Number((safeGross * Number(cfg.incafEmployerRate || 0.01)).toFixed(2)) : 0;
+  const isssEmployer = roundMoney2(Math.min(safeGross * Number(cfg.isssEmployerRate || 0.075), isssEmployerCap));
+  const afpEmployer = roundMoney2(safeGross * Number(cfg.afpEmployerRate || 0.0875));
+  const incafEmployer = applyIncaf ? roundMoney2(safeGross * Number(cfg.incafEmployerRate || 0.01)) : 0;
   return {
     isssEmployer,
     afpEmployer,
     incafEmployer,
-    totalEmployerTaxes: Number((isssEmployer + afpEmployer + incafEmployer).toFixed(2)),
+    totalEmployerTaxes: roundMoney2(isssEmployer + afpEmployer + incafEmployer),
   };
 }
 

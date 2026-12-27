@@ -2780,16 +2780,27 @@ export default function BillingPage() {
         new_value: { payment_method: newPaymentMethod, reason: cleanReason, authorized_by: authorizedBy }
       });
 
-      await supabase.from('journal').insert({
-        description: `Reversión por Corrección de Pago [${editingPaymentSale.correlative}] - Método anterior: ${editingPaymentSale.paymentMethod} · Motivo: ${cleanReason}`,
-        type: 'Egreso',
-        amount: editingPaymentSale.total
-      });
-      await supabase.from('journal').insert({
-        description: `Ajuste por Corrección de Pago [${editingPaymentSale.correlative}] - Nuevo método: ${newPaymentMethod} · Motivo: ${cleanReason}`,
-        type: 'Ingreso',
-        amount: editingPaymentSale.total
-      });
+      const accForMethod = (m: string) => {
+        const lower = String(m || '').toLowerCase();
+        if (lower.includes('cred')) return { code: '1103', name: 'Cuentas por Cobrar Clientes' };
+        if (lower.includes('tarj') || lower.includes('transf')) return { code: '1102', name: 'Bancos e Instituciones Financieras' };
+        return { code: '1101', name: 'Efectivo y Equivalentes de Efectivo' };
+      };
+      const prevAcc = accForMethod(editingPaymentSale.paymentMethod);
+      const nextAcc = accForMethod(newPaymentMethod);
+      const adjAmt = Number(editingPaymentSale.total || 0);
+      if (adjAmt > 0) {
+        await postDoubleEntryJournal({
+          description: `Reclasificación Método de Pago [${editingPaymentSale.correlative}] (${editingPaymentSale.paymentMethod} → ${newPaymentMethod}) · Motivo: ${cleanReason}`,
+          type: 'Avanzado',
+          amount: adjAmt,
+          branchId: activeBranchId || null,
+          lines: [
+            { account_code: nextAcc.code, account_name: nextAcc.name, debit: adjAmt, credit: 0 },
+            { account_code: prevAcc.code, account_name: prevAcc.name, debit: 0, credit: adjAmt },
+          ],
+        });
+      }
 
       await logAuditEvent({
         module: 'FACTURACION',
@@ -3868,15 +3879,23 @@ export default function BillingPage() {
 
       for (const app of applications) {
         const noteSuffix = abonoNotes.trim() ? ` | Ref: ${abonoNotes.trim()}` : '';
-        const { error: journalErr } = await supabase
-          .from('journal')
-          .insert({
-            description: `Abono a Crédito [${app.sale.correlative}] - Cliente: ${app.sale.customer} | Pago: ${methodExtra}${noteSuffix}`,
-            type: 'Ingreso',
-            amount: app.amount
-          });
+        const abonoCashAcc =
+          abonoPaymentMethod === 'Tarjeta' || abonoPaymentMethod === 'Transferencia'
+            ? { code: '1102', name: 'Bancos e Instituciones Financieras' }
+            : { code: '1101', name: 'Efectivo y Equivalentes de Efectivo' };
+        const abonoAmt = Number((app.amount || 0).toFixed(2));
+        const jRes = await postDoubleEntryJournal({
+          description: `Abono a Crédito [${app.sale.correlative}] - Cliente: ${app.sale.customer} | Pago: ${methodExtra}${noteSuffix}`,
+          type: 'Avanzado',
+          amount: abonoAmt,
+          branchId: activeBranchId || null,
+          lines: [
+            { account_code: abonoCashAcc.code, account_name: abonoCashAcc.name, debit: abonoAmt, credit: 0 },
+            { account_code: '1103', account_name: 'Cuentas por Cobrar Clientes', debit: 0, credit: abonoAmt },
+          ],
+        });
 
-        if (journalErr) throw journalErr;
+        if (!jRes.success) throw jRes.error || new Error('No se pudo registrar partida contable del abono.');
 
         totalApplied += app.amount;
         const newBalance = app.currentBalance - app.amount;

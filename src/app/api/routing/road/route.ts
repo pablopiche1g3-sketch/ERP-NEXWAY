@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireServerAuth } from '@/lib/security/server-rbac';
 
 interface PointInput {
   lat: number;
@@ -69,6 +70,9 @@ function buildFallbackRoute(points: PointInput[]): RoadRouteResponse {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerAuth(req);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await req.json();
     const rawPoints: unknown = body?.points;

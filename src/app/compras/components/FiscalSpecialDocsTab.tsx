@@ -370,6 +370,23 @@ export default function FiscalSpecialDocsTab() {
       };
       await saveHistoryRecord(record);
 
+      // Asiento contable automático Retención 1% IVA (2101 Proveedores vs 2103 Retenciones IVA por Pagar)
+      if (retIva1 > 0) {
+        try {
+          await postDoubleEntryJournal({
+            description: `Retención 1% IVA DTE-07 [${payload.numeroControl}] · ${payload.supplierName}`,
+            amount: retIva1,
+            type: 'Avanzado',
+            lines: [
+              { account_code: '2101', account_name: 'Proveedores Locales C/P', debit: retIva1, credit: 0 },
+              { account_code: '2103', account_name: 'Retenciones de IVA por Pagar (1%)', debit: 0, credit: retIva1 },
+            ],
+          });
+        } catch {
+          // non-blocking
+        }
+      }
+
       const html = buildRetentionReceiptDocumentHtml({ branding, ...payload });
       printHtmlDocument(html, `CRE ${payload.numeroControl}`);
 
@@ -467,6 +484,23 @@ export default function FiscalSpecialDocsTab() {
         payload,
       };
       await saveHistoryRecord(record);
+
+      // Asiento contable automático Factura de Exportación DTE-11 (0% IVA)
+      if (expTotal > 0) {
+        try {
+          await postDoubleEntryJournal({
+            description: `Factura Exportación DTE-11 [${payload.numeroControl}] · ${payload.customerName} (${payload.countryName})`,
+            amount: expTotal,
+            type: 'Avanzado',
+            lines: [
+              { account_code: '1103', account_name: 'Cuentas por Cobrar Clientes (Exportación)', debit: expTotal, credit: 0 },
+              { account_code: '4102', account_name: 'Ventas de Mercadería Exentas / Exportación', debit: 0, credit: expTotal },
+            ],
+          });
+        } catch {
+          // non-blocking
+        }
+      }
 
       const html = buildExportInvoiceDocumentHtml({ branding, ...payload });
       printHtmlDocument(html, `FEX ${payload.numeroControl}`);
