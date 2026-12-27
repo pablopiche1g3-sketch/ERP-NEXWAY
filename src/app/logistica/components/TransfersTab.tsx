@@ -181,6 +181,7 @@ export default function TransfersTab() {
   const [selectedTransferForDispatch, setSelectedTransferForDispatch] = useState<TransferCircuitRecord | null>(null);
   const [dispatchDriver, setDispatchDriver] = useState<string>('');
   const [dispatchPlaca, setDispatchPlaca] = useState<string>('');
+  const [dispatchResponsible, setDispatchResponsible] = useState<string>('');
   const [pickingChecklist, setPickingChecklist] = useState<Record<string, boolean>>({});
   const [pickingQuantities, setPickingQuantities] = useState<Record<string, number>>({});
   const [pickingDrafts, setPickingDrafts] = useState<Record<string, {
@@ -754,6 +755,7 @@ export default function TransfersTab() {
     setPickingQuantities(pickedQty);
     setDispatchDriver(saved?.driver ?? transfer.transportista ?? '');
     setDispatchPlaca(saved?.placa ?? transfer.vehiculo_placa ?? '');
+    setDispatchResponsible(operatorName || user?.email || '');
   };
 
   const handleTogglePickingItem = (sku: string, requestedQty: number) => {
@@ -892,7 +894,7 @@ export default function TransfersTab() {
       const updatedTransfer: TransferCircuitRecord = {
         ...selectedTransferForDispatch,
         estado: 'DESPACHADO',
-        despachado_por: operatorName || user?.email || 'Bodeguero',
+        despachado_por: dispatchResponsible.trim() || operatorName || user?.email || 'Bodeguero',
         transportista: dispatchDriver.trim(),
         vehiculo_placa: dispatchPlaca.trim(),
         observaciones: nextObservaciones,
@@ -3176,7 +3178,16 @@ export default function TransfersTab() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-foreground">Bodeguero que Despacha</Label>
+                      <Input
+                        value={dispatchResponsible}
+                        onChange={e => setDispatchResponsible(e.target.value)}
+                        placeholder={operatorName || user?.email || 'Nombre o correo del bodeguero'}
+                        className="h-9 text-xs rounded-xl"
+                      />
+                    </div>
                     <div className="space-y-1.5">
                       <Label className="text-xs font-bold text-foreground">Nombre del Chofer / Transportista *</Label>
                       <Input
