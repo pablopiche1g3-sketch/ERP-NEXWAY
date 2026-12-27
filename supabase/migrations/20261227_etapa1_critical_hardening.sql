@@ -41,7 +41,7 @@ BEGIN
         )
         OR EXISTS (
           SELECT 1 FROM public.profiles p
-          WHERE p.id = auth.uid()
+          WHERE p.id::text = auth.uid()::text
             AND lower(coalesce(p.role, '')) IN ('admin', 'administrador', 'gerencia', 'gerente', 'superadmin', 'super_admin')
         )
       )
@@ -57,7 +57,7 @@ BEGIN
         )
         OR EXISTS (
           SELECT 1 FROM public.profiles p
-          WHERE p.id = auth.uid()
+          WHERE p.id::text = auth.uid()::text
             AND lower(coalesce(p.role, '')) IN ('admin', 'administrador', 'gerencia', 'gerente', 'superadmin', 'super_admin')
         )
       )
@@ -76,7 +76,7 @@ BEGIN
       SELECT 1 FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'journal' AND column_name = 'reverses_journal_id'
     ) THEN
-      ALTER TABLE public.journal ADD COLUMN reverses_journal_id uuid NULL;
+      ALTER TABLE public.journal ADD COLUMN reverses_journal_id text NULL;
     END IF;
     IF NOT EXISTS (
       SELECT 1 FROM information_schema.columns
@@ -166,6 +166,8 @@ BEGIN
 END $$;
 
 -- 6. Actualizar fn_post_double_entry_atomic con soporte para cost_center_id y reverses_journal_id
+DROP FUNCTION IF EXISTS public.fn_post_double_entry_atomic(text, numeric, text, uuid, jsonb, timestamptz);
+
 CREATE OR REPLACE FUNCTION public.fn_post_double_entry_atomic(
   p_description text,
   p_amount numeric,
@@ -174,7 +176,7 @@ CREATE OR REPLACE FUNCTION public.fn_post_double_entry_atomic(
   p_lines jsonb DEFAULT '[]'::jsonb,
   p_created_at timestamptz DEFAULT now(),
   p_cost_center_id text DEFAULT NULL,
-  p_reverses_journal_id uuid DEFAULT NULL
+  p_reverses_journal_id text DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
