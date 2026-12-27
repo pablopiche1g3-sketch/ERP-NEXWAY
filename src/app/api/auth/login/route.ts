@@ -83,6 +83,29 @@ export async function POST(req: NextRequest) {
         action: 'LOGIN',
         identifier: cleanEmail,
       });
+      try {
+        const auditAdmin = createSupabaseServiceClient();
+        if (auditAdmin) {
+          await auditAdmin.from('audit_logs').insert({
+            tenant_id: 'tenant-principal',
+            entity_type: 'auth_session',
+            entity_id: cleanEmail,
+            action: 'LOGIN_FAILED',
+            antes: null,
+            despues: {
+              module: 'GERENCIA',
+              entity: cleanEmail,
+              summary: `Intento fallido de inicio de sesión para ${cleanEmail}.`,
+              userEmail: cleanEmail,
+              severity: 'WARNING',
+            },
+            motivo: 'Credenciales inválidas',
+            aprobado_por: cleanEmail,
+          });
+        }
+      } catch {
+        // non-blocking
+      }
       return NextResponse.json(
         { ok: false, error: 'Credenciales inválidas o cuenta no autorizada.' },
         { status: 401 }
@@ -114,6 +137,30 @@ export async function POST(req: NextRequest) {
     }
 
     await clearRateLimit({ req, action: 'LOGIN', identifier: cleanEmail });
+
+    try {
+      if (admin) {
+        await admin.from('audit_logs').insert({
+          tenant_id: 'tenant-principal',
+          entity_type: 'auth_session',
+          entity_id: data.user.id,
+          action: 'LOGIN_SUCCESS',
+          antes: null,
+          despues: {
+            module: 'GERENCIA',
+            entity: cleanEmail,
+            summary: `Inicio de sesión exitoso (${resolvedRole}).`,
+            userEmail: cleanEmail,
+            severity: 'INFO',
+          },
+          motivo: 'Acceso autenticado',
+          usuario_id: data.user.id,
+          aprobado_por: cleanEmail,
+        });
+      }
+    } catch {
+      // non-blocking
+    }
 
     const res = NextResponse.json({
       ok: true,

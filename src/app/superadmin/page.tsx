@@ -138,6 +138,14 @@ export default function SuperAdminPage() {
   // Datos de empresas
   const [items, setItems] = useState<TenantWithPlanAndUsage[]>([]);
   const [usingSqlTables, setUsingSqlTables] = useState<boolean>(true);
+  const [platformHealth, setPlatformHealth] = useState<{
+    lastBackupAt: string | null;
+    mailSent30d: number;
+    mailFailed30d: number;
+    contingencyPendingCount: number;
+    fiscalCertConfigured: boolean;
+    schemaVersion: string | null;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -179,6 +187,9 @@ export default function SuperAdminPage() {
       setAuthorizedBy(data.authorizedBy || data.superAdminEmail || 'Super Admin');
       setItems(Array.isArray(data.items) ? data.items : []);
       setUsingSqlTables(Boolean(data.usingSqlTables));
+      if (data.platformHealth) {
+        setPlatformHealth(data.platformHealth);
+      }
       setPinInput('');
       toast({
         title: 'Consola Super Admin desbloqueada',
@@ -210,6 +221,9 @@ export default function SuperAdminPage() {
       }
       setItems(Array.isArray(data.items) ? data.items : []);
       setUsingSqlTables(Boolean(data.usingSqlTables));
+      if (data.platformHealth) {
+        setPlatformHealth(data.platformHealth);
+      }
     } catch (err: any) {
       toast({
         variant: 'destructive',
@@ -355,6 +369,9 @@ export default function SuperAdminPage() {
 
       setItems(Array.isArray(data.items) ? data.items : []);
       setUsingSqlTables(Boolean(data.usingSqlTables));
+      if (data.platformHealth) {
+        setPlatformHealth(data.platformHealth);
+      }
       setModalOpen(false);
       await refreshPlan();
       window.dispatchEvent(new Event('nexway:tenant-plan-updated'));
@@ -571,6 +588,49 @@ export default function SuperAdminPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Salud Operativa de la Instancia */}
+      {platformHealth && (
+        <Card className="border-border/70 bg-card shadow-sm">
+          <CardContent className="p-4 grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+            <div className="p-2.5 rounded-xl bg-muted/30 border border-border/60">
+              <p className="text-[10px] font-bold uppercase text-muted-foreground">Último Respaldo</p>
+              <p className="font-mono font-black text-foreground mt-0.5">
+                {platformHealth.lastBackupAt
+                  ? new Date(platformHealth.lastBackupAt).toLocaleDateString('es-SV')
+                  : 'Sin registro'}
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-muted/30 border border-border/60">
+              <p className="text-[10px] font-bold uppercase text-muted-foreground">Correo DTE (30d)</p>
+              <p className="font-mono font-black text-foreground mt-0.5">
+                {platformHealth.mailSent30d} ok ·{' '}
+                <span className={platformHealth.mailFailed30d > 0 ? 'text-rose-600' : 'text-emerald-600'}>
+                  {platformHealth.mailFailed30d} err
+                </span>
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-muted/30 border border-border/60">
+              <p className="text-[10px] font-bold uppercase text-muted-foreground">DTE Contingencia</p>
+              <p className={`font-mono font-black mt-0.5 ${platformHealth.contingencyPendingCount > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
+                {platformHealth.contingencyPendingCount} pendiente(s)
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-muted/30 border border-border/60">
+              <p className="text-[10px] font-bold uppercase text-muted-foreground">Certificado MH</p>
+              <p className={`font-bold mt-0.5 ${platformHealth.fiscalCertConfigured ? 'text-emerald-600' : 'text-muted-foreground'}`}>
+                {platformHealth.fiscalCertConfigured ? 'Configurado' : 'Pendiente'}
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-muted/30 border border-border/60">
+              <p className="text-[10px] font-bold uppercase text-muted-foreground">Esquema BD</p>
+              <p className="font-mono font-bold text-foreground mt-0.5 truncate" title={platformHealth.schemaVersion || ''}>
+                {platformHealth.schemaVersion || 'Sin versión'}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Navegación principal de Super Admin */}
       <div className="flex flex-wrap items-center gap-2 bg-card border border-border p-1.5 rounded-2xl w-fit shadow-sm">

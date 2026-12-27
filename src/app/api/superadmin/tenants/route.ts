@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  getAdminSupabase,
   getRequestAuthUser,
   isSuperAdminEmailServer,
   listAllTenantsWithPlansServer,
@@ -60,10 +61,59 @@ export async function GET(req: NextRequest) {
     }
 
     const { items, usingSqlTables } = await listAllTenantsWithPlansServer();
+
+    // Salud operativa de plataforma (sin exponer secretos ni certificados)
+    let platformHealth = {
+      lastBackupAt: null as string | null,
+      mailSent30d: 0,
+      mailFailed30d: 0,
+      contingencyPendingCount: 0,
+      fiscalCertConfigured: false,
+      schemaVersion: null as string | null,
+    };
+    try {
+      const sb = getAdminSupabase();
+      const since30d = new Date(Date.now() - 30 * 86400000).toISOString();
+      const [backupRes, mailRes, contRes, metaRes, verRes] = await Promise.all([
+        sb
+          .from('audit_logs')
+          .select('created_at')
+          .eq('action', 'BACKUP_JSON_EXPORTED')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        sb.from('mail_logs').select('status').gte('created_at', since30d).limit(500),
+        sb.from('system_config').select('value').eq('key', 'dte_contingency_sessions').maybeSingle(),
+        sb.from('system_config').select('value').eq('key', 'hacienda_fiscal_tenants_meta').maybeSingle(),
+        sb.from('schema_version').select('version').order('applied_at', { ascending: false }).limit(1).maybeSingle(),
+      ]);
+      const mailList = Array.isArray(mailRes.data) ? mailRes.data : [];
+      const contSessions = Array.isArray(contRes.data?.value) ? (contRes.data.value as any[]) : [];
+      const pendingCont = contSessions.reduce(
+        (acc: number, s: any) =>
+          acc + (Array.isArray(s?.dtes) ? s.dtes.filter((d: any) => !d?.transmitted && d?.status !== 'PROCESADO').length : 0),
+        0
+      );
+      const metaObj = metaRes.data?.value && typeof metaRes.data.value === 'object' ? (metaRes.data.value as Record<string, any>) : {};
+      const hasCert = Object.values(metaObj).some((m: any) => Boolean(m?.hasProdCert || m?.hasTestCert));
+
+      platformHealth = {
+        lastBackupAt: backupRes.data?.created_at || null,
+        mailSent30d: mailList.filter((m: any) => String(m.status || '').toUpperCase() !== 'ERROR' && String(m.status || '').toUpperCase() !== 'FAILED').length,
+        mailFailed30d: mailList.filter((m: any) => String(m.status || '').toUpperCase() === 'ERROR' || String(m.status || '').toUpperCase() === 'FAILED').length,
+        contingencyPendingCount: pendingCont,
+        fiscalCertConfigured: hasCert,
+        schemaVersion: verRes.data?.version || null,
+      };
+    } catch {
+      // non-blocking
+    }
+
     return NextResponse.json({
       ok: true,
       items,
       usingSqlTables,
+      platformHealth,
       superAdminEmail: auth.user.email,
       authorizedBy: auth.authorizedBy,
     });

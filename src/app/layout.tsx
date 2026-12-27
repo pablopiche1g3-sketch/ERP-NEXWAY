@@ -8,6 +8,7 @@ import { ClientAuthGate } from '@/components/ClientAuthGate';
 import { FeedbackCaptureWidget } from '@/components/FeedbackCaptureWidget';
 import { AdminReviewNotepad } from '@/components/AdminReviewNotepad';
 import { GlobalCommandPalette } from '@/components/GlobalCommandPalette';
+import { IdleSessionGuard } from '@/components/IdleSessionGuard';
 
 export const metadata: Metadata = {
   title: 'NexWay ERP - Sistema de Planificación de Recursos Empresariales',
@@ -49,6 +50,7 @@ export default function RootLayout({
               <ClientAuthGate>
                 {children}
               </ClientAuthGate>
+              <IdleSessionGuard />
               <GlobalCommandPalette />
               <FeedbackCaptureWidget />
               <AdminReviewNotepad />

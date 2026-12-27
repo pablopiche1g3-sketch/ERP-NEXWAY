@@ -15,14 +15,18 @@ export interface AccountingAccount {
 export const DEFAULT_SV_ACCOUNTING_CATALOG: AccountingAccount[] = [
   // 1 - ACTIVO
   { code: '1101', name: 'Efectivo y Equivalentes de Efectivo', group: 'Activo', active: true },
+  { code: '1101.02', name: 'Remesas en Tránsito', group: 'Activo', active: true },
   { code: '1102', name: 'Bancos e Instituciones Financieras', group: 'Activo', active: true },
+  { code: '1102.09', name: 'Cheques Pendientes de Cobro', group: 'Activo', active: true },
   { code: '1103', name: 'Cuentas por Cobrar Clientes', group: 'Activo', active: true },
   { code: '1104', name: 'IVA Crédito Fiscal (13%)', group: 'Activo', active: true },
   { code: '1105', name: 'Inventarios de Mercadería', group: 'Activo', active: true },
+  { code: '1105.09', name: 'Mercadería en Tránsito', group: 'Activo', active: true },
   { code: '1201', name: 'Propiedad, Planta y Equipo', group: 'Activo', active: true },
   { code: '1202', name: 'Depreciación Acumulada de PPE (-)', group: 'Activo', active: true },
   // 2 - PASIVO
   { code: '2101', name: 'Proveedores Locales C/P', group: 'Pasivo', active: true },
+  { code: '2101.09', name: 'Provisiones de Compras sin DTE', group: 'Pasivo', active: true },
   { code: '2102', name: 'IVA Débito Fiscal (13%)', group: 'Pasivo', active: true },
   { code: '2103', name: 'Retenciones de IVA por Pagar (1%)', group: 'Pasivo', active: true },
   { code: '2104', name: 'Pago a Cuenta por Pagar', group: 'Pasivo', active: true },
@@ -36,8 +40,11 @@ export const DEFAULT_SV_ACCOUNTING_CATALOG: AccountingAccount[] = [
   { code: '4101', name: 'Ventas de Mercadería Gravadas', group: 'Ingresos', active: true },
   { code: '4102', name: 'Ventas de Mercadería Exentas', group: 'Ingresos', active: true },
   { code: '4103', name: 'Otros Ingresos Operacionales', group: 'Ingresos', active: true },
+  { code: '4103.01', name: 'Sobrantes de Caja y Ajustes de Inventario', group: 'Ingresos', active: true },
   // 5 - COSTOS
   { code: '5101', name: 'Costo de Ventas', group: 'Costos', active: true },
+  { code: '5205', name: 'Pérdidas, Mermas y Ajustes de Inventario', group: 'Gastos', active: true },
+  { code: '5205.01', name: 'Faltantes y Diferencias de Caja', group: 'Gastos', active: true },
   // 6 - GASTOS
   { code: '6101', name: 'Gastos de Administración', group: 'Gastos', active: true },
   { code: '6102', name: 'Gastos de Venta y Distribución', group: 'Gastos', active: true },

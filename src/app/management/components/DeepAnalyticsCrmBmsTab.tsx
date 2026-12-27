@@ -367,6 +367,88 @@ export default function DeepAnalyticsCrmBmsTab() {
     return map;
   }, [inventory]);
 
+  // Rentabilidad real por cliente y productos con margen crítico / pérdida (usando sales_items + costBySku)
+  const { customerProfitability, lossOrLowMarginProducts } = useMemo(() => {
+    const saleToCustomer = new Map<string, string>();
+    const validSaleIds = new Set<string>();
+    for (const s of filteredSales) {
+      validSaleIds.add(String(s.id));
+      saleToCustomer.set(String(s.id), String(s.customer_name || 'Consumidor Final').trim());
+    }
+
+    const custMap = new Map<string, { name: string; revenue: number; cost: number; qty: number; docs: Set<string> }>();
+    const prodMap = new Map<string, { sku: string; name: string; revenue: number; cost: number; qty: number }>();
+
+    for (const it of saleItems || []) {
+      const sid = String(it.sale_id || '');
+      if (!validSaleIds.has(sid)) continue;
+      const sku = String(it.sku || '');
+      const qty = Number(it.quantity) || 0;
+      const unitPrice = Number(it.price) || 0;
+      const lineRev = Number(it.subtotal) || qty * unitPrice;
+      const unitCost = costBySku.get(sku) ?? unitPrice * 0.65;
+      const lineCost = qty * unitCost;
+
+      const cName = saleToCustomer.get(sid) || 'Consumidor Final';
+      const cPrev = custMap.get(cName) || { name: cName, revenue: 0, cost: 0, qty: 0, docs: new Set<string>() };
+      cPrev.revenue += lineRev;
+      cPrev.cost += lineCost;
+      cPrev.qty += qty;
+      cPrev.docs.add(sid);
+      custMap.set(cName, cPrev);
+
+      if (sku) {
+        const pPrev = prodMap.get(sku) || {
+          sku,
+          name: inventory.find((p) => p.sku === sku)?.name || sku,
+          revenue: 0,
+          cost: 0,
+          qty: 0,
+        };
+        pPrev.revenue += lineRev;
+        pPrev.cost += lineCost;
+        pPrev.qty += qty;
+        prodMap.set(sku, pPrev);
+      }
+    }
+
+    const custRows = Array.from(custMap.values())
+      .map((c) => {
+        const profit = c.revenue - c.cost;
+        const marginPct = c.revenue > 0 ? (profit / c.revenue) * 100 : 0;
+        return {
+          name: c.name,
+          docs: c.docs.size,
+          revenue: Number(c.revenue.toFixed(2)),
+          cost: Number(c.cost.toFixed(2)),
+          profit: Number(profit.toFixed(2)),
+          marginPct: Number(marginPct.toFixed(1)),
+        };
+      })
+      .sort((a, b) => b.profit - a.profit)
+      .slice(0, 8);
+
+    const lossRows = Array.from(prodMap.values())
+      .map((p) => {
+        const profit = p.revenue - p.cost;
+        const marginPct = p.revenue > 0 ? (profit / p.revenue) * 100 : 0;
+        return {
+          sku: p.sku,
+          name: p.name,
+          qty: p.qty,
+          revenue: Number(p.revenue.toFixed(2)),
+          cost: Number(p.cost.toFixed(2)),
+          profit: Number(profit.toFixed(2)),
+          marginPct: Number(marginPct.toFixed(1)),
+        };
+      })
+      .filter((p) => p.profit < 0 || p.marginPct < 10)
+      .sort((a, b) => a.profit - b.profit)
+      .slice(0, 8);
+
+    return { customerProfitability: custRows, lossOrLowMarginProducts: lossRows };
+  }, [filteredSales, saleItems, costBySku, inventory]);
+
   // Métricas financieras y margen estimado real
   const financialStats = useMemo(() => {
     const revenue = filteredSales.reduce((s, x) => s + (Number(x.total) || 0), 0);
@@ -1234,6 +1316,75 @@ export default function DeepAnalyticsCrmBmsTab() {
           </div>
         </CardContent>
       </Card>
+
+      {/* RENTABILIDAD POR CLIENTE Y PRODUCTOS CON PÉRDIDA / MARGEN CRÍTICO */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Card className="rounded-2xl border-border/70 bg-card shadow-sm">
+          <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between">
+            <div>
+              <CardTitle className="text-xs font-black text-foreground">Rentabilidad por Cliente (Top Período)</CardTitle>
+              <CardDescription className="text-[11px]">Ventas, costo real de ítems y utilidad bruta por cliente.</CardDescription>
+            </div>
+            <Button type="button" size="sm" variant="ghost" onClick={() => router.push('/directorio')} className="h-7 text-[11px] gap-1">
+              Directorio <ArrowUpRight size={12} />
+            </Button>
+          </CardHeader>
+          <CardContent className="p-4 pt-2 space-y-1.5">
+            {customerProfitability.length === 0 ? (
+              <p className="text-xs text-muted-foreground py-4 text-center">Sin ítems de venta registrados en el período.</p>
+            ) : (
+              customerProfitability.map((c) => (
+                <div key={c.name} className="px-3 py-2 rounded-xl bg-muted/30 border border-border/50 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <p className="font-bold text-foreground truncate">{c.name}</p>
+                    <p className="text-[10px] text-muted-foreground">{c.docs} docs · Venta ${c.revenue.toFixed(2)}</p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className={`font-mono font-black ${c.profit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                      ${c.profit.toFixed(2)}
+                    </p>
+                    <p className="text-[10px] font-mono text-muted-foreground">{c.marginPct.toFixed(1)}% margen</p>
+                  </div>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="rounded-2xl border-border/70 bg-card shadow-sm">
+          <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between">
+            <div>
+              <CardTitle className="text-xs font-black text-foreground">Productos con Pérdida o Margen Crítico (&lt;10%)</CardTitle>
+              <CardDescription className="text-[11px]">SKUs vendidos bajo costo o con rentabilidad baja para revisión de precios.</CardDescription>
+            </div>
+            <Button type="button" size="sm" variant="ghost" onClick={() => router.push('/logistica')} className="h-7 text-[11px] gap-1">
+              Inventario <ArrowUpRight size={12} />
+            </Button>
+          </CardHeader>
+          <CardContent className="p-4 pt-2 space-y-1.5">
+            {lossOrLowMarginProducts.length === 0 ? (
+              <p className="text-xs text-emerald-600 dark:text-emerald-400 font-bold py-4 text-center">
+                ✓ Ningún producto vendido por debajo del 10% de margen en este período.
+              </p>
+            ) : (
+              lossOrLowMarginProducts.map((p) => (
+                <div key={p.sku} className="px-3 py-2 rounded-xl bg-rose-500/5 border border-rose-500/20 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <p className="font-bold text-foreground truncate">{p.name}</p>
+                    <p className="text-[10px] font-mono text-muted-foreground">{p.sku} · {p.qty} u. · Costo ${p.cost.toFixed(2)}</p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className={`font-mono font-black ${p.profit < 0 ? 'text-rose-600' : 'text-amber-600'}`}>
+                      ${p.profit.toFixed(2)}
+                    </p>
+                    <p className="text-[10px] font-mono text-muted-foreground">{p.marginPct.toFixed(1)}%</p>
+                  </div>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+      </div>
 
       {/* ACORDEÓN OPCIONAL DE ESTADÍSTICA TRADICIONAL */}
       <div className="rounded-xl border border-border/60 bg-muted/20 px-4 py-2">

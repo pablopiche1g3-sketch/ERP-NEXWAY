@@ -55,6 +55,7 @@ import FiscalReportsTab from './components/FiscalReportsTab';
 import ManualAuditTab from './components/ManualAuditTab';
 import FixedAssetsAndAnnualCloseTab from './components/FixedAssetsAndAnnualCloseTab';
 import FiscalMonitorDteTab from './components/FiscalMonitorDteTab';
+import InventoryReconciliationAndNiifTab from './components/InventoryReconciliationAndNiifTab';
 import { verifySecurityPin } from '@/lib/credit-authorization';
 import { logAuditEvent } from '@/lib/audit-trail';
 import { reverseDoubleEntryJournal } from '@/lib/accounting-journal';
@@ -3492,6 +3493,12 @@ export default function AccountingPage() {
                 </div>
               </CardContent>
             </Card>
+
+            <InventoryReconciliationAndNiifTab
+              filterYear={filterYear}
+              filterMonth={filterMonth}
+              journal={journal}
+            />
           </TabsContent>
 
           {/* TAB 6: AJUSTES CONTABLES DEL ERP CLIENTE */}

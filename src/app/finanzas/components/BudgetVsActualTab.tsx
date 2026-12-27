@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/supabase/client';
 import { loadAccountingCatalog, type AccountingAccount } from '@/lib/accounting-catalog';
+import { loadCostCenters, type CostCenterRecord } from '@/lib/cost-centers';
 import { useToast } from '@/hooks/use-toast';
 import { Target, Save, Loader2, AlertTriangle, CheckCircle2, TrendingUp } from 'lucide-react';
 
@@ -19,6 +20,8 @@ export default function BudgetVsActualTab() {
   const [saving, setSaving] = useState(false);
 
   const [expenseAccounts, setExpenseAccounts] = useState<AccountingAccount[]>([]);
+  const [costCenters, setCostCenters] = useState<CostCenterRecord[]>([]);
+  const [selectedCostCenterId, setSelectedCostCenterId] = useState<string>('ALL');
   const [budgetsByPeriod, setBudgetsByPeriod] = useState<Record<string, Record<string, number>>>({});
   const [actualByAccount, setActualByAccount] = useState<Record<string, number>>({});
 
@@ -26,18 +29,20 @@ export default function BudgetVsActualTab() {
     const load = async () => {
       setLoading(true);
       try {
-        const [catalog, cfgRes, journalRes] = await Promise.all([
+        const [catalog, centers, cfgRes, journalRes] = await Promise.all([
           loadAccountingCatalog(),
+          loadCostCenters(),
           supabase.from('system_config').select('value').eq('key', BUDGETS_CONFIG_KEY).maybeSingle(),
           supabase
             .from('journal')
-            .select('id, created_at, journal_lines(account_code, debit, credit)')
+            .select('id, created_at, cost_center_id, journal_lines(account_code, debit, credit)')
             .order('created_at', { ascending: false })
-            .limit(1000),
+            .limit(1500),
         ]);
 
         const expAccs = catalog.filter((a) => (a.group === 'Gastos' || a.group === 'Costos') && a.active !== false);
         setExpenseAccounts(expAccs);
+        setCostCenters(centers.filter((c) => c.active));
 
         const savedBudgets =
           cfgRes.data?.value && typeof cfgRes.data.value === 'object'
@@ -48,6 +53,7 @@ export default function BudgetVsActualTab() {
         const actuals: Record<string, number> = {};
         (journalRes.data || []).forEach((j: any) => {
           if (!String(j.created_at || '').startsWith(period)) return;
+          if (selectedCostCenterId !== 'ALL' && String(j.cost_center_id || '') !== selectedCostCenterId) return;
           (j.journal_lines || []).forEach((l: any) => {
             const code = String(l.account_code || '').trim();
             if (!code.startsWith('5') && !code.startsWith('6')) return;
@@ -63,7 +69,7 @@ export default function BudgetVsActualTab() {
       }
     };
     load();
-  }, [period]);
+  }, [period, selectedCostCenterId]);
 
   const currentBudgets = budgetsByPeriod[period] || {};
 
@@ -134,7 +140,20 @@ export default function BudgetVsActualTab() {
             Asigna un tope mensual por cuenta de gasto/costo y monitorea en tiempo real las desviaciones contra el Libro Diario.
           </CardDescription>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={selectedCostCenterId}
+            onChange={(e) => setSelectedCostCenterId(e.target.value)}
+            className="h-9 rounded-xl border border-border bg-background px-2.5 text-xs font-bold"
+            title="Filtrar ejecución real por Centro de Costo"
+          >
+            <option value="ALL">Todos los Centros de Costo</option>
+            {costCenters.map((cc) => (
+              <option key={cc.id} value={cc.id}>
+                {cc.code} · {cc.name}
+              </option>
+            ))}
+          </select>
           <Input
             type="month"
             value={period}

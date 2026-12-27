@@ -97,10 +97,10 @@ export default function BankReconciliationTab() {
       setMovements(rows);
       const saved = cfgRes.data?.value;
       if (saved && typeof saved === 'object') {
-        setReconciledIds(saved.reconciledIds || {});
-        if (saved.statementBalance !== undefined) {
-          setStatementBalance(String(saved.statementBalance));
-        }
+        const byBank = (saved as any).byBank && typeof (saved as any).byBank === 'object' ? (saved as any).byBank : null;
+        const slot = byBank ? byBank[selectedBankId] : saved;
+        setReconciledIds(slot?.reconciledIds || {});
+        setStatementBalance(slot?.statementBalance !== undefined ? String(slot.statementBalance) : '');
       }
     } catch (err) {
       console.error('Error cargando conciliación bancaria:', err);
@@ -111,7 +111,7 @@ export default function BankReconciliationTab() {
 
   useEffect(() => {
     loadData();
-  }, [selectedLedgerCode]);
+  }, [selectedLedgerCode, selectedBankId]);
 
   const visibleMovements = useMemo(() => {
     if (selectedBankId === 'ALL') return movements;
@@ -251,14 +251,33 @@ export default function BankReconciliationTab() {
   const handleSaveReconciliation = async () => {
     setSaving(true);
     try {
-      const { error } = await supabase.from('system_config').upsert({
-        key: 'bank_reconciliation_state',
-        value: {
-          reconciledIds,
-          statementBalance: parseFloat(statementBalance) || 0,
-          savedAt: new Date().toISOString(),
+      const { data: prevCfg } = await supabase
+        .from('system_config')
+        .select('value')
+        .eq('key', 'bank_reconciliation_state')
+        .maybeSingle();
+      const prevByBank =
+        prevCfg?.value && typeof prevCfg.value === 'object' && (prevCfg.value as any).byBank
+          ? { ...(prevCfg.value as any).byBank }
+          : {};
+      prevByBank[selectedBankId] = {
+        reconciledIds,
+        statementBalance: parseFloat(statementBalance) || 0,
+        ledgerCode: selectedLedgerCode,
+        savedAt: new Date().toISOString(),
+      };
+      const { error } = await supabase.from('system_config').upsert(
+        {
+          key: 'bank_reconciliation_state',
+          value: {
+            byBank: prevByBank,
+            reconciledIds,
+            statementBalance: parseFloat(statementBalance) || 0,
+            savedAt: new Date().toISOString(),
+          },
         },
-      });
+        { onConflict: 'key' }
+      );
       if (error) throw error;
       toast({
         title: 'Conciliación Guardada ✓',
