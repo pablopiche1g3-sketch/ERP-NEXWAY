@@ -40,6 +40,51 @@ export interface OfflineSaleRecord {
 
 const OFFLINE_QUEUE_KEY = 'nexway_offline_sales_queue';
 const OFFLINE_CATALOG_KEY = 'nexway_offline_catalog_cache';
+const OFFLINE_SEQ_PREFIX = 'nexway_offline_station_seq_';
+
+function generateOfflineUuidV4(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().toUpperCase();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'
+    .replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0;
+      const v = c === 'x' ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    })
+    .toUpperCase();
+}
+
+/**
+ * Reserva un correlativo único e independiente por estación/caja para modo offline,
+ * evitando colisiones cuando dos cajas desconectadas sincronizan posteriormente.
+ */
+export function allocateOfflineStationCorrelative(params: {
+  stationName?: string | null;
+  docType?: string | null;
+  codEstableMH?: string | null;
+  codPuntoVentaMH?: string | null;
+}): string {
+  const est = String(params.codEstableMH || 'M001').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6) || 'M001';
+  const rawPv = String(params.codPuntoVentaMH || params.stationName || 'P001')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 8) || 'P001';
+  const doc = String(params.docType || 'FCF').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6) || 'FCF';
+
+  let nextSeq = Date.now() % 1000000;
+  if (typeof window !== 'undefined') {
+    const seqKey = `${OFFLINE_SEQ_PREFIX}${est}_${rawPv}`;
+    try {
+      const prev = Number(localStorage.getItem(seqKey) || '0');
+      nextSeq = Number.isFinite(prev) && prev > 0 ? prev + 1 : 1;
+      localStorage.setItem(seqKey, String(nextSeq));
+    } catch {
+      // fallback timestamp seq
+    }
+  }
+  return `OFF-${doc}-${est}-${rawPv}-${String(nextSeq).padStart(6, '0')}`;
+}
 
 /**
  * Guarda el catálogo de productos, existencias por bodega y ubicaciones/pasillos
@@ -214,8 +259,17 @@ export function getOfflineSalesQueue(): OfflineSaleRecord[] {
  */
 export function enqueueOfflineSale(sale: Omit<OfflineSaleRecord, 'localId' | 'status' | 'createdAt'>): OfflineSaleRecord {
   const queue = getOfflineSalesQueue();
+  const safeCorrelative =
+    sale.correlative && !/^OFFLINE-?\d*$/i.test(sale.correlative.trim())
+      ? sale.correlative.trim()
+      : allocateOfflineStationCorrelative({
+          stationName: sale.stationName,
+          docType: sale.docType,
+        });
   const localRecord: OfflineSaleRecord = {
     ...sale,
+    correlative: safeCorrelative,
+    codigoGeneracion: sale.codigoGeneracion || generateOfflineUuidV4(),
     localId: `offline-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
     status: 'PENDING_SYNC',
     createdAt: new Date().toISOString()
@@ -248,6 +302,23 @@ export async function syncOfflineSalesQueue(): Promise<{ synced: number; remaini
 
   for (const sale of pending) {
     try {
+      // 0. Deduplicación previa: evitar duplicar ventas si un corte de red ocurrió tras el INSERT
+      const { data: existingSale } = await supabase
+        .from('sales')
+        .select('id')
+        .eq('correlative', sale.correlative)
+        .eq('station_name', sale.stationName || '')
+        .maybeSingle();
+
+      if (existingSale?.id) {
+        const idxDup = updatedQueue.findIndex((q) => q.localId === sale.localId);
+        if (idxDup !== -1) {
+          updatedQueue[idxDup].status = 'SYNCED';
+        }
+        syncedCount++;
+        continue;
+      }
+
       // 1. Insertar en public.sales
       const insertPayload: any = {
         correlative: sale.correlative,

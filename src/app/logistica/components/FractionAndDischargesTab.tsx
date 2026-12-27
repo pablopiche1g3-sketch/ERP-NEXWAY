@@ -67,6 +67,7 @@ import {
   loadExplicitInternalSupplySkus,
   setSkuInternalSupply,
 } from '@/lib/internal-supplies';
+import { postDoubleEntryJournal } from '@/lib/accounting-journal';
 import VisualProductionMixer from './VisualProductionMixer';
 
 export interface SpecialDischargeRecord {
@@ -1534,7 +1535,7 @@ export default function FractionAndDischargesTab({
         }
       }
 
-      // 4. Si hubo merma, registrar asiento en Kardex
+      // 4. Si hubo merma, registrar asiento en Kardex y partida contable de gasto
       if (calculatedWasteUnits > 0) {
         try {
           await supabase.from('kardex').insert({
@@ -1547,8 +1548,20 @@ export default function FractionAndDischargesTab({
             balance: newWhSourceStock,
             unit_cost: unitCostResulting
           });
+          const wasteCost = Number((calculatedWasteUnits * (Number(unitCostResulting) || Number(selectedSourceProduct.cost) || 0)).toFixed(2));
+          if (wasteCost > 0) {
+            await postDoubleEntryJournal({
+              description: `Merma en Fraccionamiento [${docRef}] · ${selectedSourceProduct.sku} (${calculatedWasteUnits} u.)`,
+              amount: wasteCost,
+              type: 'Egreso',
+              lines: [
+                { account_code: '5205', account_name: 'Pérdidas y Mermas de Inventario', debit: wasteCost, credit: 0 },
+                { account_code: '1105', account_name: 'Inventarios de Mercadería', debit: 0, credit: wasteCost },
+              ],
+            });
+          }
         } catch (kMermaErr) {
-          console.warn('Kardex insert merma warning:', kMermaErr);
+          console.warn('Kardex/Contabilidad merma warning:', kMermaErr);
         }
       }
 
@@ -1667,7 +1680,7 @@ export default function FractionAndDischargesTab({
         await supabase.from('inventory').update({ quantity: newGlobalStock }).eq('sku', selectedProd.sku);
       } catch (e2) {}
 
-      // Kardex
+      // Kardex y Partida Contable de Gasto por Salida Especial
       try {
         await supabase.from('kardex').insert({
           sku: selectedProd.sku,
@@ -1679,6 +1692,24 @@ export default function FractionAndDischargesTab({
           balance: newWhStock,
           unit_cost: selectedProd.cost || 0
         });
+        const dischargeCost = Number((qty * (Number(selectedProd.cost) || 0)).toFixed(2));
+        if (dischargeCost > 0) {
+          const debitAcc =
+            dischargeType === 'MUESTRA'
+              ? { code: '5204', name: 'Gastos de Ventas y Muestras Comerciales' }
+              : dischargeType === 'USO_INTERNO'
+              ? { code: '5201', name: 'Gastos de Administración y Consumo Interno' }
+              : { code: '5205', name: 'Pérdidas, Mermas y Ajustes de Inventario' };
+          await postDoubleEntryJournal({
+            description: `Salida ${dischargeType} [${docRef}] · ${selectedProd.sku} (${qty} u.) — ${dischargeReason}`,
+            amount: dischargeCost,
+            type: 'Egreso',
+            lines: [
+              { account_code: debitAcc.code, account_name: debitAcc.name, debit: dischargeCost, credit: 0 },
+              { account_code: '1105', account_name: 'Inventarios de Mercadería', debit: 0, credit: dischargeCost },
+            ],
+          });
+        }
       } catch (e3) {}
 
       // Historial

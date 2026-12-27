@@ -99,6 +99,12 @@ import {
   type AccountGroup,
   type AccountingAccount,
 } from '@/lib/accounting-catalog';
+import {
+  DEFAULT_COST_CENTERS,
+  loadCostCenters,
+  saveCostCenters,
+  type CostCenterRecord,
+} from '@/lib/cost-centers';
 
 const DEFAULT_CATALOG = DEFAULT_SV_ACCOUNTING_CATALOG;
 
@@ -132,7 +138,10 @@ export default function AccountingPage() {
   const [instPurchases, setInstPurchases] = useState<any[]>([]);
   const [instProjects, setInstProjects] = useState<any[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
-  const [costCenters, setCostCenters] = useState<any[]>([]);
+  const [costCenters, setCostCenters] = useState<CostCenterRecord[]>(DEFAULT_COST_CENTERS);
+  const [newCcCode, setNewCcCode] = useState('');
+  const [newCcName, setNewCcName] = useState('');
+  const [newCcDept, setNewCcDept] = useState('');
   const [catalogAccounts, setCatalogAccounts] = useState<AccountingAccount[]>(DEFAULT_SV_ACCOUNTING_CATALOG);
   const [newAccCode, setNewAccCode] = useState('');
   const [newAccName, setNewAccName] = useState('');
@@ -354,7 +363,8 @@ export default function AccountingPage() {
       );
 
       setBranches(bRes.data || []);
-      setCostCenters([]);
+      const loadedCenters = await loadCostCenters();
+      setCostCenters(loadedCenters);
 
     } catch (err: any) {
       console.error('Error al cargar datos contables de Supabase:', err);
@@ -2392,7 +2402,8 @@ export default function AccountingPage() {
                 initialAccountCode={selectedLedgerAccount}
               />
             ) : (
-              // CATÁLOGO DE CUENTAS EDITABLE (NIIF PYMES)
+              <div className="space-y-4">
+              {/* CATÁLOGO DE CUENTAS EDITABLE (NIIF PYMES) */}
               <Card className="bg-card border-border shadow-sm rounded-2xl p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -2516,6 +2527,97 @@ export default function AccountingPage() {
                   </Table>
                 </div>
               </Card>
+
+              {/* CENTROS DE COSTO TRANSVERSALES */}
+              <Card className="bg-card border-border shadow-sm overflow-hidden">
+                <div className="p-4 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-muted/20">
+                  <div>
+                    <h3 className="font-bold text-foreground text-sm">Centros de Costo</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Clasifica partidas contables, gastos y operaciones por área o unidad de negocio.
+                    </p>
+                  </div>
+                  <Badge variant="outline" className="text-[11px] font-mono">
+                    {costCenters.filter((c) => c.active).length} activos
+                  </Badge>
+                </div>
+                <div className="p-4 border-b border-border grid grid-cols-1 sm:grid-cols-4 gap-2">
+                  <Input
+                    value={newCcCode}
+                    onChange={(e) => setNewCcCode(e.target.value.toUpperCase())}
+                    placeholder="Código (ej. CC-06)"
+                    className="h-9 text-xs font-mono"
+                  />
+                  <Input
+                    value={newCcName}
+                    onChange={(e) => setNewCcName(e.target.value)}
+                    placeholder="Nombre del Centro de Costo"
+                    className="h-9 text-xs"
+                  />
+                  <Input
+                    value={newCcDept}
+                    onChange={(e) => setNewCcDept(e.target.value)}
+                    placeholder="Departamento (ej. Comercial)"
+                    className="h-9 text-xs"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={async () => {
+                      const code = newCcCode.trim();
+                      const name = newCcName.trim();
+                      if (!code || !name) return;
+                      const next: CostCenterRecord[] = [
+                        ...costCenters,
+                        {
+                          id: `cc-${Date.now()}`,
+                          code,
+                          name,
+                          department: newCcDept.trim() || 'General',
+                          active: true,
+                        },
+                      ];
+                      const res = await saveCostCenters(next);
+                      if (res.ok) {
+                        setCostCenters(next);
+                        setNewCcCode('');
+                        setNewCcName('');
+                        setNewCcDept('');
+                        toast({ title: 'Centro de costo guardado', description: `${code} · ${name}` });
+                      }
+                    }}
+                    className="h-9 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold gap-1.5"
+                  >
+                    <Plus size={13} /> Agregar Centro
+                  </Button>
+                </div>
+                <div className="p-3 flex flex-wrap gap-2">
+                  {costCenters.map((cc) => (
+                    <div
+                      key={cc.id}
+                      className={`px-3 py-2 rounded-xl border text-xs flex items-center gap-2 ${
+                        cc.active ? 'bg-muted/30 border-border' : 'bg-muted/10 border-border/50 opacity-50'
+                      }`}
+                    >
+                      <span className="font-mono font-black text-indigo-600 dark:text-indigo-400">{cc.code}</span>
+                      <span className="font-bold text-foreground">{cc.name}</span>
+                      <span className="text-[10px] text-muted-foreground">({cc.department})</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const next = costCenters.map((c) => (c.id === cc.id ? { ...c, active: !c.active } : c));
+                          const res = await saveCostCenters(next);
+                          if (res.ok) setCostCenters(next);
+                        }}
+                        className="text-[10px] font-bold px-2 py-0.5 rounded-full border border-border hover:bg-muted"
+                      >
+                        {cc.active ? 'Activo' : 'Inactivo'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+              </div>
             )}
           </TabsContent>
 

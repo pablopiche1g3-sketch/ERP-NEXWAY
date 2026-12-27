@@ -4,6 +4,7 @@ import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'reac
 import dynamic from 'next/dynamic';
 import { useSearchParams } from 'next/navigation';
 import {
+  Award,
   Banknote,
   BarChart3,
   Calculator,
@@ -26,6 +27,8 @@ import OrgAndBenefitsSvTab from './components/OrgAndBenefitsSvTab';
 import AttendanceAndOvertimeTab from './components/AttendanceAndOvertimeTab';
 import SeveranceCalculatorTab from './components/SeveranceCalculatorTab';
 import HrExecutiveAnalyticsTab from './components/HrExecutiveAnalyticsTab';
+import HrTalentAndVacationsTab from './components/HrTalentAndVacationsTab';
+import HrLegalParamsDialog from './components/HrLegalParamsDialog';
 
 const PayrollTab = dynamic(() => import('@/app/finanzas/components/PayrollTab'), {
   ssr: false,
@@ -157,6 +160,12 @@ function RrhhContent() {
                 <Calculator size={13} /> Liquidaciones
               </TabsTrigger>
               <TabsTrigger
+                value="talento"
+                className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-amber-600 data-[state=active]:text-white"
+              >
+                <Award size={13} /> Talento y Vacaciones
+              </TabsTrigger>
+              <TabsTrigger
                 value="ejecutivo"
                 className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-sky-600 data-[state=active]:text-white"
               >
@@ -164,6 +173,7 @@ function RrhhContent() {
               </TabsTrigger>
             </TabsList>
 
+            <HrLegalParamsDialog />
             <ModuleManualButton moduleKey="rrhh" />
             <ModeToggle />
           </div>
@@ -197,6 +207,10 @@ function RrhhContent() {
 
         <TabsContent value="liquidaciones" className="m-0 outline-none">
           <SeveranceCalculatorTab employees={employees} />
+        </TabsContent>
+
+        <TabsContent value="talento" className="m-0 outline-none">
+          <HrTalentAndVacationsTab employees={employees} />
         </TabsContent>
 
         <TabsContent value="ejecutivo" className="m-0 outline-none">
