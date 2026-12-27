@@ -237,13 +237,15 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // 3) Verificar PIN maestro de crédito/autorización (hasheado en system_config)
+  // 3) Verificar PIN maestro de crédito/autorización (solo si está configurado en system_config; sin PIN fijo por defecto)
   const storedMaster =
     masterRow?.value?.managerPinHash ||
     masterRow?.value?.managerPin ||
-    DEFAULT_LEGACY_MASTER_PIN;
+    '';
 
-  const masterCheck = verifyHashedOrLegacyPin(inputPin, String(storedMaster));
+  const masterCheck = storedMaster
+    ? verifyHashedOrLegacyPin(inputPin, String(storedMaster))
+    : { match: false, needsUpgrade: false };
   if (masterCheck.match) {
     if (masterCheck.needsUpgrade) {
       try {

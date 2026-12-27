@@ -317,7 +317,7 @@ export async function POST(request: NextRequest) {
 
     const targetRoleLower = String(role || '').toLowerCase().trim();
     // Impedir que un ENCARGADO no-Admin escale a sí mismo o a otro a ADMIN
-    if (!auth.ctx.isAdmin && ['admin', 'administrador', 'gerencia', 'gerente', 'superadmin'].includes(targetRoleLower)) {
+    if (!auth.ctx.isAdmin && ['admin', 'administrador', 'gerencia', 'gerente', 'superadmin', 'super_admin'].includes(targetRoleLower)) {
       return NextResponse.json(
         { error: 'Solo un Administrador puede asignar roles de nivel Administrador o Gerencia.' },
         { status: 403 }

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireServerAuth } from '@/lib/security/server-rbac';
 import {
   DEFAULT_HACIENDA_SANDBOX_URL,
   buildOfficialDteJson,
@@ -11,6 +12,8 @@ import { simulateOfficialMhTransmission } from '@/lib/dte/internal-simulator';
 export const runtime = 'nodejs';
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerAuth(req);
+  if (!auth.ok) return auth.response;
   try {
     const body = await req.json().catch(() => ({}));
     const payloadType: 'dte' | 'invalidation' | 'contingency' =

@@ -1533,11 +1533,9 @@ export default function PurchasesTab({
       return;
     }
 
-    // REGLA DE RIGOR ("Cero Pedidos Verbales"): exigir OC Formal, OC Rápida vinculada o excepción autorizada con PIN
-    const hasQuickOrderRef = Boolean(
-      linkedQuickOrderCode || (pedidoId && /^(OC|NEXBOT|PO)-/i.test(pedidoId.trim()))
-    );
-    if (status === 'CERRADA' && !editingPurchaseId && !linkedFormalPo && !hasQuickOrderRef && !noPoOverrideAuth) {
+    // REGLA DE RIGOR ("Cero Pedidos Verbales"): exigir OC Formal aprobada o excepción autorizada con PIN (sin bypass por texto OC-)
+    const hasQuickOrderRef = Boolean(linkedQuickOrderCode);
+    if (status === 'CERRADA' && !linkedFormalPo && !hasQuickOrderRef && !noPoOverrideAuth) {
       toast({
         variant: 'destructive',
         title: 'Orden de Compra Obligatoria (De Rigor)',

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireServerRole } from '@/lib/security/server-rbac';
 import {
   DEFAULT_HACIENDA_SANDBOX_URL,
 } from '@/lib/hacienda-sandbox';
@@ -20,7 +21,9 @@ import { encryptSecret, isDedicatedVaultKeyConfigured } from '@/lib/dte/vault-cr
 
 export const runtime = 'nodejs';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const auth = await requireServerRole(req, ['ADMIN', 'ENCARGADO']);
+  if (!auth.ok) return auth.response;
   try {
     const store = await loadTenantsStoreServer();
     return NextResponse.json({
@@ -39,6 +42,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerRole(req, ['ADMIN']);
+  if (!auth.ok) return auth.response;
   try {
     const body = await req.json().catch(() => ({}));
     const action = (body?.action || 'upsert_tenant').toString();

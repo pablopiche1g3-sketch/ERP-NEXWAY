@@ -323,7 +323,7 @@ export async function verifyInternalAuthPinServer(
   const masterPin = (
     cfgMap.get('credit_override_settings')?.managerPinHash ||
     cfgMap.get('credit_override_settings')?.managerPin ||
-    '2026'
+    ''
   ).toString().trim();
 
   // 1. Verificar PIN personal del usuario que solicita (con hash scrypt + migración segura)

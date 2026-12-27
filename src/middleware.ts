@@ -75,7 +75,10 @@ export async function middleware(request: NextRequest) {
   }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+  const supabaseAnonKey =
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    '';
   if (!supabaseUrl || !supabaseAnonKey) {
     return NextResponse.next();
   }
@@ -88,10 +91,11 @@ export async function middleware(request: NextRequest) {
     },
   });
 
-  // Si una llamada a /api/* trae Authorization: Bearer explícito, el Route Handler lo valida con requireServerAuth
-  const hasBearerHeader = (request.headers.get('authorization') || '')
-    .toLowerCase()
-    .startsWith('bearer ');
+  // Si una llamada a /api/* trae Authorization: Bearer explícito, validamos realmente el JWT en Supabase
+  const authHeader = request.headers.get('authorization') || '';
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
 
   const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
     cookieOptions: {
@@ -124,15 +128,21 @@ export async function middleware(request: NextRequest) {
     },
   });
 
-  const {
+  let {
     data: { user },
   } = await supabase.auth.getUser();
+
+  if (!user && bearerToken && pathname.startsWith('/api/')) {
+    const bearerRes = await supabase.auth.getUser(bearerToken);
+    if (bearerRes.data?.user) {
+      user = bearerRes.data.user;
+    }
+  }
 
   const isPublicPage = PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(p + '/'));
 
   if (!user) {
     if (pathname.startsWith('/api/')) {
-      if (hasBearerHeader) return response;
       return NextResponse.json(
         { ok: false, error: 'Sesión requerida. Inicia sesión nuevamente.' },
         { status: 401 }

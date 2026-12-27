@@ -134,13 +134,13 @@ export async function sendEmailAccountStatement(
   const subject = `Estado de Cuenta (${input.mode === 'DESGLOSADO' ? 'Auxiliar Detallado' : 'Saldos y Antigüedad'}) - ${input.customerName} - ${branding.companyName}`;
 
   try {
-    const res = await fetch('/api/gmail/send', {
+    const res = await fetch('/api/mail/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         to: input.toEmail.trim(),
         subject,
-        message: html,
+        html,
       }),
     });
 
@@ -149,11 +149,11 @@ export async function sendEmailAccountStatement(
         module: 'FINANZAS',
         action: 'ENVIO_ESTADO_CUENTA_EMAIL',
         entity: input.customerName,
-        summary: `Envió Estado de Cuenta (${input.mode}) por Gmail a ${input.toEmail.trim()}.`,
+        summary: `Envió Estado de Cuenta (${input.mode}) por Correo Unificado a ${input.toEmail.trim()}.`,
         userEmail: input.senderEmail,
         severity: 'INFO',
       });
-      return { ok: true, via: 'gmail' };
+      return { ok: true, via: 'email' as any };
     }
   } catch {
     // Fallback a mailto

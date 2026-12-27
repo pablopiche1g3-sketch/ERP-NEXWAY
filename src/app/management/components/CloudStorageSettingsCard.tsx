@@ -11,8 +11,10 @@ import {
   RefreshCw,
   Save,
   Server,
-  AlertCircle
+  AlertCircle,
+  Download
 } from 'lucide-react';
+import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -43,6 +45,80 @@ export default function CloudStorageSettingsCard() {
   const [config, setConfig] = useState<CloudStorageConfig>(DEFAULT_CLOUD_STORAGE_CONFIG);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [exportingBackup, setExportingBackup] = useState(false);
+
+  const handleDownloadFullJsonBackup = async () => {
+    setExportingBackup(true);
+    try {
+      const [
+        branches,
+        warehouses,
+        inventory,
+        inventory_stock,
+        customers,
+        suppliers,
+        sales,
+        purchases,
+        journal,
+      ] = await Promise.all([
+        fetchAllSupabaseRows('branches', '*'),
+        fetchAllSupabaseRows('warehouses', '*'),
+        fetchAllSupabaseRows('inventory', '*'),
+        fetchAllSupabaseRows('inventory_stock', '*'),
+        fetchAllSupabaseRows('customers', '*'),
+        fetchAllSupabaseRows('suppliers', '*'),
+        fetchAllSupabaseRows('sales', '*'),
+        fetchAllSupabaseRows('purchases', '*'),
+        fetchAllSupabaseRows('journal', '*'),
+      ]);
+
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        schema: 'erp-nexway-backup-v1',
+        counts: {
+          branches: branches.length,
+          warehouses: warehouses.length,
+          inventory: inventory.length,
+          inventory_stock: inventory_stock.length,
+          customers: customers.length,
+          suppliers: suppliers.length,
+          sales: sales.length,
+          purchases: purchases.length,
+          journal: journal.length,
+        },
+        data: {
+          branches,
+          warehouses,
+          inventory,
+          inventory_stock,
+          customers,
+          suppliers,
+          sales,
+          purchases,
+          journal,
+        },
+      };
+
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ERP_NEXWAY_Respaldo_Completo_${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+
+      toast({
+        title: 'Respaldo completo descargado ✓',
+        description: `${inventory.length} productos, ${sales.length} ventas, ${purchases.length} compras y ${journal.length} partidas exportadas.`,
+      });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Error generando respaldo', description: err?.message });
+    } finally {
+      setExportingBackup(false);
+    }
+  };
   const [testingPython, setTestingPython] = useState(false);
   const [pythonHealth, setPythonHealth] = useState<'idle' | 'online' | 'offline'>('idle');
 
@@ -256,6 +332,26 @@ export default function CloudStorageSettingsCard() {
                 </div>
               </div>
             )}
+
+            {/* Respaldo Plano Descargable Completo (JSON) */}
+            <div className="rounded-xl bg-emerald-500/[0.06] border border-emerald-500/25 p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-black text-foreground">Respaldo Plano Completo de Base de Datos (.JSON)</div>
+                <p className="text-[10.5px] text-muted-foreground">
+                  Descarga una copia portátil con sucursales, bodegas, inventario, existencias, clientes, proveedores, ventas, compras y libro diario.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                disabled={exportingBackup}
+                onClick={handleDownloadFullJsonBackup}
+                className="h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black gap-1.5"
+              >
+                {exportingBackup ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                Descargar Respaldo (.json)
+              </Button>
+            </div>
 
             {/* Microservicio Python PDF DTE (Avanzado / Opcional) */}
             <details className="rounded-xl bg-muted/20 border border-border overflow-hidden">

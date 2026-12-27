@@ -69,14 +69,15 @@ function ComprasContent() {
   const [pendingFormalPo, setPendingFormalPo] = useState<FormalPurchaseOrder | null>(null);
 
   useEffect(() => {
-    if (queryTab) setActiveTab(queryTab);
+    if (queryTab) {
+      setActiveTab(queryTab === 'ordenes' ? 'circuito' : queryTab);
+    }
   }, [queryTab]);
 
   useEffect(() => {
     const allowedMap: Record<string, boolean> = {
       circuito: showOrdenes,
       registro: showRegistro,
-      ordenes: showOrdenes,
       gmail: showBandeja,
       especiales: true,
     };

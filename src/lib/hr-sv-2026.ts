@@ -4,6 +4,7 @@ import { calculateElSalvadorStatutory, type PayrollFrequency } from '@/lib/payro
 
 export const HR_EMPLOYEES_DIRECTORY_KEY = 'hr_employees_directory';
 export const PAYROLL_HR_REGISTRY_KEY = 'payroll_hr_registry';
+export const HR_LEGAL_PARAMS_CONFIG_KEY = 'hr_legal_params_sv';
 export const HR_UPDATED_EVENT = 'nexway:hr-updated';
 
 /**
@@ -812,6 +813,44 @@ export async function saveHrOvertimeAndLeaves(
   const { error } = await supabase
     .from('system_config')
     .upsert({ key: HR_OVERTIME_LEAVES_KEY, value: list.slice(0, 1000) }, { onConflict: 'key' });
+  if (error) return { ok: false, error: error.message };
+  notifyHrUpdated();
+  return { ok: true };
+}
+
+/**
+ * Carga parámetros legales laborales SV editables desde system_config('hr_legal_params_sv')
+ * con respaldo automático a SV_2026_LEGAL_PARAMS.
+ */
+export async function loadEditableHrLegalParams(): Promise<typeof SV_2026_LEGAL_PARAMS> {
+  try {
+    const { data } = await supabase
+      .from('system_config')
+      .select('value')
+      .eq('key', HR_LEGAL_PARAMS_CONFIG_KEY)
+      .maybeSingle();
+    if (data?.value && typeof data.value === 'object') {
+      return {
+        ...SV_2026_LEGAL_PARAMS,
+        ...(data.value as any),
+        minimumWages: {
+          ...SV_2026_LEGAL_PARAMS.minimumWages,
+          ...((data.value as any).minimumWages || {}),
+        },
+      };
+    }
+  } catch {
+    // fallback
+  }
+  return SV_2026_LEGAL_PARAMS;
+}
+
+export async function saveEditableHrLegalParams(
+  overrides: Partial<Record<string, any>>
+): Promise<{ ok: boolean; error?: string }> {
+  const { error } = await supabase
+    .from('system_config')
+    .upsert({ key: HR_LEGAL_PARAMS_CONFIG_KEY, value: overrides }, { onConflict: 'key' });
   if (error) return { ok: false, error: error.message };
   notifyHrUpdated();
   return { ok: true };

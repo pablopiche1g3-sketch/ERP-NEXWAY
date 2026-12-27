@@ -68,11 +68,11 @@ export async function postDoubleEntryJournal(params: PostDoubleEntryParams) {
         const { data: closedCfg } = await supabase
           .from('system_config')
           .select('value')
-          .eq('key', 'closed_accounting_periods')
+          .eq('key', 'accounting_closed_periods')
           .maybeSingle();
         const closedMap =
           closedCfg?.value && typeof closedCfg.value === 'object' ? (closedCfg.value as Record<string, any>) : {};
-        if (closedMap[periodKey]?.closed) {
+        if (Boolean(closedMap[periodKey])) {
           return {
             success: false,
             error: new Error(`El período contable ${periodKey} está cerrado y bloqueado contra nuevos asientos.`),

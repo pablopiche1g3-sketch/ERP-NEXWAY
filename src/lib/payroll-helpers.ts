@@ -323,7 +323,11 @@ export async function postPayrollAccountingEntry(params: {
   }
 
   const { error: lErr } = await supabase.from('journal_lines').insert(lines);
-  if (lErr) throw lErr;
+  if (lErr) {
+    // Rollback atómico de la cabecera de diario para no dejar partidas huérfanas
+    await supabase.from('journal').delete().eq('id', insertedJ.id);
+    throw lErr;
+  }
 
   return String(insertedJ.id);
 }

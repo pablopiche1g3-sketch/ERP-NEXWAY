@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireServerRole } from '@/lib/security/server-rbac';
 import { getActiveTenantAndSecretsServer } from '@/lib/dte/tenant-store';
 import { runPreFlightDiagnostics } from '@/lib/dte/mh-client';
 import { DteVaultEnv, resolveVaultEnvForMode } from '@/lib/dte/tenant-types';
@@ -6,6 +7,8 @@ import { DteVaultEnv, resolveVaultEnvForMode } from '@/lib/dte/tenant-types';
 export const runtime = 'nodejs';
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerRole(req, ['ADMIN']);
+  if (!auth.ok) return auth.response;
   try {
     const body = await req.json().catch(() => ({}));
     const { tenant, secrets } = await getActiveTenantAndSecretsServer(body?.tenantId);

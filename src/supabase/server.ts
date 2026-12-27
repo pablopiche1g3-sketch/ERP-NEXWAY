@@ -8,11 +8,14 @@ export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 12; // 12 horas de expiración 
 export const HTTP_ONLY_SESSION_COOKIE = 'nexway_srv_auth';
 
 function getSessionSigningSecret(): string {
-  return (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    'nexway-erp-http-only-session-secret'
-  );
+  const secret =
+    process.env.SESSION_SIGNING_SECRET?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    '';
+  if (!secret) {
+    throw new Error('Falta configurar SESSION_SIGNING_SECRET o SUPABASE_SERVICE_ROLE_KEY en el servidor.');
+  }
+  return secret;
 }
 
 export interface SignedHttpSessionPayload {
@@ -101,7 +104,10 @@ export function clearHttpOnlySessionCookie(res: NextResponse, secureOverride?: b
  */
 export async function createSupabaseServerClient() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+  const supabaseAnonKey =
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    '';
   const cookieStore = await cookies();
   const isProd = process.env.NODE_ENV === 'production';
 

@@ -310,7 +310,8 @@ export async function syncOfflineSalesQueue(): Promise<{ synced: number; remaini
               .maybeSingle();
 
             const currentStock = stockRow ? Number(stockRow.quantity || 0) : 0;
-            const newStock = currentStock - qty;
+            const hasConflict = currentStock < qty;
+            const newStock = Math.max(0, Number((currentStock - qty).toFixed(4)));
 
             await supabase
               .from('inventory_stock')
@@ -322,11 +323,13 @@ export async function syncOfflineSalesQueue(): Promise<{ synced: number; remaini
 
             await supabase.from('kardex').insert({
               sku: item.sku,
-              movement_type: 'FACTURA_OFFLINE',
+              movement_type: hasConflict ? 'CONFLICTO_OFFLINE_STOCK' : 'FACTURA_OFFLINE',
               location: sale.warehouseName || 'Bodega',
-              document_ref: `${sale.docType}-${sale.correlative}`,
+              document_ref: hasConflict
+                ? `${sale.docType}-${sale.correlative} (FALTANTE ${(qty - currentStock).toFixed(2)})`
+                : `${sale.docType}-${sale.correlative}`,
               qty_in: 0,
-              qty_out: qty,
+              qty_out: Math.min(currentStock, qty),
               balance: newStock,
               unit_cost: item.price
             });

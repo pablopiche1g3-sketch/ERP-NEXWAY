@@ -16,7 +16,12 @@ function getMasterKey(): Buffer {
   const raw =
     process.env.DTE_VAULT_SECRET?.trim() ||
     process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
-    `${process.env.NEXT_PUBLIC_SUPABASE_URL || 'nexway-local'}::nexway-dte-vault-v2`;
+    '';
+  if (!raw) {
+    throw new Error(
+      'Falta configurar DTE_VAULT_SECRET (o SUPABASE_SERVICE_ROLE_KEY) en el servidor para operar la bóveda fiscal.'
+    );
+  }
   return crypto.createHash('sha256').update(raw, 'utf8').digest();
 }
 

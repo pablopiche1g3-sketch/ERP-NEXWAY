@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireServerAuth } from '@/lib/security/server-rbac';
 import {
   DEFAULT_HACIENDA_SANDBOX_URL,
   buildNumeroControl,
@@ -34,6 +35,8 @@ function getSvDateTime() {
 }
 
 export async function GET(req: NextRequest) {
+  const auth = await requireServerAuth(req);
+  if (!auth.ok) return auth.response;
   try {
     const url = new URL(req.url);
     const baseUrl = (url.searchParams.get('baseUrl') || DEFAULT_HACIENDA_SANDBOX_URL)
@@ -55,6 +58,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerAuth(req);
+  if (!auth.ok) return auth.response;
   try {
     const body = await req.json().catch(() => ({}));
     const baseUrl = (body?.baseUrl || DEFAULT_HACIENDA_SANDBOX_URL)

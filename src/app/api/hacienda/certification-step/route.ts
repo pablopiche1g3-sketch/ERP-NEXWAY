@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireServerRole } from '@/lib/security/server-rbac';
 import { DEFAULT_HACIENDA_SANDBOX_URL } from '@/lib/hacienda-sandbox';
 import { getActiveTenantAndSecretsServer } from '@/lib/dte/tenant-store';
 import { transmitOfficialDocument } from '@/lib/dte/mh-client';
@@ -42,6 +43,8 @@ async function transmitSimulatorStep(
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerRole(req, ['ADMIN']);
+  if (!auth.ok) return auth.response;
   try {
     const body = await req.json().catch(() => ({}));
     const stepType = body?.stepType as CertStepType;
