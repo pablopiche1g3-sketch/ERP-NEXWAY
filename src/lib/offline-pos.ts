@@ -1,5 +1,6 @@
 import { supabase } from '@/supabase/client';
 import { postDoubleEntryJournal } from './accounting-journal';
+import { logAuditEvent } from './audit-trail';
 
 export interface OfflineSaleItem {
   id: string;
@@ -404,6 +405,48 @@ export async function syncOfflineSalesQueue(): Promise<{ synced: number; remaini
               balance: newStock,
               unit_cost: item.price
             });
+
+            if (hasConflict) {
+              const shortage = Number((qty - currentStock).toFixed(4));
+              try {
+                const { data: cfgRow } = await supabase
+                  .from('system_config')
+                  .select('value')
+                  .eq('key', 'offline_stock_conflicts')
+                  .maybeSingle();
+                const prevList = Array.isArray(cfgRow?.value) ? cfgRow.value : [];
+                const conflictRecord = {
+                  id: `offc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  correlative: sale.correlative,
+                  stationName: sale.stationName || 'Caja Offline',
+                  warehouseId: sale.warehouseId,
+                  warehouseName: sale.warehouseName || 'Bodega',
+                  sku: item.sku,
+                  itemName: item.name,
+                  soldQty: qty,
+                  availableBeforeSync: currentStock,
+                  shortageQty: shortage,
+                  status: 'PENDIENTE_REVISION',
+                  detectedAt: new Date().toISOString(),
+                };
+                await supabase
+                  .from('system_config')
+                  .upsert({ key: 'offline_stock_conflicts', value: [conflictRecord, ...prevList].slice(0, 300) }, { onConflict: 'key' });
+                void logAuditEvent({
+                  module: 'INVENTARIO',
+                  action: 'CONFLICTO_OFFLINE_STOCK',
+                  entity: `${sale.correlative} / ${item.sku}`,
+                  summary: `Venta offline en ${sale.stationName || 'Caja'} vendió ${qty} u. de ${item.sku} con solo ${currentStock} u. disponibles (faltante: ${shortage} u.).`,
+                  userEmail: sale.sellerEmail || 'POS Offline',
+                  severity: 'WARNING',
+                  warehouseId: sale.warehouseId,
+                  warehouseName: sale.warehouseName,
+                  metadata: conflictRecord,
+                });
+              } catch {
+                // non-blocking
+              }
+            }
           } catch (kErr) {
             console.warn('Error en kardex de venta sincronizada:', kErr);
           }

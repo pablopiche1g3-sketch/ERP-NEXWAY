@@ -154,7 +154,7 @@ function LogisticaContent() {
                 value="kardex-valued"
                 className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
               >
-                <BarChart3 size={14} /> {canSeeCostsAndPrices ? '6. Kardex Valorizado FIFO' : '6. Kardex de Existencias'}
+                <BarChart3 size={14} /> {canSeeCostsAndPrices ? '6. Kardex Valorizado' : '6. Kardex de Existencias'}
               </TabsTrigger>
             )}
             {canTab('hoja-pedido') && (

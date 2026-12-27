@@ -211,7 +211,7 @@ async function resolveQuedanAccountingEntry(q: QuedanRecord): Promise<{
   }
 
   autoRows.push({
-    accountCode: '1104',
+    accountCode: '1105',
     accountName: 'Inventario / Compra de Materiales y Suministros',
     concept: conceptBase,
     debit: netBase,
@@ -220,7 +220,7 @@ async function resolveQuedanAccountingEntry(q: QuedanRecord): Promise<{
 
   if (ivaAmount > 0) {
     autoRows.push({
-      accountCode: '1105',
+      accountCode: '1104',
       accountName: 'IVA Crédito Fiscal (13%)',
       concept: conceptBase,
       debit: ivaAmount,

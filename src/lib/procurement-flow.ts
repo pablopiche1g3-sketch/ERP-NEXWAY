@@ -957,6 +957,17 @@ export async function approvePurchaseOrderWithPin(
     return { ok: false, error: 'PIN de seguridad inválido. Requiere autorización con PIN interno.' };
   }
 
+  // Separación de Funciones (SoD): el creador de la OC no puede auto-aprobarla con su propio PIN
+  const creatorClean = String(po.created_by || '').trim().toLowerCase();
+  const approverEmailClean = String(pinRes.authorizedByEmail || '').trim().toLowerCase();
+  const isMasterPin = pinRes.source === 'master_pin';
+  if (!isMasterPin && creatorClean && approverEmailClean && creatorClean === approverEmailClean) {
+    return {
+      ok: false,
+      error: 'Separación de funciones: quien elaboró la Orden de Compra no puede auto-aprobarla. Solicita el PIN de otro Encargado o Gerencia.',
+    };
+  }
+
   const approvedBy = pinRes.authorizedByName || pinRes.authorizedByEmail || operatorEmail || 'Gerencia';
   const approvedAt = new Date().toISOString();
 

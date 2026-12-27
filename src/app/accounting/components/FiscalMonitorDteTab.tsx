@@ -51,9 +51,9 @@ export default function FiscalMonitorDteTab() {
     try {
       const [salesRows, ncRes, ndRes, contCfg] = await Promise.all([
         fetchAllSupabaseRows<any>('sales', 'id, correlative, doc_type, customer_name, total, status, created_at, mh_sello, mh_codigo_generacion, mh_estado'),
-        supabase.from('credit_notes').select('id, correlative, customer_name, total, status, created_at').order('created_at', { ascending: false }).limit(200),
-        supabase.from('debit_notes').select('id, correlative, customer_name, total, status, created_at').order('created_at', { ascending: false }).limit(200),
-        supabase.from('system_config').select('value').eq('key', 'hacienda_contingency_sessions').maybeSingle(),
+        supabase.from('credit_notes').select('id, correlative, customer_name, total, status, created_at, mh_sello, mh_estado').order('created_at', { ascending: false }).limit(200),
+        supabase.from('debit_notes').select('id, correlative, customer_name, total, status, created_at, mh_sello, mh_estado').order('created_at', { ascending: false }).limit(200),
+        supabase.from('system_config').select('value').eq('key', 'dte_contingency_sessions').maybeSingle(),
       ]);
 
       const contingencyCodes = new Set<string>();
@@ -93,6 +93,17 @@ export default function FiscalMonitorDteTab() {
       });
 
       (ncRes.data || []).forEach((n: any) => {
+        const stRaw = String(n.status || '').toUpperCase();
+        const mhEst = String(n.mh_estado || '').toUpperCase();
+        const hasSello = Boolean(n.mh_sello);
+        const status: FiscalDteRow['status'] =
+          stRaw === 'ANULADA' || stRaw === 'CANCELADA'
+            ? 'ANULADO'
+            : mhEst === 'RECHAZADO' || mhEst === 'ERROR'
+            ? 'RECHAZADO'
+            : hasSello || mhEst === 'PROCESADO' || mhEst === 'ACEPTADO'
+            ? 'ACEPTADO'
+            : 'PENDIENTE';
         list.push({
           id: `nc_${n.id}`,
           docType: 'NC (DTE-05)',
@@ -100,11 +111,23 @@ export default function FiscalMonitorDteTab() {
           customerName: n.customer_name || 'Cliente',
           total: Number(n.total || 0),
           date: n.created_at,
-          status: String(n.status || '').toUpperCase() === 'ANULADA' ? 'ANULADO' : 'ACEPTADO',
+          status,
+          sello: n.mh_sello || null,
         });
       });
 
       (ndRes.data || []).forEach((n: any) => {
+        const stRaw = String(n.status || '').toUpperCase();
+        const mhEst = String(n.mh_estado || '').toUpperCase();
+        const hasSello = Boolean(n.mh_sello);
+        const status: FiscalDteRow['status'] =
+          stRaw === 'ANULADA' || stRaw === 'CANCELADA'
+            ? 'ANULADO'
+            : mhEst === 'RECHAZADO' || mhEst === 'ERROR'
+            ? 'RECHAZADO'
+            : hasSello || mhEst === 'PROCESADO' || mhEst === 'ACEPTADO'
+            ? 'ACEPTADO'
+            : 'PENDIENTE';
         list.push({
           id: `nd_${n.id}`,
           docType: 'ND (DTE-06)',
@@ -112,7 +135,8 @@ export default function FiscalMonitorDteTab() {
           customerName: n.customer_name || 'Cliente',
           total: Number(n.total || 0),
           date: n.created_at,
-          status: String(n.status || '').toUpperCase() === 'ANULADA' ? 'ANULADO' : 'ACEPTADO',
+          status,
+          sello: n.mh_sello || null,
         });
       });
 

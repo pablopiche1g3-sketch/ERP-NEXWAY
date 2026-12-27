@@ -228,7 +228,7 @@ export default function AccountingPage() {
         supabase.from('suppliers').select('id, name, nit, nrc'),
         supabase.from('sales').select('*').order('created_at', { ascending: false }).limit(500),
         supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(500),
-        supabase.from('inventory').select('sku, name, category, price'),
+        supabase.from('inventory').select('sku, name, category, price, cost'),
         supabase.from('journal').select('*').order('created_at', { ascending: false }).limit(500),
         supabase.from('journal_lines').select('*').limit(1000),
         supabase.from('branches').select('*'),
@@ -252,7 +252,8 @@ export default function AccountingPage() {
             nit: cust?.nit || s.nit,
             nrc: cust?.nrc || s.nrc,
             paymentMethod: s.payment_method || 'EFECTIVO',
-            branchId: s.branch_id,
+            branchId: s.branch_id || null,
+            branch_id: s.branch_id || null,
             items: s.items || [],
             total: parseFloat(s.total) || 0,
             status: s.status,
@@ -273,6 +274,8 @@ export default function AccountingPage() {
             nrc: supp?.nrc || p.nrc,
             enteredBy: p.entered_by,
             warehouseId: p.warehouse_id,
+            branchId: p.branch_id || null,
+            branch_id: p.branch_id || null,
             items: p.items || [],
             total: parseFloat(p.total) || 0,
             status: p.status,
@@ -289,7 +292,8 @@ export default function AccountingPage() {
           sku: item.sku,
           name: item.name,
           category: item.category,
-          price: parseFloat(item.price) || 0
+          price: parseFloat(item.price) || 0,
+          cost: parseFloat(item.cost) || 0,
         })));
       }
 
@@ -567,21 +571,20 @@ export default function AccountingPage() {
     return stdSales + instSalesSum;
   }, [sales, instSales, selectedChannel]);
 
-  // Suma de gastos/costos filtrada por canal
+  // Suma de gastos/costos filtrada por canal (sin doble conteo de egresos de journal)
   const totalExpensesSimplificado = useMemo(() => {
-    const cashExpenses = expenses?.reduce((acc, e) => acc + (e.amount || 0), 0) || 0;
     const purchaseExpenses = purchases?.filter(p => p.status === 'CERRADA').reduce((acc, p) => acc + (p.total || 0), 0) || 0;
     const instPurchExpenses = instPurchases?.reduce((acc, p) => acc + (p.total || 0), 0) || 0;
     const manualExpenses = journal?.filter(j => j.type === 'Egreso').reduce((acc, j) => acc + (j.amount || 0), 0) || 0;
 
     if (selectedChannel === 'estandar') {
-      return cashExpenses + purchaseExpenses + manualExpenses;
+      return purchaseExpenses + manualExpenses;
     }
     if (selectedChannel === 'institucional') {
       return instPurchExpenses;
     }
-    return cashExpenses + purchaseExpenses + instPurchExpenses + manualExpenses;
-  }, [expenses, purchases, instPurchases, journal, selectedChannel]);
+    return purchaseExpenses + instPurchExpenses + manualExpenses;
+  }, [purchases, instPurchases, journal, selectedChannel]);
 
   const totalManualIncome = useMemo(() => {
     if (selectedChannel === 'institucional') return 0;
@@ -1201,15 +1204,18 @@ export default function AccountingPage() {
     const branchList = branches.length > 0 ? branches : [{ id: '__general', name: 'Sucursal Principal' }];
 
     const rows = branchList.map((b: any) => {
-      const bSales = (sales || []).filter(
-        (s: any) => s.status !== 'CANCELADA' && inPeriod(s.timestamp || s.created_at) && (s.branch_id === b.id || (!s.branch_id && branchList.length === 1))
-      );
-      const bPurchases = (purchases || []).filter(
-        (p: any) => inPeriod(p.timestamp || p.created_at) && (p.branch_id === b.id || (!p.branch_id && branchList.length === 1))
-      );
-      const bJournal = (journal || []).filter(
-        (j: any) => inPeriod(j.timestamp) && (j.branchId === b.id || (!j.branchId && branchList.length === 1))
-      );
+      const bSales = (sales || []).filter((s: any) => {
+        const sBranch = s.branchId || s.branch_id;
+        return s.status !== 'CANCELADA' && inPeriod(s.timestamp || s.created_at) && (sBranch === b.id || (!sBranch && branchList.length === 1));
+      });
+      const bPurchases = (purchases || []).filter((p: any) => {
+        const pBranch = p.branchId || p.branch_id;
+        return inPeriod(p.timestamp || p.created_at) && (pBranch === b.id || (!pBranch && branchList.length === 1));
+      });
+      const bJournal = (journal || []).filter((j: any) => {
+        const jBranch = j.branchId || j.branch_id;
+        return inPeriod(j.timestamp) && (jBranch === b.id || (!jBranch && branchList.length === 1));
+      });
 
       const ventas = bSales.reduce((acc: number, s: any) => acc + (Number(s.total) || 0), 0);
       const compras = bPurchases.reduce((acc: number, p: any) => acc + (Number(p.total) || 0), 0);

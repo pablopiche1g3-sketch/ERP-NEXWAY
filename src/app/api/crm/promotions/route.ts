@@ -61,6 +61,25 @@ export async function POST(req: NextRequest) {
   const tenantId = await getTenantId(admin, auth.ctx.userId);
   const body = await req.json().catch(() => ({}));
 
+  // Validación obligatoria en servidor del piso de margen mínimo (`commercial_settings.min_margin_pct`)
+  const requestedDiscountPct = Number(body?.descuento_max_pct || 0);
+  const { data: settingsRow } = await admin
+    .from('commercial_settings')
+    .select('min_margin_pct')
+    .eq('tenant_id', tenantId)
+    .maybeSingle();
+  const minMarginPct = Number(settingsRow?.min_margin_pct ?? 15);
+  const maxAllowedDiscountPct = Math.max(0, 100 - minMarginPct);
+
+  if (requestedDiscountPct < 0 || requestedDiscountPct > maxAllowedDiscountPct) {
+    return NextResponse.json(
+      {
+        error: `Descuento (${requestedDiscountPct}%) excede el máximo permitido (${maxAllowedDiscountPct}%) para proteger el piso de margen mínimo (${minMarginPct}%).`,
+      },
+      { status: 400 }
+    );
+  }
+
   if (body?.id) {
     const { data, error } = await admin
       .from('promociones_comerciales')

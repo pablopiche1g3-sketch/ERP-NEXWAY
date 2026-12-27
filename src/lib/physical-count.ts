@@ -1,5 +1,6 @@
 import { supabase } from '@/supabase/client';
 import { logAuditEvent } from '@/lib/audit-trail';
+import { postDoubleEntryJournal } from '@/lib/accounting-journal';
 
 export const INVENTORY_CATEGORIES_KEY = 'inventory_categories';
 export const PHYSICAL_COUNTS_HISTORY_KEY = 'physical_counts_history';
@@ -245,18 +246,30 @@ export async function savePhysicalCountSession(
     input.approvalStatus !== 'PENDIENTE_APROBACION';
 
   let adjustedSkusCount = 0;
+  let totalShortageCost = 0;
+  let totalSurplusCost = 0;
   const finalItems: PhysicalCountItemRecord[] = [];
 
   for (const item of countedItemsList) {
     let adjusted = false;
     if (canApplyToStock && item.countedQty !== null && Math.abs(item.difference) > 0.0001) {
       try {
-        const { data: existingStock } = await supabase
-          .from('inventory_stock')
-          .select('id, quantity')
-          .eq('warehouse_id', input.warehouseId)
-          .eq('sku', item.sku)
-          .maybeSingle();
+        const [{ data: existingStock }, { data: invCostRow }] = await Promise.all([
+          supabase
+            .from('inventory_stock')
+            .select('id, quantity')
+            .eq('warehouse_id', input.warehouseId)
+            .eq('sku', item.sku)
+            .maybeSingle(),
+          supabase
+            .from('inventory')
+            .select('cost')
+            .eq('sku', item.sku)
+            .maybeSingle(),
+        ]);
+
+        const unitCost = Number(invCostRow?.cost || 0);
+        const diffQty = Number(item.difference || 0);
 
         if (existingStock?.id) {
           const { error: updErr } = await supabase
@@ -278,11 +291,61 @@ export async function savePhysicalCountSession(
             adjustedSkusCount++;
           }
         }
+
+        if (adjusted) {
+          await supabase.from('kardex').insert({
+            sku: item.sku,
+            warehouse_id: input.warehouseId,
+            movement_type: diffQty > 0 ? 'AJUSTE_CONTEO_SOBRANTE' : 'AJUSTE_CONTEO_FALTANTE',
+            location: input.warehouseName,
+            document_ref: code,
+            qty_in: diffQty > 0 ? Math.abs(diffQty) : 0,
+            qty_out: diffQty < 0 ? Math.abs(diffQty) : 0,
+            balance: Number(item.countedQty),
+            unit_cost: unitCost,
+          });
+          if (unitCost > 0) {
+            if (diffQty < 0) totalShortageCost += Math.abs(diffQty) * unitCost;
+            else totalSurplusCost += Math.abs(diffQty) * unitCost;
+          }
+        }
       } catch (err) {
         console.warn(`Error ajustando stock de ${item.sku}:`, err);
       }
     }
     finalItems.push({ ...item, adjusted });
+  }
+
+  // Asiento contable automático de diferencias valorizadas de conteo físico
+  const shortageAmt = Number(totalShortageCost.toFixed(2));
+  const surplusAmt = Number(totalSurplusCost.toFixed(2));
+  if (canApplyToStock && (shortageAmt > 0 || surplusAmt > 0)) {
+    try {
+      if (shortageAmt > 0) {
+        await postDoubleEntryJournal({
+          description: `Ajuste Faltante Conteo Físico [${code}] · ${input.warehouseName}`,
+          amount: shortageAmt,
+          type: 'Avanzado',
+          lines: [
+            { account_code: '5205', account_name: 'Pérdidas y Faltantes de Inventario', debit: shortageAmt, credit: 0 },
+            { account_code: '1105', account_name: 'Inventarios de Mercadería', debit: 0, credit: shortageAmt },
+          ],
+        });
+      }
+      if (surplusAmt > 0) {
+        await postDoubleEntryJournal({
+          description: `Ajuste Sobrante Conteo Físico [${code}] · ${input.warehouseName}`,
+          amount: surplusAmt,
+          type: 'Avanzado',
+          lines: [
+            { account_code: '1105', account_name: 'Inventarios de Mercadería', debit: surplusAmt, credit: 0 },
+            { account_code: '4103', account_name: 'Otros Ingresos / Sobrantes de Inventario', debit: 0, credit: surplusAmt },
+          ],
+        });
+      }
+    } catch {
+      // non-blocking
+    }
   }
 
   const exactCount = finalItems.filter((i) => Math.abs(i.difference) < 0.0001).length;

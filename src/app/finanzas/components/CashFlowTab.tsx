@@ -142,7 +142,8 @@ export default function CashFlowTab() {
           if (amt <= 0) return;
           const dueMs = new Date(q.payment_date || q.created_at || startOfToday).getTime();
           const wk = Math.min(12, Math.max(0, Math.floor((dueMs - startOfToday) / weekMs)));
-          inByWeek[wk] += amt;
+          // Quedan representa obligación de pago a proveedor (egreso futuro)
+          outByWeek[wk] += amt;
         });
 
       // Planilla quincenal proyectada cada 2 semanas

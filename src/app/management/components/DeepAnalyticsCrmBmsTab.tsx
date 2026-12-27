@@ -43,6 +43,7 @@ import {
 } from 'recharts';
 import * as XLSX from 'xlsx';
 import { supabase } from '@/supabase/client';
+import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import { useToast } from '@/hooks/use-toast';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -145,25 +146,15 @@ export default function DeepAnalyticsCrmBmsTab() {
   const loadAllData = async () => {
     setLoading(true);
     try {
-      const [salesRes, itemsRes, invRes, custRes, stockRes, whRes, crmRes, purchRes, alerts, banksList, followUps, treasuryCfgRes, standbyExcl] = await Promise.all([
-        supabase
-          .from('sales')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(800),
-        supabase
-          .from('sale_items')
-          .select('*')
-          .limit(2500),
-        supabase
-          .from('inventory')
-          .select('*')
-          .limit(1000),
+      const [salesRows, itemsRows, invRows, custRes, stockRows, whRes, crmRes, purchRes, alerts, banksList, followUps, treasuryCfgRes, standbyExcl] = await Promise.all([
+        fetchAllSupabaseRows<any>('sales', '*', { orderBy: 'created_at', ascending: false, pageSize: 1000, maxPages: 12 }),
+        fetchAllSupabaseRows<any>('sales_items', '*', { pageSize: 1000, maxPages: 12 }),
+        fetchAllSupabaseRows<any>('inventory', '*', { pageSize: 1000, maxPages: 12 }),
         supabase
           .from('customers')
           .select('*')
-          .limit(500),
-        supabase.from('inventory_stock').select('sku, warehouse_id, quantity').limit(4000),
+          .limit(1000),
+        fetchAllSupabaseRows<any>('inventory_stock', 'sku, warehouse_id, quantity', { pageSize: 1000, maxPages: 12 }),
         supabase.from('warehouses').select('id, name').order('name'),
         supabase
           .from('crm_opportunities')
@@ -174,7 +165,7 @@ export default function DeepAnalyticsCrmBmsTab() {
           .from('purchases')
           .select('*')
           .order('created_at', { ascending: false })
-          .limit(200),
+          .limit(500),
         loadPendingCreditNoteAlerts().catch(() => [] as PendingCreditNoteAlert[]),
         loadBankAccountsForTreasury().catch(() => []),
         loadCollectionFollowUps().catch(() => ({} as Record<string, CollectionFollowUp>)),
@@ -184,6 +175,10 @@ export default function DeepAnalyticsCrmBmsTab() {
           .in('key', ['cxc_payments_registry', 'cxp_payments_registry', 'cxp_payment_authorizations']),
         loadStandbyExcludedSkuSet().catch(() => new Set<string>()),
       ]);
+      const salesRes = { data: salesRows };
+      const itemsRes = { data: itemsRows };
+      const invRes = { data: invRows };
+      const stockRes = { data: stockRows };
 
       setSales(salesRes.data || []);
       setSaleItems(itemsRes.data || []);

@@ -172,12 +172,57 @@ export default function PromotionsAiTab() {
   const handleAddManualPromo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!mTitle.trim()) return;
+    if (!canManagePromos) {
+      toast({
+        variant: 'destructive',
+        title: 'Aprobación requerida',
+        description: 'Solo un Administrador o Encargado puede publicar promociones activas en el POS.',
+      });
+      return;
+    }
+    const maxAllowedDiscount = Math.max(0, 100 - minMarginPct);
+    const parsedPct = mBenefitType === 'PERCENT_DISCOUNT' ? parseFloat(mValue) || 10 : 0;
+    if (mBenefitType === 'PERCENT_DISCOUNT' && parsedPct > maxAllowedDiscount) {
+      toast({
+        variant: 'destructive',
+        title: 'Descuento excede piso de margen',
+        description: `El descuento (${parsedPct}%) supera el máximo permitido (${maxAllowedDiscount}%) para proteger el margen mínimo (${minMarginPct}%).`,
+      });
+      return;
+    }
+
+    // Validar y registrar en servidor (/api/crm/promotions)
+    try {
+      const srvRes = await fetch('/api/crm/promotions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nombre: mTitle.trim(),
+          tipo: mBenefitType,
+          descuento_max_pct: parsedPct,
+          activa: true,
+          regla_json: { keywordOrSku: mKeyword.trim(), minQty: mMinQty, minAmount: mMinAmt, value: mValue },
+        }),
+      });
+      if (!srvRes.ok) {
+        const srvJson = await srvRes.json().catch(() => ({}));
+        throw new Error(srvJson?.error || 'Rechazado por validación de servidor.');
+      }
+    } catch (srvErr: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Validación de servidor',
+        description: srvErr?.message || 'No se pudo validar la promoción en servidor.',
+      });
+      return;
+    }
+
     const item: CrmPromotion = {
       id: `PROMO-${Date.now().toString().slice(-6)}`,
       title: mTitle.trim(),
       description:
         mBenefitType === 'PERCENT_DISCOUNT'
-          ? `${mValue || 10}% de descuento${mKeyword ? ` en ${mKeyword}` : ''}`
+          ? `${parsedPct}% de descuento${mKeyword ? ` en ${mKeyword}` : ''}`
           : mBenefitType === 'FIXED_DISCOUNT'
           ? `$${mValue || 5} de descuento${mKeyword ? ` en ${mKeyword}` : ''}`
           : mGift.trim() || mTitle.trim(),
@@ -186,7 +231,7 @@ export default function PromotionsAiTab() {
       minQty: parseInt(mMinQty, 10) > 0 ? parseInt(mMinQty, 10) : undefined,
       minAmount: parseFloat(mMinAmt) > 0 ? parseFloat(mMinAmt) : undefined,
       benefitType: mBenefitType,
-      discountPercent: mBenefitType === 'PERCENT_DISCOUNT' ? parseFloat(mValue) || 10 : undefined,
+      discountPercent: mBenefitType === 'PERCENT_DISCOUNT' ? parsedPct : undefined,
       discountAmount: mBenefitType === 'FIXED_DISCOUNT' ? parseFloat(mValue) || 5 : undefined,
       giftDescription: mBenefitType === 'FREE_GIFT_NOTE' ? mGift.trim() || mTitle.trim() : undefined,
       createdAt: new Date().toISOString(),
@@ -200,7 +245,7 @@ export default function PromotionsAiTab() {
     setMMinAmt('');
     setMValue('');
     setMGift('');
-    toast({ title: 'Promoción creada y activa ✓' });
+    toast({ title: 'Promoción validada y activa ✓' });
   };
 
   const handleToggleActive = async (id: string) => {

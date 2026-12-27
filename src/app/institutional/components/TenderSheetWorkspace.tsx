@@ -726,15 +726,23 @@ export default function TenderSheetWorkspace({
                 skippedTmpSkus.push(it.sku);
                 continue;
               }
-              const { data: stRow } = await supabase
-                .from('inventory_stock')
-                .select('quantity')
-                .eq('sku', it.sku)
-                .eq('warehouse_id', defaultWhId)
-                .maybeSingle();
+              const [{ data: stRow }, { data: invRow }] = await Promise.all([
+                supabase
+                  .from('inventory_stock')
+                  .select('quantity')
+                  .eq('sku', it.sku)
+                  .eq('warehouse_id', defaultWhId)
+                  .maybeSingle(),
+                supabase
+                  .from('inventory')
+                  .select('cost')
+                  .eq('sku', it.sku)
+                  .maybeSingle(),
+              ]);
               if (stRow) {
                 const qtyOut = Number(it.qty || 0);
                 const nextQty = Math.max(0, Number(stRow.quantity || 0) - qtyOut);
+                const realUnitCost = Number(invRow?.cost || 0);
                 await supabase
                   .from('inventory_stock')
                   .upsert({ sku: it.sku, warehouse_id: defaultWhId, quantity: nextQty }, { onConflict: 'sku,warehouse_id' });
@@ -747,7 +755,7 @@ export default function TenderSheetWorkspace({
                   qty_in: 0,
                   qty_out: qtyOut,
                   balance: nextQty,
-                  unit_cost: Number(it.unitPrice || 0),
+                  unit_cost: realUnitCost,
                 });
               }
             }

@@ -160,12 +160,12 @@ export const SV_TERRITORIAL_V2: SvDepartmentV2[] = [
     code: '05',
     name: 'La Libertad',
     municipalities: [
-      { code: '28', name: 'La Libertad Este', districts: ['Antiguo Cuscatlán', 'Huizúcar', 'Nuevo Cuscatlán', 'San José Villanueva', 'Zaragoza'] },
-      { code: '27', name: 'La Libertad Sur', districts: ['Santa Tecla', 'Comasagua'] },
       { code: '23', name: 'La Libertad Norte', districts: ['Quezaltepeque', 'San Matías', 'San Pablo Tacachico'] },
       { code: '24', name: 'La Libertad Centro', districts: ['San Juan Opico', 'Ciudad Arce'] },
-      { code: '25', name: 'La Libertad Oeste', districts: ['Colón', 'Jayaque', 'Jicalapa', 'Tepecoyo', 'Talnique'] },
-      { code: '26', name: 'La Libertad Costa', districts: ['Chiltiupán', 'Jicalapa', 'La Libertad', 'Tamanique', 'Teotepeque'] },
+      { code: '25', name: 'La Libertad Oeste', districts: ['Colón', 'Jayaque', 'Sacacoyo', 'Tepecoyo', 'Talnique'] },
+      { code: '26', name: 'La Libertad Este', districts: ['Antiguo Cuscatlán', 'Huizúcar', 'Nuevo Cuscatlán', 'San José Villanueva', 'Zaragoza'] },
+      { code: '27', name: 'La Libertad Costa', districts: ['Chiltiupán', 'Jicalapa', 'La Libertad', 'Tamanique', 'Teotepeque'] },
+      { code: '28', name: 'La Libertad Sur', districts: ['Santa Tecla', 'Comasagua'] },
     ],
   },
   {
@@ -210,9 +210,9 @@ export const SV_TERRITORIAL_V2: SvDepartmentV2[] = [
     code: '08',
     name: 'La Paz',
     municipalities: [
-      { code: '24', name: 'La Paz Este', districts: ['Zacatecoluca', 'San Juan Nonualco', 'San Rafael Obrajuelo'] },
-      { code: '23', name: 'La Paz Centro', districts: ['El Rosario', 'Jerusalén', 'Mercedes La Ceiba', 'Paraíso de Osorio', 'San Antonio Masahuat', 'San Emigdio', 'San Juan Tepezontes', 'San Luis La Herradura', 'San Miguel Tepezontes', 'San Pedro Nonualco', 'Santa María Ostuma', 'Santiago Nonualco'] },
-      { code: '25', name: 'La Paz Oeste', districts: ['Cuyultitán', 'Olocuilta', 'San Francisco Chinameca', 'San Juan Talpa', 'San Luis Talpa', 'San Pedro Masahuat', 'Tapalhuaca'] },
+      { code: '23', name: 'La Paz Oeste', districts: ['Cuyultitán', 'Olocuilta', 'San Francisco Chinameca', 'San Juan Talpa', 'San Luis Talpa', 'San Pedro Masahuat', 'Tapalhuaca'] },
+      { code: '24', name: 'La Paz Centro', districts: ['El Rosario', 'Jerusalén', 'Mercedes La Ceiba', 'Paraíso de Osorio', 'San Antonio Masahuat', 'San Emigdio', 'San Juan Tepezontes', 'San Luis La Herradura', 'San Miguel Tepezontes', 'San Pedro Nonualco', 'Santa María Ostuma', 'Santiago Nonualco'] },
+      { code: '25', name: 'La Paz Este', districts: ['Zacatecoluca', 'San Juan Nonualco', 'San Rafael Obrajuelo'] },
     ],
   },
   {
@@ -627,6 +627,8 @@ export function buildDgiiF14RetencionesCsv(params: {
   payrollDetails: Array<{
     employee_name: string;
     employee_email: string;
+    nit?: string;
+    dui?: string;
     gross: number;
     renta: number;
     isss: number;
@@ -647,7 +649,7 @@ export function buildDgiiF14RetencionesCsv(params: {
           '1', // Domiciliado
           '9300', // País El Salvador
           cleanCsvField(emp.employee_name || emp.employee_email).slice(0, 100),
-          '', // NIT/DUI (completar en ficha si aplica)
+          cleanDocDigits(emp.nit || emp.dui || ''), // NIT/DUI desde ficha laboral
           '01', // Código ingreso: Servicios permanentes (Planilla)
           n2(emp.gross), // Monto devengado
           '0.00', // Bonificaciones/aguinaldo exento

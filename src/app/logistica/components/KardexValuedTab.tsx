@@ -78,7 +78,38 @@ export default function KardexValuedTab({
   );
   const showValued = canViewCostsAndPrices && kardexViewMode === 'valorizado';
   const [valuationMethod, setValuationMethod] = useState<'avg' | 'last'>('avg');
+  const [valuationLocked, setValuationLocked] = useState<boolean>(false);
   const [cutoffDate, setCutoffDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+
+  useEffect(() => {
+    Promise.all([
+      supabase.from('system_config').select('value').eq('key', 'kardex_valuation_method').maybeSingle(),
+      supabase.from('kardex').select('id', { count: 'exact', head: true }),
+    ])
+      .then(([cfgRes, countRes]) => {
+        const saved = cfgRes.data?.value;
+        if (saved === 'avg' || saved === 'last') {
+          setValuationMethod(saved);
+        }
+        setValuationLocked((countRes.count || 0) > 0);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleChangeValuationMethod = async (next: 'avg' | 'last') => {
+    if (valuationLocked) {
+      toast({
+        variant: 'destructive',
+        title: 'Método de Valuación Bloqueado',
+        description: 'Ya existen movimientos registrados en Kárdex. Según normativa tributaria (Art. 143 CT) no puede cambiarse el método durante el ejercicio.',
+      });
+      return;
+    }
+    setValuationMethod(next);
+    await supabase
+      .from('system_config')
+      .upsert({ key: 'kardex_valuation_method', value: next }, { onConflict: 'key' });
+  };
 
   // Modal de Seguimiento de Movimientos por SKU (Solo Existencias — Sin Precios)
   const [trackingRow, setTrackingRow] = useState<ValuedRow | null>(null);
@@ -685,8 +716,8 @@ export default function KardexValuedTab({
               </Select>
               {showValued && (
                 <>
-                  <Select value={valuationMethod} onValueChange={(v: any) => setValuationMethod(v)}>
-                    <SelectTrigger className="h-9 w-[165px] text-xs rounded-xl">
+                  <Select value={valuationMethod} onValueChange={(v: any) => handleChangeValuationMethod(v)} disabled={valuationLocked}>
+                    <SelectTrigger className="h-9 w-[180px] text-xs rounded-xl" title={valuationLocked ? 'Bloqueado por movimientos existentes (Art. 143 CT)' : 'Seleccionar método de valuación'}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -726,7 +757,7 @@ export default function KardexValuedTab({
                   {showValued && (
                     <>
                       <th className="text-right px-3 py-3">Últ. Compra</th>
-                      <th className="text-right px-3 py-3">Costo FIFO</th>
+                      <th className="text-right px-3 py-3">{valuationMethod === 'avg' ? 'Costo Prom.' : 'Últ. Costo'}</th>
                       <th className="text-right px-3 py-3">Valor Inv.</th>
                       <th className="text-right px-3 py-3">PVP</th>
                       <th className="text-right px-3 py-3">Margen</th>

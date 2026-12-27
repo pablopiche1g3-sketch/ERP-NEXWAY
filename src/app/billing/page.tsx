@@ -135,6 +135,7 @@ import {
   getOfflineSalesQueue,
   enqueueOfflineSale,
   syncOfflineSalesQueue,
+  allocateOfflineStationCorrelative,
   OfflineSaleRecord
 } from '@/lib/offline-pos';
 import { smartFilterAndSort } from '@/lib/smart-search';
@@ -5083,9 +5084,16 @@ export default function BillingPage() {
           activeContingency?.motivoContingencia ||
           'Falla en el suministro de servicio de Internet del emisor';
 
+        const offlineCorrelative = allocateOfflineStationCorrelative({
+          stationName: activeStation?.name || null,
+          docType: isPreFacturaOnly ? 'PRE' : docType,
+          codEstableMH: (activeStation as any)?.codEstableMH || (activeStation as any)?.cod_estable_mh || null,
+          codPuntoVentaMH: (activeStation as any)?.codPuntoVentaMH || (activeStation as any)?.cod_punto_venta_mh || null,
+        });
+
         // Construir DTE diferido oficial (tipoModelo=2, tipoOperacion=2, tipoContingencia=1..5)
         const deferredDteJson = buildOfficialDteJson({
-          correlative,
+          correlative: offlineCorrelative,
           docType: docType === 'CCF' ? 'CCF' : 'FACTURA',
           total: totalCart,
           ivaRete1: ivaRetention1 || 0,
@@ -5125,7 +5133,7 @@ export default function BillingPage() {
         const deferredNumControl = deferredDteJson.identificacion.numeroControl;
 
         enqueueOfflineSale({
-          correlative,
+          correlative: offlineCorrelative,
           docType: isPreFacturaOnly ? 'PRE_FACTURA' : docType,
           customerName: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
           customerId: selectedCust ? selectedCust.id : null,
