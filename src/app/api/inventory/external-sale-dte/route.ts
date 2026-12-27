@@ -1,9 +1,9 @@
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { DEFAULT_TENANT_ID } from '@/lib/tenant-plans';
+import { requireServerAuth } from '@/lib/security/server-rbac';
 import {
   getAdminSupabase,
-  getRequestAuthUser,
   resolveTenantIdForUser,
 } from '@/lib/tenant-plan-server';
 import {
@@ -25,31 +25,46 @@ import {
 
 export const runtime = 'nodejs';
 
+function safeSecretEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 async function authenticateRequest(req: NextRequest): Promise<{
   ok: boolean;
   tenantId: string;
   operatorLabel: string;
   viaApiKey?: boolean;
+  isSupervisorOrAdmin: boolean;
 }> {
   const apiKeyHeader = req.headers.get('x-api-key')?.trim();
   if (apiKeyHeader) {
     const sb = getAdminSupabase();
     const cfg = await loadExternalDteSyncConfig(sb);
-    if (cfg.api_key && cfg.api_key === apiKeyHeader) {
-      return { ok: true, tenantId: DEFAULT_TENANT_ID, operatorLabel: 'API_EXTERNA', viaApiKey: true };
+    if (cfg.api_key && safeSecretEquals(cfg.api_key, apiKeyHeader)) {
+      return {
+        ok: true,
+        tenantId: DEFAULT_TENANT_ID,
+        operatorLabel: 'API_EXTERNA',
+        viaApiKey: true,
+        isSupervisorOrAdmin: false,
+      };
     }
-    return { ok: false, tenantId: DEFAULT_TENANT_ID, operatorLabel: '' };
+    return { ok: false, tenantId: DEFAULT_TENANT_ID, operatorLabel: '', isSupervisorOrAdmin: false };
   }
 
-  const authUser = await getRequestAuthUser(req);
-  if (!authUser) {
-    return { ok: false, tenantId: DEFAULT_TENANT_ID, operatorLabel: '' };
+  const auth = await requireServerAuth(req);
+  if (!auth.ok) {
+    return { ok: false, tenantId: DEFAULT_TENANT_ID, operatorLabel: '', isSupervisorOrAdmin: false };
   }
-  const tenantId = await resolveTenantIdForUser(authUser.id);
+  const tenantId = await resolveTenantIdForUser(auth.ctx.userId);
   return {
     ok: true,
     tenantId: tenantId || DEFAULT_TENANT_ID,
-    operatorLabel: authUser.email || 'OPERADOR',
+    operatorLabel: auth.ctx.email || 'OPERADOR',
+    isSupervisorOrAdmin: auth.ctx.isSupervisorOrAdmin,
   };
 }
 
@@ -100,8 +115,14 @@ export async function POST(req: NextRequest) {
     const mailCfg = await loadTenantMailConfigServer(auth.tenantId).catch(() => null);
     const tenantNit = mailCfg?.nit || null;
 
-    // 1. Guardar configuración de 1 sucursal / correo / API key
+    // 1. Guardar configuración de 1 sucursal / correo / API key (solo Admin/Encargado)
     if (action === 'save_config') {
+      if (!auth.isSupervisorOrAdmin) {
+        return NextResponse.json(
+          { ok: false, error: 'Solo Administrador o Encargado puede modificar esta configuración.' },
+          { status: 403 }
+        );
+      }
       const patch: Record<string, any> = {};
       if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
       if (typeof body.auto_deduct_on_email === 'boolean') patch.auto_deduct_on_email = body.auto_deduct_on_email;
@@ -125,6 +146,12 @@ export async function POST(req: NextRequest) {
       let resolvedSku = body.internal_sku ? String(body.internal_sku).trim() : null;
 
       if (body.createProduct === true && !body.ignore_stock) {
+        if (!auth.isSupervisorOrAdmin) {
+          return NextResponse.json(
+            { ok: false, error: 'Solo Administrador o Encargado puede crear SKUs nuevos desde descargos.' },
+            { status: 403 }
+          );
+        }
         const skuToCreate = resolvedSku || externalCode;
         const prodName = String(body.product_name || body.external_name || skuToCreate).trim();
         const prodPrice = Number(body.product_price || 0);
@@ -185,6 +212,12 @@ export async function POST(req: NextRequest) {
 
     // 4. Confirmar reingreso físico (o solo registro) de Nota de Crédito / Invalidación
     if (action === 'confirm_return') {
+      if (!auth.isSupervisorOrAdmin) {
+        return NextResponse.json(
+          { ok: false, error: 'Solo Administrador o Encargado puede confirmar reingresos de devoluciones.' },
+          { status: 403 }
+        );
+      }
       const res = await confirmExternalReturnReentryServer(sb, {
         tenantId: auth.tenantId,
         logId: String(body.logId || ''),
@@ -196,6 +229,12 @@ export async function POST(req: NextRequest) {
 
     // 5. Revertir descargo ya aplicado
     if (action === 'revert') {
+      if (!auth.isSupervisorOrAdmin) {
+        return NextResponse.json(
+          { ok: false, error: 'Solo Administrador o Encargado puede revertir descargos aplicados.' },
+          { status: 403 }
+        );
+      }
       const reason = String(body.reason || '').trim();
       if (reason.length < 4) {
         return NextResponse.json({ ok: false, error: 'Indica el motivo de reversión.' }, { status: 400 });

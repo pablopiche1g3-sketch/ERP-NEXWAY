@@ -1,19 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireServerAuth } from '@/lib/security/server-rbac';
 import { assertAndConsumeStorageQuotaServer } from '@/lib/tenant-plan-server';
 
 export const runtime = 'nodejs';
 
 export async function POST(req: NextRequest) {
+  const auth = await requireServerAuth(req);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await req.json().catch(() => ({}));
     const fileSizeBytes = Math.max(0, Number(body?.fileSizeBytes) || 0);
-    const explicitTenantId = body?.tenantId ? String(body.tenantId) : null;
 
-    const check = await assertAndConsumeStorageQuotaServer(
-      req,
-      fileSizeBytes,
-      explicitTenantId
-    );
+    // Nunca aceptar tenantId arbitrario del body (anti-IDOR): siempre resolver del usuario autenticado
+    const check = await assertAndConsumeStorageQuotaServer(req, fileSizeBytes, null);
 
     if (!check.allowed) {
       return NextResponse.json(

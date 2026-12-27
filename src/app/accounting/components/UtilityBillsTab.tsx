@@ -36,6 +36,10 @@ import {
   inferDefaultRentClassification,
   type MhRentClassification,
 } from '@/lib/hacienda-tax-2026';
+import {
+  postDoubleEntryJournal,
+  reverseDoubleEntryJournal,
+} from '@/lib/accounting-journal';
 
 export const UTILITY_BILLS_CONFIG_KEY = 'erp_accounting_utility_bills';
 
@@ -368,50 +372,45 @@ export default function UtilityBillsTab({
         source === 'JSON' ? ' [JSON DTE]' : ''
       }`;
 
-      // 1. Insertar asiento en Libro Diario (Partida Doble real)
-      const { data: insertedJ, error: jErr } = await supabase
-        .from('journal')
-        .insert({
-          description: journalDescription,
-          created_at: entryDateIso,
-          type: 'Avanzado',
-          amount: parsedTotal,
-          branch_id: branchId || null,
-          cost_center_id: null,
-        })
-        .select()
-        .single();
-
-      if (jErr) throw jErr;
-
+      // 1. Insertar asiento en Libro Diario de forma atómica (Partida Doble real + bloqueo de período)
       const expenseDebit = Number((parsedTotal - (isCcf ? computedTax.iva : 0)).toFixed(2));
-      const lines: Array<{ journal_id: string; account_code: string; debit: number; credit: number }> = [
+      const journalLines = [
         {
-          journal_id: insertedJ.id,
           account_code: meta.accountCode,
+          account_name: meta.label,
           debit: expenseDebit,
           credit: 0,
         },
+        ...(isCcf && computedTax.iva > 0
+          ? [
+              {
+                account_code: '1104',
+                account_name: 'IVA Crédito Fiscal (13%)',
+                debit: computedTax.iva,
+                credit: 0,
+              },
+            ]
+          : []),
+        {
+          account_code: creditAccount,
+          account_name: paymentMethod === 'BANCO' ? 'Bancos' : paymentMethod === 'EFECTIVO' ? 'Efectivo' : 'Cuentas por Pagar',
+          debit: 0,
+          credit: Number(parsedTotal.toFixed(2)),
+        },
       ];
 
-      if (isCcf && computedTax.iva > 0) {
-        lines.push({
-          journal_id: insertedJ.id,
-          account_code: '1104', // IVA Crédito Fiscal 13%
-          debit: computedTax.iva,
-          credit: 0,
-        });
-      }
-
-      lines.push({
-        journal_id: insertedJ.id,
-        account_code: creditAccount,
-        debit: 0,
-        credit: Number(parsedTotal.toFixed(2)),
+      const jRes = await postDoubleEntryJournal({
+        description: journalDescription,
+        amount: parsedTotal,
+        type: 'Avanzado',
+        branchId: branchId || null,
+        createdAt: entryDateIso,
+        lines: journalLines,
       });
 
-      const { error: linesErr } = await supabase.from('journal_lines').insert(lines);
-      if (linesErr) throw linesErr;
+      if (!jRes.success || !jRes.journalId) {
+        throw (jRes.error as any) || new Error('No se pudo registrar la partida contable de consumo.');
+      }
 
       // 2. Guardar registro estructurado en system_config (solo { key, value })
       const newRecord: UtilityBillRecord = {
@@ -432,7 +431,7 @@ export default function UtilityBillsTab({
         isCcf,
         paymentMethod,
         source,
-        journalId: insertedJ.id,
+        journalId: jRes.journalId,
         branchId: branchId || null,
         mhClassification,
         createdAt: new Date().toISOString(),
@@ -477,7 +476,13 @@ export default function UtilityBillsTab({
 
     try {
       if (bill.journalId) {
-        await supabase.from('journal').delete().eq('id', bill.journalId);
+        const rev = await reverseDoubleEntryJournal({
+          journalId: bill.journalId,
+          reason: `Anulación de factura de consumo ${bill.documentNumber} (${bill.providerName})`,
+        });
+        if (!rev.success) {
+          throw new Error(rev.error || 'No se pudo generar contra-asiento de reversa.');
+        }
       }
       const updatedBills = bills.filter((b) => b.id !== bill.id);
       const { error } = await supabase

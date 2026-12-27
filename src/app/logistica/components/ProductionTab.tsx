@@ -34,6 +34,7 @@ import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { useUser } from '@/supabase/use-user';
 import { fetchSystemAppUsers } from '@/lib/session-operator';
+import { postDoubleEntryJournal } from '@/lib/accounting-journal';
 
 export interface RecipeIngredient {
   sku: string;
@@ -383,6 +384,13 @@ export default function ProductionTab() {
         quantity: targetNewQty
       }, { onConflict: 'sku,warehouse_id' });
 
+      if (unitProductionCost > 0) {
+        await supabase
+          .from('inventory')
+          .update({ cost: Number(unitProductionCost.toFixed(4)) })
+          .eq('sku', activeRecipe.targetSku);
+      }
+
       await supabase.from('kardex').insert({
         sku: activeRecipe.targetSku,
         movement_type: 'PRODUCCION_ENTRADA',
@@ -394,17 +402,20 @@ export default function ProductionTab() {
         unit_cost: unitProductionCost
       });
 
-      // 3. Registrar Asiento Contable Automático (Transformación de Insumos a Producto Terminado)
+      // 3. Registrar Asiento Contable Automático Atómico (Transformación de Insumos a Producto Terminado)
       try {
-        await supabase.from('journal').insert({
-          concept: `Orden de Producción [${orderCorrelative}] - Fabricación de ${totalProducedUnits}x ${activeRecipe.targetName}`,
-          document_ref: orderCorrelative,
-          amount: totalProductionCost,
-          lines: [
-            { account_code: '1105', account_name: 'Inventario de Producto Terminado', debit: totalProductionCost, credit: 0 },
-            { account_code: '1105', account_name: 'Inventario de Materias Primas e Insumos', debit: 0, credit: totalProductionCost }
-          ]
-        });
+        const roundedCost = Number((Number(totalProductionCost) || 0).toFixed(2));
+        if (roundedCost > 0) {
+          await postDoubleEntryJournal({
+            description: `Orden de Producción [${orderCorrelative}] - Fabricación de ${totalProducedUnits}x ${activeRecipe.targetName}`,
+            amount: roundedCost,
+            type: 'Avanzado',
+            lines: [
+              { account_code: '1105', account_name: 'Inventario de Producto Terminado', debit: roundedCost, credit: 0 },
+              { account_code: '1105', account_name: 'Inventario de Materias Primas e Insumos', debit: 0, credit: roundedCost },
+            ],
+          });
+        }
       } catch (jErr) {
         console.warn('Error al registrar partida contable de producción:', jErr);
       }

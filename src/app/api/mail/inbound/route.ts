@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { DEFAULT_TENANT_ID, getCurrentPeriodYm } from '@/lib/tenant-plans';
 import {
@@ -364,17 +365,24 @@ export async function POST(req: NextRequest) {
     // =========================================================================
     if (Array.isArray(body?.items) && body.items.length > 0) {
       const brevoSecret = (process.env.BREVO_INBOUND_WEBHOOK_SECRET || '').trim();
-      if (brevoSecret) {
-        const incomingSecret =
-          req.headers.get('x-brevo-webhook-secret') ||
-          req.nextUrl.searchParams.get('secret') ||
-          '';
-        if (incomingSecret !== brevoSecret) {
-          return NextResponse.json(
-            { ok: false, error: 'Secreto de webhook Brevo Inbound inválido.' },
-            { status: 401 }
-          );
-        }
+      if (!brevoSecret) {
+        return NextResponse.json(
+          { ok: false, error: 'Webhook Brevo Inbound no configurado (falta BREVO_INBOUND_WEBHOOK_SECRET).' },
+          { status: 503 }
+        );
+      }
+      const incomingSecret = (
+        req.headers.get('x-brevo-webhook-secret') ||
+        req.nextUrl.searchParams.get('secret') ||
+        ''
+      ).trim();
+      const bufIn = Buffer.from(incomingSecret, 'utf8');
+      const bufExp = Buffer.from(brevoSecret, 'utf8');
+      if (bufIn.length !== bufExp.length || !crypto.timingSafeEqual(bufIn, bufExp)) {
+        return NextResponse.json(
+          { ok: false, error: 'Secreto de webhook Brevo Inbound inválido.' },
+          { status: 401 }
+        );
       }
 
       const processedResults: any[] = [];
@@ -471,16 +479,20 @@ export async function POST(req: NextRequest) {
     }
 
     // =========================================================================
-    // RUTA B2: Webhook Real de Resend (`email.received`)
+    // RUTA B2: Webhook Real de Resend (`email.received`) — Fail-Closed
     // =========================================================================
-    if (env.webhookSecret) {
-      const validSig = verifyResendWebhookSignature(rawBody, req.headers, env.webhookSecret);
-      if (!validSig) {
-        return NextResponse.json(
-          { ok: false, error: 'Firma Svix de webhook inválida.' },
-          { status: 401 }
-        );
-      }
+    if (!env.webhookSecret) {
+      return NextResponse.json(
+        { ok: false, error: 'Webhook Resend no configurado (falta RESEND_WEBHOOK_SECRET).' },
+        { status: 503 }
+      );
+    }
+    const validSig = verifyResendWebhookSignature(rawBody, req.headers, env.webhookSecret);
+    if (!validSig) {
+      return NextResponse.json(
+        { ok: false, error: 'Firma Svix de webhook inválida.' },
+        { status: 401 }
+      );
     }
 
     const eventType = String(body?.type || '');

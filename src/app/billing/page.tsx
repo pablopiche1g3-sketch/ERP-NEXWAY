@@ -5565,6 +5565,22 @@ export default function BillingPage() {
       journalLines.push({ account_code: '2102', account_name: 'IVA Débito Fiscal (13%)', debit: 0, credit: ivaDebito });
       journalLines.push({ account_code: '4101', account_name: 'Ventas de Mercadería Gravadas', debit: 0, credit: gravada });
 
+      // Costo de Ventas automático (5101 Debe vs 1105 Haber) sobre costo real de los ítems facturados
+      let totalCogs = 0;
+      for (const ci of cart) {
+        const invMatch = inventory.find((p: any) => p?.sku === ci.sku);
+        const unitCost = Number((ci as any).cost || invMatch?.cost || 0);
+        const qtySold = Number(ci.quantity) || 0;
+        if (unitCost > 0 && qtySold > 0) {
+          totalCogs += unitCost * qtySold;
+        }
+      }
+      totalCogs = Number(totalCogs.toFixed(2));
+      if (totalCogs > 0) {
+        journalLines.push({ account_code: '5101', account_name: 'Costo de Mercadería Vendida', debit: totalCogs, credit: 0 });
+        journalLines.push({ account_code: '1105', account_name: 'Inventarios de Mercadería', debit: 0, credit: totalCogs });
+      }
+
       try {
         await postDoubleEntryJournal({
           description: `Venta POS [${correlative}] - ${customerName || 'Consumidor Final'} (${paymentMethod})`,
@@ -6346,20 +6362,46 @@ export default function BillingPage() {
 
       if (error) throw error;
 
-      // 1. Asiento Contable Automático de Cierre de Caja en General Ledger (journal)
+      // 1. Asiento Contable Automático e Idempotente de Cierre de Caja vía RPC atómico
       const noteText = closingDifferenceNote.trim() ? ` | Nota: ${closingDifferenceNote.trim()}` : '';
-      await supabase.from('journal').insert({
-        description: `CIERRE DIARIO DE CAJA [${closingDateStr}] - Fondo Base: $${countedBaseFloat.toFixed(2)} | Entrega Efectivo: $${countedDeliveryCash.toFixed(2)} | ${diffLabel}${noteText} | Por: ${outgoingUser}`,
-        type: 'Ingreso',
-        amount: countedDeliveryCash > 0 ? countedDeliveryCash : salesReportedAmt
-      });
-
-      if (totalExpenses > 0) {
-        await supabase.from('journal').insert({
-          description: `EGRESOS Y GASTOS LIQUIDADOS DE CAJA CHICA [${closingDateStr}]`,
-          type: 'Egreso',
-          amount: totalExpenses
+      const closingAmount = Number((countedDeliveryCash > 0 ? countedDeliveryCash : salesReportedAmt).toFixed(2));
+      try {
+        const { error: closeRpcErr } = await supabase.rpc('fn_close_cash_register_atomic', {
+          p_date: closingDateStr,
+          p_cash_total: totalPhysicalCash,
+          p_expenses_total: totalExpenses,
+          p_denominations: denominationsPayload,
+          p_branch_id: activeBranchId || null,
         });
+        if (closeRpcErr && /could not find the function|does not exist/i.test(closeRpcErr.message || '')) {
+          if (closingAmount > 0) {
+            await postDoubleEntryJournal({
+              description: `CIERRE DIARIO DE CAJA [${closingDateStr}] - Fondo Base: $${countedBaseFloat.toFixed(2)} | Entrega Efectivo: $${countedDeliveryCash.toFixed(2)} | ${diffLabel}${noteText} | Por: ${outgoingUser}`,
+              type: 'Avanzado',
+              amount: closingAmount,
+              branchId: activeBranchId || null,
+              lines: [
+                { account_code: '1101', account_name: 'Efectivo Arqueado para Remesa', debit: closingAmount, credit: 0 },
+                { account_code: '1101', account_name: 'Caja General / Turno POS', debit: 0, credit: closingAmount },
+              ],
+            });
+          }
+          if (totalExpenses > 0) {
+            const expAmt = Number(totalExpenses.toFixed(2));
+            await postDoubleEntryJournal({
+              description: `EGRESOS Y GASTOS LIQUIDADOS DE CAJA CHICA [${closingDateStr}]`,
+              type: 'Avanzado',
+              amount: expAmt,
+              branchId: activeBranchId || null,
+              lines: [
+                { account_code: '6101', account_name: 'Gastos de Administración / Caja Chica', debit: expAmt, credit: 0 },
+                { account_code: '1101', account_name: 'Efectivo y Equivalentes de Efectivo', debit: 0, credit: expAmt },
+              ],
+            });
+          }
+        }
+      } catch (closeErr) {
+        console.warn('Error en asiento de cierre diario de caja:', closeErr);
       }
 
       logNexbotEvent(

@@ -31,7 +31,13 @@ import {
   type PayrollRunEmployeeDetail,
   type PayrollRunRecord,
 } from '@/lib/payroll-helpers';
-import { loadUnifiedHrEmployees, loadHrOvertimeAndLeaves, type HrOvertimeOrLeaveRecord } from '@/lib/hr-sv-2026';
+import {
+  loadEditableHrLegalParams,
+  loadUnifiedHrEmployees,
+  loadHrOvertimeAndLeaves,
+  type HrOvertimeOrLeaveRecord,
+} from '@/lib/hr-sv-2026';
+import { reverseDoubleEntryJournal } from '@/lib/accounting-journal';
 import { useToast } from '@/hooks/use-toast';
 import {
   Banknote,
@@ -179,6 +185,7 @@ export default function PayrollTab() {
         hrData.fiscalRegimes && typeof hrData.fiscalRegimes === 'object' ? hrData.fiscalRegimes : {};
       setEmployeePayMethods(savedPayMethods);
       setEmployeeFiscalRegime(savedRegimes);
+      void loadEditableHrLegalParams();
 
       const profMap: Record<string, any> = {};
       profs.forEach((p: any) => {
@@ -676,7 +683,13 @@ export default function PayrollTab() {
           });
           return;
         }
-        await supabase.from('journal').delete().eq('id', run.journalId);
+        const rev = await reverseDoubleEntryJournal({
+          journalId: run.journalId,
+          reason: `Anulación de planilla ${run.folio} (${run.period})`,
+        });
+        if (!rev.success) {
+          throw new Error(rev.error || 'No se pudo generar el contra-asiento contable de anulación.');
+        }
       }
 
       const loanRestoreMap = new Map<string, number>();

@@ -15,6 +15,7 @@ import {
   Download
 } from 'lucide-react';
 import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
+import { logAuditEvent } from '@/lib/audit-trail';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -50,68 +51,98 @@ export default function CloudStorageSettingsCard() {
   const handleDownloadFullJsonBackup = async () => {
     setExportingBackup(true);
     try {
-      const [
-        branches,
-        warehouses,
-        inventory,
-        inventory_stock,
-        customers,
-        suppliers,
-        sales,
-        purchases,
-        journal,
-      ] = await Promise.all([
-        fetchAllSupabaseRows('branches', '*'),
-        fetchAllSupabaseRows('warehouses', '*'),
-        fetchAllSupabaseRows('inventory', '*'),
-        fetchAllSupabaseRows('inventory_stock', '*'),
-        fetchAllSupabaseRows('customers', '*'),
-        fetchAllSupabaseRows('suppliers', '*'),
-        fetchAllSupabaseRows('sales', '*'),
-        fetchAllSupabaseRows('purchases', '*'),
-        fetchAllSupabaseRows('journal', '*'),
-      ]);
+      const safeFetch = async (table: string) => {
+        try {
+          return await fetchAllSupabaseRows(table, '*');
+        } catch {
+          return [];
+        }
+      };
+
+      const tableNames = [
+        'branches',
+        'warehouses',
+        'inventory',
+        'inventory_stock',
+        'customers',
+        'suppliers',
+        'sales',
+        'sales_items',
+        'purchases',
+        'purchase_items',
+        'journal',
+        'journal_lines',
+        'kardex',
+        'daily_closings',
+        'cxc_payments',
+        'cxp_payments',
+        'credit_notes',
+        'debit_notes',
+        'quedan',
+        'bank_accounts',
+        'bank_transactions',
+        'quotations',
+        'purchase_orders',
+        'purchase_order_items',
+        'transfers',
+        'payroll_records',
+        'price_lists',
+        'price_list_items',
+      ] as const;
+
+      const results = await Promise.all(tableNames.map((t) => safeFetch(t)));
+      const dataObj: Record<string, any[]> = {};
+      const countsObj: Record<string, number> = {};
+      tableNames.forEach((t, idx) => {
+        dataObj[t] = results[idx] || [];
+        countsObj[t] = dataObj[t].length;
+      });
+
+      const exportedAt = new Date().toISOString();
+      const rawDataJson = JSON.stringify(dataObj);
+      let sha256 = 'N/A';
+      if (typeof window !== 'undefined' && window.crypto?.subtle) {
+        const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawDataJson));
+        sha256 = Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+      }
 
       const payload = {
-        exportedAt: new Date().toISOString(),
-        schema: 'erp-nexway-backup-v1',
-        counts: {
-          branches: branches.length,
-          warehouses: warehouses.length,
-          inventory: inventory.length,
-          inventory_stock: inventory_stock.length,
-          customers: customers.length,
-          suppliers: suppliers.length,
-          sales: sales.length,
-          purchases: purchases.length,
-          journal: journal.length,
-        },
-        data: {
-          branches,
-          warehouses,
-          inventory,
-          inventory_stock,
-          customers,
-          suppliers,
-          sales,
-          purchases,
-          journal,
-        },
+        exportedAt,
+        schema: 'erp-nexway-backup-v2',
+        integritySha256: sha256,
+        excludedBySecurityPolicy: [
+          'auth.users (credenciales Supabase Auth)',
+          'system_config (bóveda fiscal .crt cifrada y secretos)',
+          'storage.objects (PDFs/adjuntos — respaldar vía Supabase Storage / PITR)',
+        ],
+        counts: countsObj,
+        data: dataObj,
       };
 
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `ERP_NEXWAY_Respaldo_Completo_${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `ERP_NEXWAY_Respaldo_Operativo_${exportedAt.slice(0, 10)}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 3000);
 
+      void logAuditEvent({
+        module: 'GERENCIA',
+        action: 'BACKUP_JSON_EXPORTED',
+        entity: 'respaldo_operativo_json',
+        summary: `Respaldo JSON v2 exportado (${tableNames.length} tablas · SHA-256 ${sha256.slice(0, 12)}...).`,
+        severity: 'WARNING',
+        metadata: { counts: countsObj, sha256 },
+      });
+
       toast({
-        title: 'Respaldo completo descargado ✓',
-        description: `${inventory.length} productos, ${sales.length} ventas, ${purchases.length} compras y ${journal.length} partidas exportadas.`,
+        title: 'Respaldo operativo descargado ✓',
+        description: `${tableNames.length} tablas exportadas (${countsObj.inventory} SKUs, ${countsObj.sales} ventas, ${countsObj.journal} partidas, ${countsObj.kardex} kárdex) con huella SHA-256 registrada en bitácora.`,
       });
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Error generando respaldo', description: err?.message });

@@ -1,6 +1,11 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { verifyHashedOrLegacyPin } from '@/lib/security/pin-hash';
 import {
+  checkRateLimit,
+  clearRateLimit,
+  recordRateLimitFailure,
+} from '@/lib/security/rate-limiter';
+import {
   DEFAULT_HACIENDA_SANDBOX_URL,
   HACIENDA_SANDBOX_CONFIG_KEY,
 } from '@/lib/hacienda-sandbox';
@@ -295,11 +300,22 @@ export async function updateTenantTokenCacheServer(params: {
  */
 export async function verifyInternalAuthPinServer(
   inputPin: string,
-  userEmail?: string | null
+  userEmail?: string | null,
+  req?: Request | null
 ): Promise<{ ok: boolean; authorizedBy?: string; reason?: string }> {
   const cleanPin = (inputPin || '').trim();
   if (!cleanPin) {
     return { ok: false, reason: 'Debes ingresar el PIN de autorización interno.' };
+  }
+
+  const rlReq = req || new Request('https://internal.nexway.local');
+  const rlId = (userEmail || 'internal-admin-pin').trim().toLowerCase();
+  const rl = await checkRateLimit({ req: rlReq, action: 'PIN_VERIFY', identifier: rlId });
+  if (!rl.allowed) {
+    return {
+      ok: false,
+      reason: rl.message || 'Demasiados intentos de PIN fallidos. Espera unos minutos antes de reintentar.',
+    };
   }
 
   const sb = getServerSupabaseClient();
@@ -332,11 +348,13 @@ export async function verifyInternalAuthPinServer(
     const prof = profiles.find((p: any) => (p.email || '').toLowerCase() === cleanEmail);
     const profPin = (prof?.permissions?.pin_hash || prof?.permissions?.pin_code || '').toString().trim();
     if (profPin && verifyHashedOrLegacyPin(cleanPin, profPin).match) {
+      await clearRateLimit({ req: rlReq, action: 'PIN_VERIFY', identifier: rlId });
       return { ok: true, authorizedBy: prof?.full_name || cleanEmail };
     }
     const reg = registry.find((r: any) => (r.email || '').toLowerCase() === cleanEmail);
     const regPin = (reg?.pin_hash || reg?.pin_code || '').toString().trim();
     if (regPin && verifyHashedOrLegacyPin(cleanPin, regPin).match) {
+      await clearRateLimit({ req: rlReq, action: 'PIN_VERIFY', identifier: rlId });
       return { ok: true, authorizedBy: reg?.full_name || cleanEmail };
     }
   }
@@ -348,6 +366,7 @@ export async function verifyInternalAuthPinServer(
     const roleLower = (p.role || '').toString().toLowerCase();
     const pPin = (p.permissions?.pin_hash || p.permissions?.pin_code || '').toString().trim();
     if (isActive && privilegedRoles.some((r) => roleLower.includes(r)) && pPin && verifyHashedOrLegacyPin(cleanPin, pPin).match) {
+      await clearRateLimit({ req: rlReq, action: 'PIN_VERIFY', identifier: rlId });
       return { ok: true, authorizedBy: p.full_name || p.email || 'Administrador' };
     }
   }
@@ -356,15 +375,18 @@ export async function verifyInternalAuthPinServer(
     const roleLower = (r.role || '').toString().toLowerCase();
     const rPin = (r.pin_hash || r.pin_code || '').toString().trim();
     if (isActive && privilegedRoles.some((pr) => roleLower.includes(pr)) && rPin && verifyHashedOrLegacyPin(cleanPin, rPin).match) {
+      await clearRateLimit({ req: rlReq, action: 'PIN_VERIFY', identifier: rlId });
       return { ok: true, authorizedBy: r.full_name || r.email || 'Administrador' };
     }
   }
 
   // 3. Verificar PIN maestro configurado (hash scrypt o legado)
   if (masterPin && verifyHashedOrLegacyPin(cleanPin, masterPin).match) {
+    await clearRateLimit({ req: rlReq, action: 'PIN_VERIFY', identifier: rlId });
     return { ok: true, authorizedBy: 'PIN Maestro Administrativo' };
   }
 
+  await recordRateLimitFailure({ req: rlReq, action: 'PIN_VERIFY', identifier: rlId });
   return {
     ok: false,
     reason: 'PIN de autorización interno incorrecto. Verifica tu PIN en Gerencia → Gestión de Usuarios.',

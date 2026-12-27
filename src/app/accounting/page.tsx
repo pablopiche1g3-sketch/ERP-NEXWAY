@@ -57,6 +57,7 @@ import FixedAssetsAndAnnualCloseTab from './components/FixedAssetsAndAnnualClose
 import FiscalMonitorDteTab from './components/FiscalMonitorDteTab';
 import { verifySecurityPin } from '@/lib/credit-authorization';
 import { logAuditEvent } from '@/lib/audit-trail';
+import { reverseDoubleEntryJournal } from '@/lib/accounting-journal';
 import UtilityBillsTab, {
   UTILITY_BILLS_CONFIG_KEY,
   type UtilityBillRecord,
@@ -914,22 +915,41 @@ export default function AccountingPage() {
       toast({
         variant: 'destructive',
         title: `Período ${entryPeriodKey} Cerrado 🔒`,
-        description: 'No se pueden eliminar partidas de un mes tributario cerrado. Reabre el período para realizar ajustes.',
+        description: 'No se pueden revertir partidas de un mes tributario cerrado. Reabre el período para realizar ajustes.',
       });
       return;
     }
+    const reason =
+      typeof window !== 'undefined'
+        ? window.prompt('Motivo de la reversa contable (se creará un contra-asiento formal sin borrar el registro original):')
+        : '';
+    if (!reason || reason.trim().length < 4) {
+      toast({ variant: 'destructive', title: 'Reversa cancelada', description: 'Ingresa un motivo válido (mínimo 4 caracteres).' });
+      return;
+    }
     try {
-      const { error } = await supabase
-        .from('journal')
-        .delete()
-        .eq('id', id);
+      const rev = await reverseDoubleEntryJournal({
+        journalId: id,
+        reason: reason.trim(),
+      });
+      if (!rev.success) throw new Error(rev.error || 'No se pudo registrar la reversa contable.');
 
-      if (error) throw error;
+      void logAuditEvent({
+        module: 'CONTABILIDAD',
+        action: 'REVERSA_PARTIDA_CONTABLE',
+        entity: id,
+        summary: `Contra-asiento ${rev.reversalJournalId || ''} generado para revertir partida ${id}. Motivo: ${reason.trim()}`,
+        severity: 'WARNING',
+        metadata: { reason: reason.trim(), originalJournalId: id, reversalJournalId: rev.reversalJournalId },
+      });
 
-      toast({ title: "Registro Removido", description: "El asiento ha sido eliminado." });
+      toast({
+        title: 'Reversa Contable Registrada',
+        description: 'Se creó el contra-asiento formal conservando intacta la partida original para auditoría.',
+      });
       await loadAccountingData();
     } catch (e: any) {
-      toast({ variant: "destructive", title: "Error", description: e.message || "No se pudo eliminar." });
+      toast({ variant: 'destructive', title: 'Error', description: e.message || 'No se pudo generar el contra-asiento.' });
     }
   };
 
@@ -1350,7 +1370,6 @@ export default function AccountingPage() {
   const handleTogglePeriodClose = async () => {
     setTogglingClose(true);
     try {
-      const next = { ...closedPeriods };
       if (isCurrentPeriodClosed) {
         const enteredPin =
           typeof window !== 'undefined'
@@ -1358,12 +1377,6 @@ export default function AccountingPage() {
             : '';
         if (!enteredPin || enteredPin.trim().length < 4) {
           toast({ variant: 'destructive', title: 'Reapertura cancelada', description: 'Se requiere un PIN de autorización válido.' });
-          setTogglingClose(false);
-          return;
-        }
-        const pinCheck = await verifySecurityPin(enteredPin.trim());
-        if (!pinCheck.valid) {
-          toast({ variant: 'destructive', title: 'PIN inválido', description: 'No autorizado para reabrir un período contable cerrado.' });
           setTogglingClose(false);
           return;
         }
@@ -1376,14 +1389,25 @@ export default function AccountingPage() {
           setTogglingClose(false);
           return;
         }
-        delete next[currentPeriodKey];
-        void logAuditEvent({
-          module: 'CONTABILIDAD',
-          action: 'REAPERTURA_PERIODO_CONTABLE',
-          entity: currentPeriodKey,
-          summary: `Período ${filterMonth}/${filterYear} reabierto por ${pinCheck.authorizedByName}. Motivo: ${reason.trim()}`,
-          userEmail: pinCheck.authorizedByEmail,
-          severity: 'CRITICAL',
+
+        const resp = await fetch('/api/accounting/period-reopen', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'reopen',
+            periodKey: currentPeriodKey,
+            pin: enteredPin.trim(),
+            reason: reason.trim(),
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data?.ok) {
+          throw new Error(data?.error || 'No autorizado para reabrir este período contable.');
+        }
+        setClosedPeriods(data.closedPeriods || {});
+        toast({
+          title: `Período ${filterMonth}/${filterYear} Reabierto 🔓`,
+          description: `Reapertura autorizada en servidor por ${data.authorizedBy || 'Administrador'} y registrada en bitácora inmutable.`,
         });
       } else {
         const totalDebe = trialBalanceAccounts.reduce((s, a) => s + (a.debit || 0), 0);
@@ -1398,8 +1422,7 @@ export default function AccountingPage() {
           setTogglingClose(false);
           return;
         }
-        next[currentPeriodKey] = {
-          closedAt: new Date().toISOString(),
+        const summary = {
           totalDebe: Number(totalDebe.toFixed(2)),
           totalHaber: Number(totalHaber.toFixed(2)),
           ivaDebito: Number(totalDebitFiscal.toFixed(2)),
@@ -1407,18 +1430,26 @@ export default function AccountingPage() {
           ivaNeto: Number(f07TaxBalance.toFixed(2)),
           f14Total: Number(f14Total.toFixed(2)),
         };
+
+        const resp = await fetch('/api/accounting/period-reopen', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'close',
+            periodKey: currentPeriodKey,
+            summary,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data?.ok) {
+          throw new Error(data?.error || 'No se pudo cerrar el período contable.');
+        }
+        setClosedPeriods(data.closedPeriods || {});
+        toast({
+          title: `Período Tributario ${filterMonth}/${filterYear} Cerrado 🔒`,
+          description: `Cerrado y bloqueado contra cambios. IVA F-07: $${f07TaxBalance.toFixed(2)} · Pago a Cuenta F-14: $${f14Total.toFixed(2)}.`,
+        });
       }
-      const { error } = await supabase
-        .from('system_config')
-        .upsert({ key: 'accounting_closed_periods', value: next }, { onConflict: 'key' });
-      if (error) throw error;
-      setClosedPeriods(next);
-      toast({
-        title: isCurrentPeriodClosed ? `Período ${filterMonth}/${filterYear} Reabierto 🔓` : `Período Tributario ${filterMonth}/${filterYear} Cerrado 🔒`,
-        description: isCurrentPeriodClosed
-          ? 'El mes tributario vuelve a estar abierto para ajustes y nuevas partidas.'
-          : `Cerrado y bloqueado contra cambios. IVA F-07: $${f07TaxBalance.toFixed(2)} · Pago a Cuenta F-14: $${f14Total.toFixed(2)}.`,
-      });
     } catch (err: any) {
       toast({ variant: 'destructive', title: 'Error', description: err?.message || 'No se pudo actualizar el cierre.' });
     } finally {

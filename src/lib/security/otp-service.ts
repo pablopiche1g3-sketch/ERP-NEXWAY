@@ -262,7 +262,15 @@ export async function verifyAndConsumeOtp(params: {
 }
 
 function getHmacSecret(): string {
-  return process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'nexway-otp-secret';
+  const secret =
+    process.env.OTP_SIGNING_SECRET ||
+    process.env.SESSION_SIGNING_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    '';
+  if (!secret || secret.trim().length < 16) {
+    throw new Error('OTP_SIGNING_SECRET no configurado en servidor.');
+  }
+  return secret.trim();
 }
 
 export function signShortLivedRecoveryGrant(email: string, purpose: OtpPurpose): string {

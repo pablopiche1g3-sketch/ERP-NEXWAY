@@ -13,6 +13,7 @@ export interface PostDoubleEntryParams {
   type?: 'Avanzado' | 'Ingreso' | 'Egreso';
   branchId?: string | null;
   costCenterId?: string | null;
+  reversesJournalId?: string | null;
   lines: JournalLineItem[];
   createdAt?: string;
 }
@@ -29,6 +30,7 @@ export async function postDoubleEntryJournal(params: PostDoubleEntryParams) {
     type = 'Avanzado',
     branchId = null,
     costCenterId = null,
+    reversesJournalId = null,
     lines,
     createdAt
   } = params;
@@ -83,24 +85,39 @@ export async function postDoubleEntryJournal(params: PostDoubleEntryParams) {
       // Si no se puede leer system_config, no bloquear flujo operativo
     }
 
-    // 2.5 Intentar ejecución atómica en Postgres vía RPC (con respaldo seguro si no está desplegado en el cliente)
+    // 2.5 Intentar ejecución atómica en Postgres vía RPC (con respaldo retrocompatible si el cliente tiene firma previa)
     try {
-      const { data: rpcData, error: rpcErr } = await supabase.rpc('fn_post_double_entry_atomic', {
+      const mappedLines = (lines || []).map((l) => ({
+        account_code: l.account_code,
+        debit: Number(l.debit || 0),
+        credit: Number(l.credit || 0),
+      }));
+      let { data: rpcData, error: rpcErr } = await supabase.rpc('fn_post_double_entry_atomic', {
         p_description: description,
         p_amount: amount,
         p_type: type,
         p_branch_id: branchId || null,
-        p_lines: (lines || []).map((l) => ({
-          account_code: l.account_code,
-          debit: Number(l.debit || 0),
-          credit: Number(l.credit || 0),
-        })),
+        p_lines: mappedLines,
         p_created_at: createdAt || new Date().toISOString(),
+        p_cost_center_id: costCenterId || null,
+        p_reverses_journal_id: reversesJournalId || null,
       });
+      if (rpcErr && /could not find the function|function .* does not exist/i.test(rpcErr.message || '')) {
+        const legacyRpc = await supabase.rpc('fn_post_double_entry_atomic', {
+          p_description: description,
+          p_amount: amount,
+          p_type: type,
+          p_branch_id: branchId || null,
+          p_lines: mappedLines,
+          p_created_at: createdAt || new Date().toISOString(),
+        });
+        rpcData = legacyRpc.data;
+        rpcErr = legacyRpc.error;
+      }
       if (!rpcErr && rpcData?.ok) {
         return { success: true, journalId: rpcData.journal_id };
       }
-      if (rpcErr && /PERIODO_CERRADO|PARTIDA_DESCUADRADA/i.test(rpcErr.message || '')) {
+      if (rpcErr && /PERIODO_CERRADO|PARTIDA_DESCUADRADA|PARTIDA_INMUTABLE/i.test(rpcErr.message || '')) {
         return { success: false, error: new Error(rpcErr.message) };
       }
     } catch {
@@ -116,6 +133,10 @@ export async function postDoubleEntryJournal(params: PostDoubleEntryParams) {
 
     if (costCenterId) {
       journalPayload.cost_center_id = costCenterId;
+    }
+
+    if (reversesJournalId) {
+      journalPayload.reverses_journal_id = reversesJournalId;
     }
 
     if (createdAt) {
@@ -157,5 +178,57 @@ export async function postDoubleEntryJournal(params: PostDoubleEntryParams) {
   } catch (err: any) {
     console.error('Excepción en postDoubleEntryJournal:', err);
     return { success: false, error: err };
+  }
+}
+
+/**
+ * Reversa contable formal (contra-asiento enlazado):
+ * Nunca elimina ni modifica la partida original; crea un asiento espejo invirtiendo Debe y Haber.
+ */
+export async function reverseDoubleEntryJournal(params: {
+  journalId: string;
+  reason: string;
+  operatorEmail?: string;
+}): Promise<{ success: boolean; reversalJournalId?: string; error?: string }> {
+  try {
+    const { data: orig, error: origErr } = await supabase
+      .from('journal')
+      .select('id, description, amount, type, branch_id, cost_center_id, created_at')
+      .eq('id', params.journalId)
+      .maybeSingle();
+
+    if (origErr || !orig) {
+      return { success: false, error: 'No se encontró la partida original a revertir.' };
+    }
+
+    const { data: origLines } = await supabase
+      .from('journal_lines')
+      .select('account_code, debit, credit')
+      .eq('journal_id', params.journalId);
+
+    const reversedLines: JournalLineItem[] = (origLines || []).map((l: any) => ({
+      account_code: String(l.account_code || '9999'),
+      account_name: `Reversa ${l.account_code || ''}`,
+      debit: Number(l.credit || 0),
+      credit: Number(l.debit || 0),
+    }));
+
+    const amount = Number(orig.amount || 0);
+    const res = await postDoubleEntryJournal({
+      description: `REVERSA [${String(orig.id).slice(0, 8)}] ${orig.description || ''} · Motivo: ${params.reason}`,
+      amount,
+      type: reversedLines.length > 0 ? 'Avanzado' : orig.type === 'Ingreso' ? 'Egreso' : 'Ingreso',
+      branchId: orig.branch_id || null,
+      costCenterId: orig.cost_center_id || null,
+      reversesJournalId: orig.id,
+      lines: reversedLines,
+    });
+
+    if (!res.success) {
+      return { success: false, error: (res.error as any)?.message || 'No se pudo generar el contra-asiento.' };
+    }
+    return { success: true, reversalJournalId: res.journalId };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error generando reversa contable.' };
   }
 }

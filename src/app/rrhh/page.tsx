@@ -19,6 +19,7 @@ import { ModuleManualButton } from '@/components/ModuleManualButton';
 import { supabase } from '@/supabase/client';
 import {
   HR_UPDATED_EVENT,
+  loadEditableHrLegalParams,
   loadUnifiedHrEmployees,
   type HrEmployeeRecord,
 } from '@/lib/hr-sv-2026';
@@ -69,6 +70,7 @@ function RrhhContent() {
           .from('sales')
           .select('total, status')
           .gte('created_at', monthStart.toISOString()),
+        loadEditableHrLegalParams(),
       ]);
 
       setEmployees(empList);

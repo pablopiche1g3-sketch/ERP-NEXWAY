@@ -1,45 +1,20 @@
 import { supabase } from '@/supabase/client';
 import { fetchSystemAppUsers, isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
 import { calculateElSalvadorStatutory, type PayrollFrequency } from '@/lib/payroll-helpers';
+import {
+  HR_LEGAL_PARAMS_CONFIG_KEY,
+  SV_2026_LEGAL_PARAMS,
+  getActiveHrLegalParams,
+  setActiveHrLegalParamsCache,
+  type HrLegalParamsConfig,
+} from '@/lib/hr-legal-params-store';
+
+export { HR_LEGAL_PARAMS_CONFIG_KEY, SV_2026_LEGAL_PARAMS, getActiveHrLegalParams };
+export type { HrLegalParamsConfig };
 
 export const HR_EMPLOYEES_DIRECTORY_KEY = 'hr_employees_directory';
 export const PAYROLL_HR_REGISTRY_KEY = 'payroll_hr_registry';
-export const HR_LEGAL_PARAMS_CONFIG_KEY = 'hr_legal_params_sv';
 export const HR_UPDATED_EVENT = 'nexway:hr-updated';
-
-/**
- * Parámetros oficiales vigentes 2026 — Ministerio de Trabajo (MTPS) y Ministerio de Hacienda (MH) El Salvador
- */
-export const SV_2026_LEGAL_PARAMS = {
-  // Salarios mínimos vigentes MTPS (Decreto salarial vigente 2026)
-  minimumWages: {
-    COMERCIO_SERVICIOS: { label: 'Comercio, Servicios e Industria', monthly: 408.8, daily: 13.44 },
-    MAQUILA: { label: 'Maquila Textil y Confección', monthly: 402.32, daily: 13.23 },
-    CANA_CAFE: { label: 'Caña de Azúcar y Beneficios de Café', monthly: 305.23, daily: 10.04 },
-    AGROPECUARIO: { label: 'Agropecuario, Pesca y Recolección Café', monthly: 272.53, daily: 8.96 },
-  },
-  // ISSS Salud
-  isssEmployeeRate: 0.03,
-  isssEmployerRate: 0.075,
-  isssMonthlyCapSalary: 1000.0,
-  isssMaxEmployeeMonthly: 30.0,
-  isssMaxEmployerMonthly: 75.0,
-  // AFP Previsional
-  afpEmployeeRate: 0.0725,
-  afpEmployerRate: 0.0875,
-  // INCAF (antes INSAFORP) — obligatorio con 10 o más trabajadores en planilla
-  incafEmployerRate: 0.01,
-  incafMinEmployeesThreshold: 10,
-  // Tabla ISR Decreto Ejecutivo N.° 10 MH (Tramo I exento hasta $550.00/mes)
-  isrMonthlyExemptThreshold: 550.0,
-  // Aguinaldo 2026 — Decreto Legislativo N.° 669 (sep 2026)
-  aguinaldoWindowLabel: '1 de octubre al 20 de diciembre',
-  aguinaldoReferenceMonthDay: '12-12', // 12 de diciembre
-  aguinaldoIsrExemptCap: 1500.0,
-  // Vacaciones — Código de Trabajo SV
-  vacationDaysPerYear: 15,
-  vacationBonusRate: 0.3, // +30% de recargo
-} as const;
 
 export type MinimumWageSector = keyof typeof SV_2026_LEGAL_PARAMS.minimumWages;
 export type HrContractType = 'TIEMPO_COMPLETO' | 'MEDIO_TIEMPO' | 'SERVICIOS_FSE';
@@ -158,14 +133,16 @@ export function calculateSv2026FullCost(params: {
     };
   }
 
+  const cfg = getActiveHrLegalParams();
   const empStatutory = calculateElSalvadorStatutory(safeGross, frequency);
-  const isssEmployerCap = frequency === 'QUINCENAL' ? 37.5 : SV_2026_LEGAL_PARAMS.isssMaxEmployerMonthly;
+  const monthlyIsssEmployerCap = Number(cfg.isssMonthlyCapSalary || 1000) * Number(cfg.isssEmployerRate || 0.075);
+  const isssEmployerCap = frequency === 'QUINCENAL' ? monthlyIsssEmployerCap / 2 : monthlyIsssEmployerCap;
   const isssEmployer = Number(
-    Math.min(safeGross * SV_2026_LEGAL_PARAMS.isssEmployerRate, isssEmployerCap).toFixed(2)
+    Math.min(safeGross * Number(cfg.isssEmployerRate || 0.075), isssEmployerCap).toFixed(2)
   );
-  const afpEmployer = Number((safeGross * SV_2026_LEGAL_PARAMS.afpEmployerRate).toFixed(2));
+  const afpEmployer = Number((safeGross * Number(cfg.afpEmployerRate || 0.0875)).toFixed(2));
   const incafEmployer = params.applyIncaf
-    ? Number((safeGross * SV_2026_LEGAL_PARAMS.incafEmployerRate).toFixed(2))
+    ? Number((safeGross * Number(cfg.incafEmployerRate || 0.01)).toFixed(2))
     : 0;
   const totalEmployerTaxes = Number((isssEmployer + afpEmployer + incafEmployer).toFixed(2));
 
@@ -175,7 +152,7 @@ export function calculateSv2026FullCost(params: {
   const yrs = Number(params.yearsOfService || 0);
   const aguinaldoDays = yrs >= 10 ? 21 : yrs >= 3 ? 19 : 15;
   const monthlyAguinaldoFull = (daily * aguinaldoDays) / 12;
-  const monthlyVacationFull = (daily * SV_2026_LEGAL_PARAMS.vacationDaysPerYear * (1 + SV_2026_LEGAL_PARAMS.vacationBonusRate)) / 12;
+  const monthlyVacationFull = (daily * cfg.vacationDaysPerYear * (1 + cfg.vacationBonusRate)) / 12;
 
   const divisor = frequency === 'QUINCENAL' ? 2 : 1;
   const monthlyAguinaldoProvision = Number((monthlyAguinaldoFull / divisor).toFixed(2));
@@ -272,8 +249,9 @@ export function calculateAguinaldo2026(
     grossAguinaldo = Number((dailySalary * 15).toFixed(2));
   }
 
-  const exemptAmount = Number(Math.min(grossAguinaldo, SV_2026_LEGAL_PARAMS.aguinaldoIsrExemptCap).toFixed(2));
-  const taxableExcess = Number(Math.max(0, grossAguinaldo - SV_2026_LEGAL_PARAMS.aguinaldoIsrExemptCap).toFixed(2));
+  const cfg = getActiveHrLegalParams();
+  const exemptAmount = Number(Math.min(grossAguinaldo, cfg.aguinaldoIsrExemptCap).toFixed(2));
+  const taxableExcess = Number(Math.max(0, grossAguinaldo - cfg.aguinaldoIsrExemptCap).toFixed(2));
   // Si hay excedente gravado, aplica retención estimada según tabla mensual MH sobre el excedente
   const estimatedIsrOnExcess = taxableExcess > 0 ? calculateElSalvadorStatutory(taxableExcess, 'MENSUAL').renta : 0;
   const netAguinaldo = Number(Math.max(0, grossAguinaldo - estimatedIsrOnExcess).toFixed(2));
@@ -293,10 +271,11 @@ export function calculateAguinaldo2026(
 }
 
 export function calculateVacationSv(monthlySalary: number): VacationSvCalculation {
+  const cfg = getActiveHrLegalParams();
   const safeMonthly = Math.max(0, Number(monthlySalary) || 0);
   const dailySalary = safeMonthly / 30;
-  const base15Days = Number((dailySalary * SV_2026_LEGAL_PARAMS.vacationDaysPerYear).toFixed(2));
-  const bonus30Pct = Number((base15Days * SV_2026_LEGAL_PARAMS.vacationBonusRate).toFixed(2));
+  const base15Days = Number((dailySalary * cfg.vacationDaysPerYear).toFixed(2));
+  const bonus30Pct = Number((base15Days * cfg.vacationBonusRate).toFixed(2));
   const totalVacationPay = Number((base15Days + bonus30Pct).toFixed(2));
   const monthlyProvision = Number((totalVacationPay / 12).toFixed(2));
   return {
@@ -671,9 +650,10 @@ export function calculateSeveranceSv2026(params: {
   pendingWorkedDays: number;
   pendingLoansDeduction: number;
 }): SeveranceSv2026Result {
+  const cfg = getActiveHrLegalParams();
   const safeMonthly = Math.max(0, Number(params.monthlySalary) || 0);
   const dailySalary = safeMonthly / 30;
-  const sectorDailyMin = SV_2026_LEGAL_PARAMS.minimumWages[params.wageSector]?.daily || 13.44;
+  const sectorDailyMin = cfg.minimumWages[params.wageSector]?.daily || 13.44;
 
   const hire = new Date(`${params.hireDate}T00:00:00`);
   const term = new Date(`${params.terminationDate}T00:00:00`);
@@ -822,7 +802,7 @@ export async function saveHrOvertimeAndLeaves(
  * Carga parámetros legales laborales SV editables desde system_config('hr_legal_params_sv')
  * con respaldo automático a SV_2026_LEGAL_PARAMS.
  */
-export async function loadEditableHrLegalParams(): Promise<typeof SV_2026_LEGAL_PARAMS> {
+export async function loadEditableHrLegalParams(): Promise<HrLegalParamsConfig> {
   try {
     const { data } = await supabase
       .from('system_config')
@@ -830,19 +810,12 @@ export async function loadEditableHrLegalParams(): Promise<typeof SV_2026_LEGAL_
       .eq('key', HR_LEGAL_PARAMS_CONFIG_KEY)
       .maybeSingle();
     if (data?.value && typeof data.value === 'object') {
-      return {
-        ...SV_2026_LEGAL_PARAMS,
-        ...(data.value as any),
-        minimumWages: {
-          ...SV_2026_LEGAL_PARAMS.minimumWages,
-          ...((data.value as any).minimumWages || {}),
-        },
-      };
+      return setActiveHrLegalParamsCache(data.value as Record<string, any>);
     }
   } catch {
     // fallback
   }
-  return SV_2026_LEGAL_PARAMS;
+  return setActiveHrLegalParamsCache(null);
 }
 
 export async function saveEditableHrLegalParams(
@@ -852,6 +825,7 @@ export async function saveEditableHrLegalParams(
     .from('system_config')
     .upsert({ key: HR_LEGAL_PARAMS_CONFIG_KEY, value: overrides }, { onConflict: 'key' });
   if (error) return { ok: false, error: error.message };
+  setActiveHrLegalParamsCache(overrides);
   notifyHrUpdated();
   return { ok: true };
 }

@@ -117,7 +117,7 @@ async function verifyPinInternal(params: {
   }
 
   const masterStored = String(
-    masterRow?.value?.managerPinHash || masterRow?.value?.managerPin || '2026'
+    masterRow?.value?.managerPinHash || masterRow?.value?.managerPin || ''
   ).trim();
   if (masterStored && verifyHashedOrLegacyPin(cleanPin, masterStored).match) {
     await clearRateLimit({ req, action: 'PIN_VERIFY', identifier: callerEmail });

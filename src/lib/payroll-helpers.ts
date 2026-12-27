@@ -1,4 +1,6 @@
 import { supabase } from '@/supabase/client';
+import { postDoubleEntryJournal } from '@/lib/accounting-journal';
+import { getActiveHrLegalParams } from '@/lib/hr-legal-params-store';
 
 export type PayrollFrequency = 'QUINCENAL' | 'MENSUAL';
 export type PayrollPaymentAccount = '1102' | '1101'; // 1102 Bancos, 1101 Efectivo
@@ -184,11 +186,16 @@ export function buildLoanSchedule(params: {
  * Cálculo de deducciones legales de El Salvador (ISSS, AFP, ISR) adaptado a modalidad Quincenal o Mensual.
  */
 export function calculateElSalvadorStatutory(grossTaxable: number, frequency: PayrollFrequency) {
+  const cfg = getActiveHrLegalParams();
   const safeGross = Math.max(0, Number(grossTaxable) || 0);
-  const isssCap = frequency === 'QUINCENAL' ? 15.0 : 30.0;
-  const isss = Number(Math.min(safeGross * 0.03, isssCap).toFixed(2));
-  const afp = Number((safeGross * 0.0725).toFixed(2));
+  const monthlyIsssCap = Number(cfg.isssMonthlyCapSalary || 1000) * Number(cfg.isssEmployeeRate || 0.03);
+  const isssCap = frequency === 'QUINCENAL' ? monthlyIsssCap / 2 : monthlyIsssCap;
+  const isss = Number(Math.min(safeGross * Number(cfg.isssEmployeeRate || 0.03), isssCap).toFixed(2));
+  const afp = Number((safeGross * Number(cfg.afpEmployeeRate || 0.0725)).toFixed(2));
   const taxableRenta = Math.max(0, safeGross - isss - afp);
+
+  const exemptMonthly = Number(cfg.isrMonthlyExemptThreshold || 550);
+  const exemptBiweekly = Number((exemptMonthly / 2).toFixed(2));
 
   let renta = 0;
   if (frequency === 'QUINCENAL') {
@@ -197,8 +204,8 @@ export function calculateElSalvadorStatutory(grossTaxable: number, frequency: Pa
       renta = 144.28 + (taxableRenta - 1019.05) * 0.30;
     } else if (taxableRenta > 447.62) {
       renta = 30.0 + (taxableRenta - 447.62) * 0.20;
-    } else if (taxableRenta > 275.0) {
-      renta = 8.83 + (taxableRenta - 275.0) * 0.10;
+    } else if (taxableRenta > exemptBiweekly) {
+      renta = 8.83 + (taxableRenta - exemptBiweekly) * 0.10;
     }
   } else {
     // Tabla Oficial MH El Salvador — Pago Mensual
@@ -206,8 +213,8 @@ export function calculateElSalvadorStatutory(grossTaxable: number, frequency: Pa
       renta = 288.57 + (taxableRenta - 2038.1) * 0.30;
     } else if (taxableRenta > 895.24) {
       renta = 60.0 + (taxableRenta - 895.24) * 0.20;
-    } else if (taxableRenta > 550.0) {
-      renta = 17.67 + (taxableRenta - 550.0) * 0.10;
+    } else if (taxableRenta > exemptMonthly) {
+      renta = 17.67 + (taxableRenta - exemptMonthly) * 0.10;
     }
   }
 
@@ -219,21 +226,20 @@ export function calculateElSalvadorStatutory(grossTaxable: number, frequency: Pa
 }
 
 /**
- * Aportes patronales vigentes en El Salvador 2026:
- * - ISSS Patronal: 7.5% (techo $1,000/mes → máx. $75.00/mes o $37.50/quincena)
- * - AFP Patronal: 8.75%
- * - INCAF (antes INSAFORP): 1.0% (obligatorio con 10 o más empleados)
+ * Aportes patronales vigentes en El Salvador (lee parámetros activos de `hr_legal_params_sv`).
  */
 export function calculateElSalvadorEmployerCost(
   grossTaxable: number,
   frequency: PayrollFrequency,
   applyIncaf = false
 ) {
+  const cfg = getActiveHrLegalParams();
   const safeGross = Math.max(0, Number(grossTaxable) || 0);
-  const isssEmployerCap = frequency === 'QUINCENAL' ? 37.5 : 75.0;
-  const isssEmployer = Number(Math.min(safeGross * 0.075, isssEmployerCap).toFixed(2));
-  const afpEmployer = Number((safeGross * 0.0875).toFixed(2));
-  const incafEmployer = applyIncaf ? Number((safeGross * 0.01).toFixed(2)) : 0;
+  const monthlyCap = Number(cfg.isssMonthlyCapSalary || 1000) * Number(cfg.isssEmployerRate || 0.075);
+  const isssEmployerCap = frequency === 'QUINCENAL' ? monthlyCap / 2 : monthlyCap;
+  const isssEmployer = Number(Math.min(safeGross * Number(cfg.isssEmployerRate || 0.075), isssEmployerCap).toFixed(2));
+  const afpEmployer = Number((safeGross * Number(cfg.afpEmployerRate || 0.0875)).toFixed(2));
+  const incafEmployer = applyIncaf ? Number((safeGross * Number(cfg.incafEmployerRate || 0.01)).toFixed(2)) : 0;
   return {
     isssEmployer,
     afpEmployer,
@@ -292,44 +298,33 @@ export async function postPayrollAccountingEntry(params: {
 
   const description = `Planilla ${params.frequency} [${params.folio}] · Período ${params.period} (ISSS/AFP/ISR $${retentions.toFixed(2)}, Préstamos $${loans.toFixed(2)}, Neto $${computedNet.toFixed(2)})`;
 
-  const { data: insertedJ, error: jErr } = await supabase
-    .from('journal')
-    .insert({
-      description,
-      type: 'Avanzado',
-      amount: gross,
-      created_at: new Date().toISOString(),
-    })
-    .select()
-    .single();
-
-  if (jErr || !insertedJ) throw jErr || new Error('No se pudo crear la partida contable de planilla.');
-
-  const lines: Array<{ journal_id: string; account_code: string; debit: number; credit: number }> = [
-    { journal_id: insertedJ.id, account_code: '6103', debit: gross, credit: 0 },
+  const lines: Array<{ account_code: string; account_name: string; debit: number; credit: number }> = [
+    { account_code: '6103', account_name: 'Sueldos y Salarios', debit: gross, credit: 0 },
   ];
 
   if (retentions > 0) {
-    lines.push({ journal_id: insertedJ.id, account_code: '2105', debit: 0, credit: retentions });
+    lines.push({ account_code: '2105', account_name: 'Retenciones y Aportes por Pagar', debit: 0, credit: retentions });
   }
   if (loans > 0) {
-    lines.push({ journal_id: insertedJ.id, account_code: '1103', debit: 0, credit: loans });
+    lines.push({ account_code: '1103', account_name: 'Cuentas por Cobrar Empleados', debit: 0, credit: loans });
   }
   if (otherDed > 0) {
-    lines.push({ journal_id: insertedJ.id, account_code: '4103', debit: 0, credit: otherDed });
+    lines.push({ account_code: '4103', account_name: 'Otras Deducciones / Recuperaciones', debit: 0, credit: otherDed });
   }
   if (computedNet > 0) {
-    lines.push({ journal_id: insertedJ.id, account_code: params.paymentAccount, debit: 0, credit: computedNet });
+    lines.push({ account_code: params.paymentAccount, account_name: 'Efectivo / Bancos', debit: 0, credit: computedNet });
   }
 
-  const { error: lErr } = await supabase.from('journal_lines').insert(lines);
-  if (lErr) {
-    // Rollback atómico de la cabecera de diario para no dejar partidas huérfanas
-    await supabase.from('journal').delete().eq('id', insertedJ.id);
-    throw lErr;
+  const res = await postDoubleEntryJournal({
+    description,
+    amount: gross,
+    type: 'Avanzado',
+    lines,
+  });
+  if (!res.success || !res.journalId) {
+    throw (res.error as any) || new Error('No se pudo crear la partida contable de planilla.');
   }
-
-  return String(insertedJ.id);
+  return String(res.journalId);
 }
 
 /**
@@ -347,26 +342,19 @@ export async function postLoanDisbursementAccountingEntry(params: {
   const amt = Number(params.amount.toFixed(2));
   if (amt <= 0) return null;
 
-  const { data: insertedJ, error: jErr } = await supabase
-    .from('journal')
-    .insert({
-      description: `Préstamo a Empleado · ${params.employeeLabel} (${params.installmentsCount} cuotas, fin ${params.endDate}) — ${params.reason}`,
-      type: 'Avanzado',
-      amount: amt,
-      created_at: new Date().toISOString(),
-    })
-    .select()
-    .single();
-
-  if (jErr || !insertedJ) throw jErr || new Error('No se pudo registrar asiento del préstamo.');
-
-  const { error: lErr } = await supabase.from('journal_lines').insert([
-    { journal_id: insertedJ.id, account_code: '1103', debit: amt, credit: 0 },
-    { journal_id: insertedJ.id, account_code: params.paymentAccount, debit: 0, credit: amt },
-  ]);
-  if (lErr) throw lErr;
-
-  return String(insertedJ.id);
+  const res = await postDoubleEntryJournal({
+    description: `Préstamo a Empleado · ${params.employeeLabel} (${params.installmentsCount} cuotas, fin ${params.endDate}) — ${params.reason}`,
+    type: 'Avanzado',
+    amount: amt,
+    lines: [
+      { account_code: '1103', account_name: 'Préstamos a Empleados', debit: amt, credit: 0 },
+      { account_code: params.paymentAccount, account_name: 'Efectivo / Bancos', debit: 0, credit: amt },
+    ],
+  });
+  if (!res.success || !res.journalId) {
+    throw (res.error as any) || new Error('No se pudo registrar asiento del préstamo.');
+  }
+  return String(res.journalId);
 }
 
 /**
@@ -381,26 +369,19 @@ export async function postLoanExtraPaymentAccountingEntry(params: {
   const amt = Number(params.amount.toFixed(2));
   if (amt <= 0) return null;
 
-  const { data: insertedJ, error: jErr } = await supabase
-    .from('journal')
-    .insert({
-      description: `Abono / Liquidación Préstamo Empleado · ${params.employeeLabel}`,
-      type: 'Avanzado',
-      amount: amt,
-      created_at: new Date().toISOString(),
-    })
-    .select()
-    .single();
-
-  if (jErr || !insertedJ) throw jErr || new Error('No se pudo registrar asiento del abono.');
-
-  const { error: lErr } = await supabase.from('journal_lines').insert([
-    { journal_id: insertedJ.id, account_code: params.paymentAccount, debit: amt, credit: 0 },
-    { journal_id: insertedJ.id, account_code: '1103', debit: 0, credit: amt },
-  ]);
-  if (lErr) throw lErr;
-
-  return String(insertedJ.id);
+  const res = await postDoubleEntryJournal({
+    description: `Abono / Liquidación Préstamo Empleado · ${params.employeeLabel}`,
+    type: 'Avanzado',
+    amount: amt,
+    lines: [
+      { account_code: params.paymentAccount, account_name: 'Efectivo / Bancos', debit: amt, credit: 0 },
+      { account_code: '1103', account_name: 'Préstamos a Empleados', debit: 0, credit: amt },
+    ],
+  });
+  if (!res.success || !res.journalId) {
+    throw (res.error as any) || new Error('No se pudo registrar asiento del abono.');
+  }
+  return String(res.journalId);
 }
 
 /**
@@ -417,26 +398,19 @@ export async function postCommissionDirectAccountingEntry(params: {
   const amt = Number(params.amount.toFixed(2));
   if (amt <= 0) return null;
 
-  const { data: insertedJ, error: jErr } = await supabase
-    .from('journal')
-    .insert({
-      description: `Pago Comisión / Bono · ${params.employeeLabel} (${params.period}) — ${params.reason}`,
-      type: 'Avanzado',
-      amount: amt,
-      created_at: new Date().toISOString(),
-    })
-    .select()
-    .single();
-
-  if (jErr || !insertedJ) throw jErr || new Error('No se pudo registrar asiento de comisión.');
-
-  const { error: lErr } = await supabase.from('journal_lines').insert([
-    { journal_id: insertedJ.id, account_code: '6102', debit: amt, credit: 0 },
-    { journal_id: insertedJ.id, account_code: params.paymentAccount, debit: 0, credit: amt },
-  ]);
-  if (lErr) throw lErr;
-
-  return String(insertedJ.id);
+  const res = await postDoubleEntryJournal({
+    description: `Pago Comisión / Bono · ${params.employeeLabel} (${params.period}) — ${params.reason}`,
+    type: 'Avanzado',
+    amount: amt,
+    lines: [
+      { account_code: '6102', account_name: 'Gastos de Venta — Comisiones', debit: amt, credit: 0 },
+      { account_code: params.paymentAccount, account_name: 'Efectivo / Bancos', debit: 0, credit: amt },
+    ],
+  });
+  if (!res.success || !res.journalId) {
+    throw (res.error as any) || new Error('No se pudo registrar asiento de comisión.');
+  }
+  return String(res.journalId);
 }
 
 export function formatFriendlyDateEs(ymd?: string): string {

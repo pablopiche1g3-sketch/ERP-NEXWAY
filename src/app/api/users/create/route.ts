@@ -69,7 +69,7 @@ function sanitizePublicPermissions(perms: any): Record<string, any> {
  * Nunca expone `pin_code` ni `pin_hash` en texto plano en la respuesta JSON (solo `has_pin: boolean`).
  */
 export async function GET(request: NextRequest) {
-  const auth = await requireServerAuth(request);
+  const auth = await requireServerRole(request, ['ADMIN', 'ENCARGADO']);
   if (!auth.ok) return auth.response;
 
   try {
@@ -438,25 +438,15 @@ export async function POST(request: NextRequest) {
     // Resolver hash seguro del PIN + bóveda AES-256-GCM para consulta exclusiva de Admin/Gerencia
     const shouldRevokePin = Boolean(revoke_pin);
     let resolvedPinHash = '';
-    let resolvedPinCipher = '';
 
     if (!shouldRevokePin) {
       if (cleanPinInput.length >= 4) {
         resolvedPinHash = isHashedPin(cleanPinInput) ? cleanPinInput : hashSecurityPin(cleanPinInput);
-        if (!isHashedPin(cleanPinInput)) {
-          resolvedPinCipher = encryptPinForAdminVault(cleanPinInput);
-        } else if (prevPerms.pin_cipher) {
-          resolvedPinCipher = String(prevPerms.pin_cipher);
-        }
       } else if (prevPerms.pin_hash && isHashedPin(prevPerms.pin_hash)) {
         resolvedPinHash = prevPerms.pin_hash;
-        if (prevPerms.pin_cipher) {
-          resolvedPinCipher = String(prevPerms.pin_cipher);
-        }
       } else if (prevPerms.pin_code && String(prevPerms.pin_code).trim().length >= 4) {
         const rawOld = String(prevPerms.pin_code).trim();
         resolvedPinHash = hashSecurityPin(rawOld);
-        resolvedPinCipher = encryptPinForAdminVault(rawOld);
       }
     }
 
@@ -476,7 +466,6 @@ export async function POST(request: NextRequest) {
       ...cleanIncomingPerms,
       full_name: displayFullName,
       ...(resolvedPinHash ? { pin_hash: resolvedPinHash } : {}),
-      ...(resolvedPinCipher ? { pin_cipher: resolvedPinCipher } : {}),
       status: status || prevPerms.status || 'ACTIVO',
       modules: Array.isArray(allowed_modules)
         ? allowed_modules
@@ -569,7 +558,6 @@ export async function POST(request: NextRequest) {
         branch_id: profilePayload.branch_id,
         warehouse_id: resolvedWarehouseId,
         ...(resolvedPinHash ? { pin_hash: resolvedPinHash } : {}),
-        ...(resolvedPinCipher ? { pin_cipher: resolvedPinCipher } : {}),
         status: mergedPermissions.status,
         allowed_modules: mergedPermissions.modules,
         allowed_tabs: mergedPermissions.tabs,
@@ -591,6 +579,38 @@ export async function POST(request: NextRequest) {
         },
         { onConflict: 'key' }
       );
+
+      // Auditoría inmutable de cambios de usuario, rol y permisos
+      try {
+        await supabaseAdmin.from('audit_logs').insert({
+          tenant_id: 'tenant-principal',
+          entity_type: 'user_permissions',
+          entity_id: targetUserId,
+          action: existingProfile ? 'USER_ROLE_PERMISSIONS_UPDATED' : 'USER_CREATED',
+          antes: existingProfile
+            ? {
+                email: existingProfile.email,
+                role: existingProfile.role,
+                status: prevPerms.status || null,
+                modules: prevPerms.modules || [],
+                tabs: prevPerms.tabs || [],
+              }
+            : null,
+          despues: {
+            email: formattedEmail,
+            role,
+            status: mergedPermissions.status,
+            modules: mergedPermissions.modules,
+            tabs: mergedPermissions.tabs,
+            pin_changed: cleanPinInput.length >= 4 || shouldRevokePin,
+          },
+          motivo: `Gestión de usuarios por ${auth.ctx.email}`,
+          usuario_id: auth.ctx.userId || null,
+          aprobado_por: auth.ctx.email,
+        });
+      } catch {
+        // non-blocking if audit_logs not yet migrated
+      }
 
       // Si es Administrador y definió nuevo PIN, actualizar también el hash del PIN maestro
       if (
@@ -732,6 +752,22 @@ export async function DELETE(request: NextRequest) {
           .from('system_config')
           .upsert({ key: 'preassigned_roles', value: nextPreObj }, { onConflict: 'key' });
       }
+    }
+
+    try {
+      await supabaseAdmin.from('audit_logs').insert({
+        tenant_id: 'tenant-principal',
+        entity_type: 'user_permissions',
+        entity_id: rawId || cleanEmail || 'deleted-user',
+        action: 'USER_DELETED',
+        antes: { id: rawId || null, email: cleanEmail || null },
+        despues: null,
+        motivo: `Eliminación de usuario por ${auth.ctx.email}`,
+        usuario_id: auth.ctx.userId || null,
+        aprobado_por: auth.ctx.email,
+      });
+    } catch {
+      // non-blocking
     }
 
     return NextResponse.json({
