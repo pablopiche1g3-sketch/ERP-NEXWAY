@@ -33,7 +33,8 @@ import {
   CheckCircle2,
   ShieldCheck,
   Lock,
-  Unlock
+  Unlock,
+  Building2
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -52,6 +53,7 @@ import { useToast } from '@/hooks/use-toast';
 import { SettingsTab } from './components/settings-tab';
 import FiscalReportsTab from './components/FiscalReportsTab';
 import ManualAuditTab from './components/ManualAuditTab';
+import FixedAssetsAndAnnualCloseTab from './components/FixedAssetsAndAnnualCloseTab';
 import UtilityBillsTab, {
   UTILITY_BILLS_CONFIG_KEY,
   type UtilityBillRecord,
@@ -86,39 +88,16 @@ import {
   downloadDgiiCsvFile,
   type MhRentClassification,
 } from '@/lib/hacienda-tax-2026';
+import {
+  DEFAULT_SV_ACCOUNTING_CATALOG,
+  inferAccountGroupFromCode,
+  loadAccountingCatalog,
+  saveAccountingCatalog,
+  type AccountGroup,
+  type AccountingAccount,
+} from '@/lib/accounting-catalog';
 
-// Catálogo de Cuentas Estándar de El Salvador
-const DEFAULT_CATALOG = [
-  // 1 - ACTIVO
-  { code: '1101', name: 'Efectivo y Equivalentes de Efectivo', group: 'Activo' },
-  { code: '1102', name: 'Bancos e Instituciones Financieras', group: 'Activo' },
-  { code: '1103', name: 'Cuentas por Cobrar Clientes', group: 'Activo' },
-  { code: '1104', name: 'IVA Crédito Fiscal (13%)', group: 'Activo' },
-  { code: '1105', name: 'Inventarios de Mercadería', group: 'Activo' },
-  { code: '1201', name: 'Propiedad, Planta y Equipo', group: 'Activo' },
-  // 2 - PASIVO
-  { code: '2101', name: 'Proveedores Locales C/P', group: 'Pasivo' },
-  { code: '2102', name: 'IVA Débito Fiscal (13%)', group: 'Pasivo' },
-  { code: '2103', name: 'Retenciones de IVA por Pagar (1%)', group: 'Pasivo' },
-  { code: '2104', name: 'Pago a Cuenta por Pagar', group: 'Pasivo' },
-  { code: '2105', name: 'Retención Renta por Pagar', group: 'Pasivo' },
-  // 3 - PATRIMONIO
-  { code: '3101', name: 'Capital Social Capitalizado', group: 'Patrimonio' },
-  { code: '3102', name: 'Reserva Legal Obligatoria', group: 'Patrimonio' },
-  { code: '3103', name: 'Utilidades Acumuladas', group: 'Patrimonio' },
-  // 4 - INGRESOS
-  { code: '4101', name: 'Ventas de Mercadería Gravadas', group: 'Ingresos' },
-  { code: '4102', name: 'Ventas de Mercadería Exentas', group: 'Ingresos' },
-  { code: '4103', name: 'Otros Ingresos Operacionales', group: 'Ingresos' },
-  // 5 - COSTOS
-  { code: '5101', name: 'Costo de Ventas', group: 'Costos' },
-  // 6 - GASTOS
-  { code: '6101', name: 'Gastos de Administración', group: 'Gastos' },
-  { code: '6102', name: 'Gastos de Venta y Distribución', group: 'Gastos' },
-  { code: '6103', name: 'Sueldos y Prestaciones (Planilla)', group: 'Gastos' },
-  { code: '6104', name: 'Servicios Básicos', group: 'Gastos' },
-  { code: '6105', name: 'Arrendamientos y Alquileres', group: 'Gastos' },
-];
+const DEFAULT_CATALOG = DEFAULT_SV_ACCOUNTING_CATALOG;
 
 export default function AccountingPage() {
   const router = useRouter();
@@ -151,6 +130,60 @@ export default function AccountingPage() {
   const [instProjects, setInstProjects] = useState<any[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
   const [costCenters, setCostCenters] = useState<any[]>([]);
+  const [catalogAccounts, setCatalogAccounts] = useState<AccountingAccount[]>(DEFAULT_SV_ACCOUNTING_CATALOG);
+  const [newAccCode, setNewAccCode] = useState('');
+  const [newAccName, setNewAccName] = useState('');
+  const [newAccGroup, setNewAccGroup] = useState<AccountGroup>('Gastos');
+  const [savingCatalog, setSavingCatalog] = useState(false);
+
+  useEffect(() => {
+    loadAccountingCatalog().then(setCatalogAccounts).catch(() => {});
+  }, []);
+
+  const handleAddCatalogAccount = async () => {
+    const code = newAccCode.trim();
+    const name = newAccName.trim();
+    if (!code || !name) {
+      toast({ variant: 'destructive', title: 'Datos incompletos', description: 'Ingresa código y nombre de la cuenta.' });
+      return;
+    }
+    if (catalogAccounts.some((a) => a.code === code)) {
+      toast({ variant: 'destructive', title: 'Código duplicado', description: `La cuenta ${code} ya existe en el catálogo.` });
+      return;
+    }
+    setSavingCatalog(true);
+    const nextList: AccountingAccount[] = [
+      ...catalogAccounts,
+      { code, name, group: newAccGroup, active: true, isCustom: true },
+    ].sort((a, b) => a.code.localeCompare(b.code));
+    const res = await saveAccountingCatalog(nextList);
+    setSavingCatalog(false);
+    if (!res.ok) {
+      toast({ variant: 'destructive', title: 'Error guardando cuenta', description: res.error });
+      return;
+    }
+    setCatalogAccounts(nextList);
+    setNewAccCode('');
+    setNewAccName('');
+    toast({ title: 'Cuenta agregada ✓', description: `${code} · ${name} disponible en Libro Diario, Mayor y Balance.` });
+  };
+
+  const handleToggleCatalogAccount = async (code: string) => {
+    const nextList = catalogAccounts.map((a) =>
+      a.code === code ? { ...a, active: a.active === false ? true : false } : a
+    );
+    setCatalogAccounts(nextList);
+    await saveAccountingCatalog(nextList);
+  };
+
+  const handleDeleteCustomAccount = async (code: string) => {
+    const nextList = catalogAccounts.filter((a) => a.code !== code);
+    setCatalogAccounts(nextList);
+    const res = await saveAccountingCatalog(nextList);
+    if (res.ok) {
+      toast({ title: 'Cuenta eliminada', description: `Se removió la subcuenta ${code}.` });
+    }
+  };
 
   const [loadingSales, setLoadingSales] = useState(true);
   const [loadingExpenses, setLoadingExpenses] = useState(true);
@@ -252,7 +285,7 @@ export default function AccountingPage() {
         const mappedJournal = (journalRes.data || []).map(j => {
           const jLines = !linesRes.error
             ? linesData.filter(l => l.journal_id === j.id).map(l => {
-                const acc = DEFAULT_CATALOG.find(a => a.code === l.account_code);
+                const acc = catalogAccounts.find(a => a.code === l.account_code) || DEFAULT_CATALOG.find(a => a.code === l.account_code);
                 return {
                   accountCode: l.account_code,
                   accountName: acc ? acc.name : 'Cuenta Desconocida',
@@ -266,6 +299,7 @@ export default function AccountingPage() {
             id: j.id,
             description: j.description,
             type: j.type,
+            branchId: j.branch_id || null,
             amount: parseFloat(j.amount) || 0,
             timestamp: j.created_at,
             lines: jLines
@@ -1093,7 +1127,7 @@ export default function AccountingPage() {
 
     const hasJournalActivity = Object.keys(realLedger).length > 0;
 
-    return DEFAULT_CATALOG.map(account => {
+    return catalogAccounts.map(account => {
       const isExpenseOrAsset = account.group === 'Activo' || account.group === 'Costos' || account.group === 'Gastos';
       let deb = 0;
       let cred = 0;
@@ -1125,7 +1159,69 @@ export default function AccountingPage() {
         finalBalance
       };
     });
-  }, [journal, totalSales, totalManualIncome, totalExpensesSimplificado, libComprasIVA, libVcIVA, libVcfIVA]);
+  }, [catalogAccounts, journal, totalSales, totalManualIncome, totalExpensesSimplificado, libComprasIVA, libVcIVA, libVcfIVA]);
+
+  // Estado de Resultados (P&L) comparativo por Sucursal para el período seleccionado
+  const branchPnlRows = useMemo(() => {
+    const periodPrefix = `${filterYear}-${filterMonth}`;
+    const inPeriod = (ts?: string) => !ts || String(ts).startsWith(periodPrefix);
+    const branchList = branches.length > 0 ? branches : [{ id: '__general', name: 'Sucursal Principal' }];
+
+    const rows = branchList.map((b: any) => {
+      const bSales = (sales || []).filter(
+        (s: any) => s.status !== 'CANCELADA' && inPeriod(s.timestamp || s.created_at) && (s.branch_id === b.id || (!s.branch_id && branchList.length === 1))
+      );
+      const bPurchases = (purchases || []).filter(
+        (p: any) => inPeriod(p.timestamp || p.created_at) && (p.branch_id === b.id || (!p.branch_id && branchList.length === 1))
+      );
+      const bJournal = (journal || []).filter(
+        (j: any) => inPeriod(j.timestamp) && (j.branchId === b.id || (!j.branchId && branchList.length === 1))
+      );
+
+      const ventas = bSales.reduce((acc: number, s: any) => acc + (Number(s.total) || 0), 0);
+      const compras = bPurchases.reduce((acc: number, p: any) => acc + (Number(p.total) || 0), 0);
+      const gastosOp = bJournal
+        .filter((j: any) => j.type === 'Egreso')
+        .reduce((acc: number, j: any) => acc + (Number(j.amount) || 0), 0);
+      const utilidad = ventas - compras - gastosOp;
+      const margenPct = ventas > 0 ? (utilidad / ventas) * 100 : 0;
+
+      return {
+        id: b.id,
+        name: b.name || 'Sucursal',
+        salesCount: bSales.length,
+        ventas: Number(ventas.toFixed(2)),
+        compras: Number(compras.toFixed(2)),
+        gastosOp: Number(gastosOp.toFixed(2)),
+        utilidad: Number(utilidad.toFixed(2)),
+        margenPct: Number(margenPct.toFixed(1)),
+      };
+    });
+
+    if (branches.length > 1) {
+      const unSales = (sales || []).filter((s: any) => s.status !== 'CANCELADA' && inPeriod(s.timestamp || s.created_at) && !s.branch_id);
+      const unPurchases = (purchases || []).filter((p: any) => inPeriod(p.timestamp || p.created_at) && !p.branch_id);
+      const unJournal = (journal || []).filter((j: any) => inPeriod(j.timestamp) && !j.branchId && j.type === 'Egreso');
+      if (unSales.length > 0 || unPurchases.length > 0 || unJournal.length > 0) {
+        const ventas = unSales.reduce((acc: number, s: any) => acc + (Number(s.total) || 0), 0);
+        const compras = unPurchases.reduce((acc: number, p: any) => acc + (Number(p.total) || 0), 0);
+        const gastosOp = unJournal.reduce((acc: number, j: any) => acc + (Number(j.amount) || 0), 0);
+        const utilidad = ventas - compras - gastosOp;
+        rows.push({
+          id: '__unassigned',
+          name: 'General / Sin sucursal asignada',
+          salesCount: unSales.length,
+          ventas: Number(ventas.toFixed(2)),
+          compras: Number(compras.toFixed(2)),
+          gastosOp: Number(gastosOp.toFixed(2)),
+          utilidad: Number(utilidad.toFixed(2)),
+          margenPct: ventas > 0 ? Number(((utilidad / ventas) * 100).toFixed(1)) : 0,
+        });
+      }
+    }
+
+    return rows;
+  }, [branches, sales, purchases, journal, filterMonth, filterYear]);
 
   // Contexto en vivo para el Asistente Contable IA (Nivel 1 y Nivel 2)
   const aiLiveContext: AccountingLiveContext = useMemo(() => {
@@ -1992,12 +2088,12 @@ export default function AccountingPage() {
               <button
                 type="button"
                 onClick={() => {
-                  if (!['pnl', 'rentabilidad', 'balance-general'].includes(activeTab)) {
+                  if (!['pnl', 'rentabilidad', 'balance-general', 'activos-cierre'].includes(activeTab)) {
                     setActiveTab('pnl');
                   }
                 }}
                 className={`inline-flex items-center justify-center whitespace-nowrap rounded-xl px-4 py-2 font-bold text-xs md:text-sm transition-all ${
-                  ['pnl', 'rentabilidad', 'balance-general'].includes(activeTab)
+                  ['pnl', 'rentabilidad', 'balance-general', 'activos-cierre'].includes(activeTab)
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-foreground'
                 }`}
@@ -2025,7 +2121,7 @@ export default function AccountingPage() {
           </div>
 
           {/* Sub-barra unificada para 6. Resultados y Rentabilidad */}
-          {['pnl', 'rentabilidad', 'balance-general'].includes(activeTab) && (
+          {['pnl', 'rentabilidad', 'balance-general', 'activos-cierre'].includes(activeTab) && (
             <div className="flex flex-wrap items-center gap-2 bg-card border border-border p-1.5 rounded-2xl w-fit shadow-sm">
               {config?.['accounting_pnl'] !== false && (
                 <Button
@@ -2057,6 +2153,15 @@ export default function AccountingPage() {
                 className="rounded-xl h-8 text-xs font-bold gap-1.5"
               >
                 <Scale size={13} /> 3. Balance General (Activo = Pasivo + Patrimonio)
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={activeTab === 'activos-cierre' ? 'default' : 'ghost'}
+                onClick={() => setActiveTab('activos-cierre')}
+                className="rounded-xl h-8 text-xs font-bold gap-1.5"
+              >
+                <Building2 size={13} /> 4. Activos Fijos y Cierre Anual
               </Button>
             </div>
           )}
@@ -2232,43 +2337,127 @@ export default function AccountingPage() {
             ) : activeSubTab === 'mayor' ? (
               <AccountLedgerPanel
                 journal={journal}
-                catalog={DEFAULT_CATALOG}
+                catalog={catalogAccounts}
                 initialAccountCode={selectedLedgerAccount}
               />
             ) : (
-              // CATÁLOGO DE CUENTAS
-              <Card className="bg-card border-border shadow-sm rounded-2xl p-6">
-                <div className="mb-4">
-                  <h3 className="font-bold text-foreground text-sm">Estructura del Catálogo de Cuentas</h3>
-                  <p className="text-slate-400 text-xs">Cuentas contables organizadas según el esquema estándar del Ministerio de Hacienda de El Salvador.</p>
+              // CATÁLOGO DE CUENTAS EDITABLE (NIIF PYMES)
+              <Card className="bg-card border-border shadow-sm rounded-2xl p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-bold text-foreground text-sm">Catálogo de Cuentas Editable (NIIF PYMES · El Salvador)</h3>
+                    <p className="text-muted-foreground text-xs">
+                      Crea subcuentas por banco, gasto o activo (ej. 1102.01 Banco Agrícola). Se reflejan automáticamente en Libro Diario, Mayor y Balance.
+                    </p>
+                  </div>
+                  <Badge variant="outline" className="text-[10px] font-bold">
+                    {catalogAccounts.filter((a) => a.active !== false).length} cuentas activas
+                  </Badge>
                 </div>
+
+                {/* Formulario rápido para agregar cuenta / subcuenta */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-3 rounded-xl bg-muted/40 border border-border">
+                  <Input
+                    placeholder="Código (ej. 1102.01)"
+                    value={newAccCode}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewAccCode(val);
+                      if (val.trim().length >= 1) {
+                        setNewAccGroup(inferAccountGroupFromCode(val));
+                      }
+                    }}
+                    className="sm:col-span-3 h-8 text-xs font-mono"
+                  />
+                  <Input
+                    placeholder="Nombre de la cuenta o subcuenta..."
+                    value={newAccName}
+                    onChange={(e) => setNewAccName(e.target.value)}
+                    className="sm:col-span-5 h-8 text-xs"
+                  />
+                  <select
+                    value={newAccGroup}
+                    onChange={(e) => setNewAccGroup(e.target.value as AccountGroup)}
+                    className="sm:col-span-2 h-8 rounded-lg border border-border bg-background px-2 text-xs font-semibold"
+                  >
+                    <option value="Activo">Activo</option>
+                    <option value="Pasivo">Pasivo</option>
+                    <option value="Patrimonio">Patrimonio</option>
+                    <option value="Ingresos">Ingresos</option>
+                    <option value="Costos">Costos</option>
+                    <option value="Gastos">Gastos</option>
+                  </select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={savingCatalog}
+                    onClick={handleAddCatalogAccount}
+                    className="sm:col-span-2 h-8 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
+                  >
+                    {savingCatalog ? <Loader2 size={13} className="animate-spin" /> : '+ Agregar'}
+                  </Button>
+                </div>
+
                 <div className="overflow-x-auto">
                   <Table>
-                    <TableHeader className="bg-white/10 border-b border-white/10">
+                    <TableHeader className="bg-muted/30 border-b border-border">
                       <TableRow>
-                        <TableHead className="w-32 text-[10px] font-black uppercase text-slate-400">Código</TableHead>
-                        <TableHead className="text-[10px] font-black uppercase text-slate-400">Nombre de la Cuenta</TableHead>
-                        <TableHead className="w-48 text-[10px] font-black uppercase text-slate-400">Rubro Contable</TableHead>
-                        <TableHead className="w-32 text-center text-[10px] font-black uppercase text-slate-400">Estado</TableHead>
+                        <TableHead className="w-32 text-[10px] font-black uppercase text-muted-foreground">Código</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-muted-foreground">Nombre de la Cuenta</TableHead>
+                        <TableHead className="w-40 text-[10px] font-black uppercase text-muted-foreground">Rubro Contable</TableHead>
+                        <TableHead className="w-28 text-center text-[10px] font-black uppercase text-muted-foreground">Estado</TableHead>
+                        <TableHead className="w-28 text-right text-[10px] font-black uppercase text-muted-foreground">Acción</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {DEFAULT_CATALOG.map((acc) => (
-                        <TableRow key={acc.code} className="hover:bg-slate-50/50 dark:hover:bg-muted/20">
-                          <TableCell className="font-mono text-xs font-bold text-slate-600 dark:text-slate-400">{acc.code}</TableCell>
-                          <TableCell className="text-xs font-semibold text-foreground">{acc.name}</TableCell>
+                      {catalogAccounts.map((acc) => (
+                        <TableRow key={acc.code} className={`hover:bg-muted/20 ${acc.active === false ? 'opacity-50' : ''}`}>
+                          <TableCell className="font-mono text-xs font-bold text-foreground">{acc.code}</TableCell>
+                          <TableCell className="text-xs font-semibold text-foreground">
+                            {acc.name}
+                            {acc.isCustom && (
+                              <Badge variant="outline" className="ml-2 text-[9px] border-indigo-500/40 text-indigo-600 dark:text-indigo-400">
+                                Personalizada
+                              </Badge>
+                            )}
+                          </TableCell>
                           <TableCell>
-                            <Badge className={`text-[8px] font-black uppercase h-5 ${
-                              acc.group === 'Activo' ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900/50' :
-                              acc.group === 'Pasivo' ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border border-amber-100 dark:border-amber-900/50' :
-                              acc.group === 'Patrimonio' ? 'bg-purple-50 dark:bg-purple-950/30 text-purple-700 dark:text-purple-400 border border-purple-100 dark:border-purple-900/50' :
-                              acc.group === 'Ingresos' ? 'bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-400 border border-blue-100 dark:border-blue-900/50' :
-                              acc.group === 'Costos' ? 'bg-orange-50 dark:bg-orange-950/30 text-orange-700 dark:text-orange-400 border border-orange-100 dark:border-orange-900/50' :
-                              'bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 border border-rose-100 dark:border-rose-900/50'
+                            <Badge className={`text-[9px] font-black uppercase h-5 ${
+                              acc.group === 'Activo' ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900/50' :
+                              acc.group === 'Pasivo' ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/50' :
+                              acc.group === 'Patrimonio' ? 'bg-purple-50 dark:bg-purple-950/30 text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900/50' :
+                              acc.group === 'Ingresos' ? 'bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-900/50' :
+                              acc.group === 'Costos' ? 'bg-orange-50 dark:bg-orange-950/30 text-orange-700 dark:text-orange-400 border border-orange-200 dark:border-orange-900/50' :
+                              'bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50'
                             }`}>{acc.group}</Badge>
                           </TableCell>
                           <TableCell className="text-center">
-                            <Badge className="bg-card border-border shadow-sm text-slate-600 dark:text-slate-400 text-[8px] font-bold">Activa</Badge>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCatalogAccount(acc.code)}
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                acc.active === false
+                                  ? 'bg-muted text-muted-foreground border-border'
+                                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                              }`}
+                            >
+                              {acc.active === false ? 'Inactiva' : 'Activa'}
+                            </button>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {acc.isCustom ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => handleDeleteCustomAccount(acc.code)}
+                                className="h-7 px-2 text-[10px] text-rose-600 hover:bg-rose-500/10"
+                              >
+                                Eliminar
+                              </Button>
+                            ) : (
+                              <span className="text-[10px] text-muted-foreground">Base NIIF</span>
+                            )}
                           </TableCell>
                         </TableRow>
                       ))}
@@ -2286,7 +2475,7 @@ export default function AccountingPage() {
               purchases={purchases}
               journal={journal}
               branches={branches}
-              catalog={DEFAULT_CATALOG}
+              catalog={catalogAccounts}
               onRefresh={loadAccountingData}
               onOpenNewManualEntry={() => setIsAdvancedModalOpen(true)}
               toast={toast}
@@ -3059,9 +3248,75 @@ export default function AccountingPage() {
                 </div>
               </div>
             </div>
+
+            {/* Comparativa de Estado de Resultados (P&L) por Sucursal */}
+            <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
+              <CardHeader className="p-4 border-b border-border flex flex-row items-center justify-between">
+                <div>
+                  <CardTitle className="text-sm font-black">Estado de Resultados (P&amp;L) por Sucursal — {filterMonth}/{filterYear}</CardTitle>
+                  <CardDescription className="text-xs">
+                    Comparativa real de ventas, compras, gastos operativos y utilidad neta por tienda/sucursal.
+                  </CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent className="p-0">
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader className="bg-muted/40 border-b border-border">
+                      <TableRow>
+                        <TableHead className="text-[10px] font-black uppercase px-4">Sucursal</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-center">Facturas</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-right">Ventas ($)</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-right">Compras ($)</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-right">Gastos Op. ($)</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-right">Utilidad ($)</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-right px-4">Margen %</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {branchPnlRows.map((row) => (
+                        <TableRow key={row.id} className="hover:bg-muted/20">
+                          <TableCell className="px-4 text-xs font-bold text-foreground">{row.name}</TableCell>
+                          <TableCell className="text-center font-mono text-xs">{row.salesCount}</TableCell>
+                          <TableCell className="text-right font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                            ${row.ventas.toFixed(2)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs text-rose-500">
+                            -${row.compras.toFixed(2)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs text-amber-600 dark:text-amber-400">
+                            -${row.gastosOp.toFixed(2)}
+                          </TableCell>
+                          <TableCell className={`text-right font-mono text-xs font-black ${row.utilidad >= 0 ? 'text-blue-600 dark:text-blue-400' : 'text-rose-600'}`}>
+                            ${row.utilidad.toFixed(2)}
+                          </TableCell>
+                          <TableCell className="text-right px-4">
+                            <Badge variant="outline" className={`font-mono text-[10px] font-black ${row.margenPct >= 15 ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400' : row.margenPct >= 0 ? 'border-amber-500/40 text-amber-600' : 'border-rose-500/40 text-rose-600'}`}>
+                              {row.margenPct.toFixed(1)}%
+                            </Badge>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
           </TabsContent>
 
           {/* TAB 6: AJUSTES CONTABLES DEL ERP CLIENTE */}
+          <TabsContent value="activos-cierre" className="outline-none">
+            <FixedAssetsAndAnnualCloseTab
+              sales={sales}
+              purchases={purchases}
+              journal={journal}
+              branches={branches}
+              filterYear={filterYear}
+              filterMonth={filterMonth}
+              onRefresh={loadAccountingData}
+            />
+          </TabsContent>
+
           <TabsContent value="settings" className="outline-none">
             <SettingsTab
               settings={settings}
@@ -3305,6 +3560,60 @@ export default function AccountingPage() {
                 </Card>
               </div>
             </div>
+
+            {/* Comparativa de Estado de Resultados (P&L) por Sucursal */}
+            <Card className="bg-card border-border shadow-sm rounded-2xl overflow-hidden">
+              <CardHeader className="p-4 border-b border-border flex flex-row items-center justify-between">
+                <div>
+                  <CardTitle className="text-sm font-black">Estado de Resultados (P&amp;L) por Sucursal — {filterMonth}/{filterYear}</CardTitle>
+                  <CardDescription className="text-xs">
+                    Comparativa real de ventas, compras, gastos operativos y utilidad neta por tienda/sucursal.
+                  </CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent className="p-0">
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader className="bg-muted/40 border-b border-border">
+                      <TableRow>
+                        <TableHead className="text-[10px] font-black uppercase px-4">Sucursal</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-center">Facturas</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-right">Ventas ($)</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-right">Compras ($)</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-right">Gastos Op. ($)</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-right">Utilidad ($)</TableHead>
+                        <TableHead className="text-[10px] font-black uppercase text-right px-4">Margen %</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {branchPnlRows.map((row) => (
+                        <TableRow key={row.id} className="hover:bg-muted/20">
+                          <TableCell className="px-4 text-xs font-bold text-foreground">{row.name}</TableCell>
+                          <TableCell className="text-center font-mono text-xs">{row.salesCount}</TableCell>
+                          <TableCell className="text-right font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                            ${row.ventas.toFixed(2)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs text-rose-500">
+                            -${row.compras.toFixed(2)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs text-amber-600 dark:text-amber-400">
+                            -${row.gastosOp.toFixed(2)}
+                          </TableCell>
+                          <TableCell className={`text-right font-mono text-xs font-black ${row.utilidad >= 0 ? 'text-blue-600 dark:text-blue-400' : 'text-rose-600'}`}>
+                            ${row.utilidad.toFixed(2)}
+                          </TableCell>
+                          <TableCell className="text-right px-4">
+                            <Badge variant="outline" className={`font-mono text-[10px] font-black ${row.margenPct >= 15 ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400' : row.margenPct >= 0 ? 'border-amber-500/40 text-amber-600' : 'border-rose-500/40 text-rose-600'}`}>
+                              {row.margenPct.toFixed(1)}%
+                            </Badge>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
           </TabsContent>
 
           {/* TAB CAJA CHICA Y FACTURAS DE CONSUMO */}
@@ -3871,7 +4180,7 @@ export default function AccountingPage() {
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              {DEFAULT_CATALOG.map(c => (
+                              {catalogAccounts.filter((c) => c.active !== false).map(c => (
                                 <SelectItem key={c.code} value={c.code} className="text-[11px]">
                                   {c.code} - {c.name} ({c.group})
                                 </SelectItem>

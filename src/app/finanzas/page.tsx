@@ -8,6 +8,7 @@ import CxcTab from './components/CxcTab';
 import CxpTab from './components/CxpTab';
 import QuedanTab from './components/QuedanTab';
 import CashFlowTab from './components/CashFlowTab';
+import BudgetVsActualTab from './components/BudgetVsActualTab';
 import BankingTab from './components/BankingTab';
 import CreditScoringTab from './components/CreditScoringTab';
 import BulkPaymentsTab from './components/BulkPaymentsTab';
@@ -32,6 +33,7 @@ import {
 import { ModeToggle } from '@/components/mode-toggle';
 import { ModuleManualButton } from '@/components/ModuleManualButton';
 import { supabase } from '@/supabase/client';
+import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import { loadBankAccountsForTreasury } from '@/lib/treasury-documents';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
 
@@ -60,6 +62,7 @@ function FinanzasContent() {
   const [cxcSubView, setCxcSubView] = useState<'cartera' | 'scoring'>('cartera');
   const [cxpSubView, setCxpSubView] = useState<'facturas' | 'cruce'>('facturas');
   const [bankingSubView, setBankingSubView] = useState<'cuentas' | 'remesas' | 'conciliacion' | 'txt'>('cuentas');
+  const [cashFlowSubView, setCashFlowSubView] = useState<'forecast' | 'budget'>('forecast');
   const [treasuryBar, setTreasuryBar] = useState({
     banksTotal: 0,
     expectedIn7d: 0,
@@ -70,10 +73,10 @@ function FinanzasContent() {
   useEffect(() => {
     const loadTreasuryStrip = async () => {
       try {
-        const [banks, salesRes, purchasesRes, cfgRes] = await Promise.all([
+        const [banks, salesRows, purchasesRows, cfgRes] = await Promise.all([
           loadBankAccountsForTreasury(),
-          supabase.from('sales').select('id, total, created_at, status, payment_method').neq('status', 'CANCELADA').limit(300),
-          supabase.from('purchases').select('id, total, created_at, status, payment_status, payment_method, credit_days').limit(300),
+          fetchAllSupabaseRows<any>('sales', 'id, total, created_at, status, payment_method'),
+          fetchAllSupabaseRows<any>('purchases', 'id, total, created_at, status, payment_status, payment_method, credit_days'),
           supabase
             .from('system_config')
             .select('key, value')
@@ -95,7 +98,8 @@ function FinanzasContent() {
         });
 
         let expectedIn7d = 0;
-        (salesRes.data || []).forEach((s: any) => {
+        (salesRows || []).forEach((s: any) => {
+          if (s.status === 'CANCELADA') return;
           const pm = String(s.payment_method || '').toLowerCase();
           if (!pm.includes('credito') && !pm.includes('crédito') && s.status !== 'PENDIENTE') return;
           const bal = Math.max(0, (Number(s.total) || 0) - (cxcPaidBySale[s.id] || 0));
@@ -110,7 +114,7 @@ function FinanzasContent() {
         });
 
         let committedOut7d = 0;
-        (purchasesRes.data || []).forEach((p: any) => {
+        (purchasesRows || []).forEach((p: any) => {
           if (p.payment_status === 'PAGADO') return;
           const pm = String(p.payment_method || '').toLowerCase();
           if (!pm.includes('credito') && !pm.includes('crédito') && p.payment_status !== 'PENDIENTE' && p.status !== 'PENDIENTE') return;
@@ -379,8 +383,28 @@ function FinanzasContent() {
           )}
         </TabsContent>
 
-        <TabsContent value="cashflow" className="outline-none">
-          <CashFlowTab />
+        <TabsContent value="cashflow" className="outline-none space-y-4">
+          <div className="flex flex-wrap items-center gap-1.5 bg-card border border-border p-1.5 rounded-2xl w-fit shadow-sm">
+            <Button
+              type="button"
+              size="sm"
+              variant={cashFlowSubView === 'forecast' ? 'default' : 'ghost'}
+              onClick={() => setCashFlowSubView('forecast')}
+              className="rounded-xl h-8 text-xs font-bold gap-1.5"
+            >
+              <TrendingUp size={13} /> Proyección 13 Semanas
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={cashFlowSubView === 'budget' ? 'default' : 'ghost'}
+              onClick={() => setCashFlowSubView('budget')}
+              className="rounded-xl h-8 text-xs font-bold gap-1.5"
+            >
+              <Scale size={13} /> Presupuesto vs. Real
+            </Button>
+          </div>
+          {cashFlowSubView === 'forecast' ? <CashFlowTab /> : <BudgetVsActualTab />}
         </TabsContent>
 
         <TabsContent value="payroll" className="outline-none">

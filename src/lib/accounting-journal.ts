@@ -34,6 +34,55 @@ export async function postDoubleEntryJournal(params: PostDoubleEntryParams) {
   } = params;
 
   try {
+    // 1. Validación estricta de Partida Doble (Debe === Haber)
+    if (Array.isArray(lines) && lines.length > 0) {
+      let totalDebit = 0;
+      let totalCredit = 0;
+      for (const l of lines) {
+        const d = Number(l.debit || 0);
+        const c = Number(l.credit || 0);
+        if (d < 0 || c < 0) {
+          return {
+            success: false,
+            error: new Error('Las líneas contables no pueden contener montos negativos.'),
+          };
+        }
+        totalDebit += d;
+        totalCredit += c;
+      }
+      if (Math.abs(totalDebit - totalCredit) > 0.02) {
+        return {
+          success: false,
+          error: new Error(
+            `Partida descuadrada bloqueada: Debe ($${totalDebit.toFixed(2)}) ≠ Haber ($${totalCredit.toFixed(2)}).`
+          ),
+        };
+      }
+    }
+
+    // 2. Validar bloqueo de período contable cerrado
+    try {
+      const targetDate = createdAt ? new Date(createdAt) : new Date();
+      if (!Number.isNaN(targetDate.getTime())) {
+        const periodKey = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}`;
+        const { data: closedCfg } = await supabase
+          .from('system_config')
+          .select('value')
+          .eq('key', 'closed_accounting_periods')
+          .maybeSingle();
+        const closedMap =
+          closedCfg?.value && typeof closedCfg.value === 'object' ? (closedCfg.value as Record<string, any>) : {};
+        if (closedMap[periodKey]?.closed) {
+          return {
+            success: false,
+            error: new Error(`El período contable ${periodKey} está cerrado y bloqueado contra nuevos asientos.`),
+          };
+        }
+      }
+    } catch {
+      // Si no se puede leer system_config, no bloquear flujo operativo
+    }
+
     const journalPayload: any = {
       description,
       amount,
@@ -73,7 +122,10 @@ export async function postDoubleEntryJournal(params: PostDoubleEntryParams) {
         .insert(linesToInsert);
 
       if (linesErr) {
-        console.warn('Error insertando líneas de journal_lines:', linesErr);
+        console.warn('Error insertando líneas de journal_lines, revirtiendo cabecera:', linesErr);
+        // Rollback atómico de la cabecera para no dejar partidas huérfanas sin líneas
+        await supabase.from('journal').delete().eq('id', insertedJ.id);
+        return { success: false, error: linesErr };
       }
     }
 
