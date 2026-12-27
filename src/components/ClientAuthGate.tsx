@@ -362,7 +362,7 @@ function AuthenticatedAppShell({ children }: { children: React.ReactNode }) {
   return (
     <BmsProvider>
       <InboxProvider>
-        <div className="flex h-screen w-screen overflow-hidden bg-transparent">
+        <div className="flex h-screen w-screen overflow-hidden exec-page-backdrop">
           <Sidebar isCollapsed={sidebarCollapsed} onToggle={toggleSidebarCollapsed} />
           <main className="flex-1 h-full overflow-y-auto no-scrollbar relative">
             {moduleBlockedByPlan ? (

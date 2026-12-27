@@ -59,7 +59,6 @@ import { useUiStyle } from '@/components/theme-provider';
 import { useToast } from '@/hooks/use-toast';
 import { useRouter } from 'next/navigation';
 import { AsistenteGuiaERP } from '@/components/AsistenteGuiaERP';
-import { ExecutiveGlassDashboard } from '@/components/ExecutiveGlassDashboard';
 import { BMS_SNOOZE_EVENT, isBmsTaskSnoozed, readBmsSnoozedMap } from '@/components/AgendaWidget';
 import { RoleOperationalAssistant, type RoleLiveMetrics } from '@/components/RoleOperationalAssistant';
 import { WarehouseRestockModal } from '@/components/WarehouseRestockModal';
@@ -527,7 +526,7 @@ export default function Home() {
   };
 
   return (
-    <div className="min-h-screen bg-background p-4 md:p-8 lg:p-10 font-body select-none transition-colors duration-300 relative overflow-hidden">
+    <div className="min-h-screen exec-page-backdrop p-4 md:p-8 lg:p-10 font-body select-none transition-colors duration-300 relative overflow-hidden">
 
       
       {/* Header Dashboard Adaptativo por Rol */}
@@ -553,8 +552,9 @@ export default function Home() {
               </>
             ) : (
               <>
-                <h1 className="text-xl md:text-2xl font-black text-foreground font-headline">
-                  ¡Bienvenido de vuelta! 👋
+                <h1 className="text-2xl md:text-3xl font-black text-foreground font-headline tracking-tight">
+                  ¡Bienvenido de vuelta,{' '}
+                  <span className="exec-editorial-name font-semibold">{displayName}</span>! 👋
                 </h1>
                 <p className="text-muted-foreground text-xs md:text-sm mt-0.5 flex flex-wrap items-center gap-2">
                   <span>Centro de operaciones NexWay</span>
@@ -835,17 +835,6 @@ export default function Home() {
 
       {workspace.mode === 'executive' ? (
         <>
-          {/* Panel Ejecutivo Moderno (Glass + Monitor Operativo en Vivo) */}
-          <ExecutiveGlassDashboard
-            userName={user?.email || 'Gerencia'}
-            userRoleLabel={userRole ? userRole.replace(/_/g, ' ') : 'Administrador'}
-            inventoryList={inventoryList}
-            stockMap={stockMap}
-            expiringDteCount={expiringDteCount}
-            bmsPendingCount={bmsPendingCount}
-            operatingDateLabel={operatingDateLabel}
-          />
-
           {/* Asistente de Puesta en Marcha y Control (Vista Ejecutiva Admin / Gerencia) */}
           <AsistenteGuiaERP />
 
