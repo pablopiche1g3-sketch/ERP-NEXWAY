@@ -59,6 +59,7 @@ import { useUiStyle } from '@/components/theme-provider';
 import { useToast } from '@/hooks/use-toast';
 import { useRouter } from 'next/navigation';
 import { AsistenteGuiaERP } from '@/components/AsistenteGuiaERP';
+import { ExecutiveGlassDashboard } from '@/components/ExecutiveGlassDashboard';
 import { BMS_SNOOZE_EVENT, isBmsTaskSnoozed, readBmsSnoozedMap } from '@/components/AgendaWidget';
 import { RoleOperationalAssistant, type RoleLiveMetrics } from '@/components/RoleOperationalAssistant';
 import { WarehouseRestockModal } from '@/components/WarehouseRestockModal';
@@ -834,12 +835,23 @@ export default function Home() {
 
       {workspace.mode === 'executive' ? (
         <>
+          {/* Panel Ejecutivo Moderno (Glass + Monitor Operativo en Vivo) */}
+          <ExecutiveGlassDashboard
+            userName={user?.email || 'Gerencia'}
+            userRoleLabel={userRole ? userRole.replace(/_/g, ' ') : 'Administrador'}
+            inventoryList={inventoryList}
+            stockMap={stockMap}
+            expiringDteCount={expiringDteCount}
+            bmsPendingCount={bmsPendingCount}
+            operatingDateLabel={operatingDateLabel}
+          />
+
           {/* Asistente de Puesta en Marcha y Control (Vista Ejecutiva Admin / Gerencia) */}
           <AsistenteGuiaERP />
 
-          {/* Contenedor central: Módulos principales con glows */}
-          <Card className="bg-card rounded-2xl mb-8 overflow-hidden relative z-10 border-border shadow-sm">
-            <div className="p-6 border-b border-border flex items-center justify-between flex-wrap gap-4">
+          {/* Contenedor central: Módulos principales armonizado con estilo cristal */}
+          <Card className="exec-glass-shell rounded-3xl mb-8 overflow-hidden relative z-10 border-0 shadow-sm">
+            <div className="p-6 border-b border-slate-200/70 dark:border-slate-700/50 flex items-center justify-between flex-wrap gap-4">
               <div>
                 <h2 className="text-sm font-bold text-foreground uppercase tracking-wider font-headline">Módulos principales</h2>
                 <p className="text-[11px] text-muted-foreground leading-normal mt-0.5">Accede rápidamente a las funciones más utilizadas.</p>
@@ -847,22 +859,22 @@ export default function Home() {
               <Button 
                 variant="outline" 
                 onClick={() => router.push('/management')}
-                className="h-9 px-4 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
+                className="h-9 px-4 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 bg-white/80 dark:bg-slate-900/70"
               >
                 <ShieldCheck size={14} /> Ajustar Módulos
               </Button>
             </div>
             <CardContent className="p-6">
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {modulesList.filter((m) => isModuleAllowed(m.id)).map((m) => {
                   const hasModuleAccess = hasAccess(m.id);
                   return (
                     <div 
                       key={m.id}
                       onClick={() => handleModuleClick(m.id, m.path, m.title)}
-                      className={`bg-card border border-border shadow-sm p-5 rounded-xl flex items-center justify-between gap-4 cursor-pointer group transition-all duration-200 relative overflow-hidden ${
+                      className={`exec-glass-card p-5 rounded-2xl flex items-center justify-between gap-4 cursor-pointer group transition-all duration-200 hover:-translate-y-1 hover:shadow-lg relative overflow-hidden ${
                         isEnterprise
-                          ? 'hover:border-primary/40 hover:bg-accent/40'
+                          ? 'hover:border-primary/40'
                           : m.glowClass
                       }`}
                     >

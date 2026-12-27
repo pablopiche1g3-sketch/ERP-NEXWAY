@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,600;1,500;1,600&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -340,5 +340,64 @@
   /* Píldoras limpias en listas de pestañas */
   [data-ui-style='coral'] [role='tablist'] {
     border: 1px solid hsl(var(--border));
+  }
+}
+
+/* ============================================================================
+ * PANEL EJECUTIVO GLASS (Estilo luminoso en modo claro y obsidiana en modo oscuro)
+ * ============================================================================ */
+@media screen {
+  .exec-glass-shell {
+    background:
+      radial-gradient(62% 54% at 14% 8%, rgba(165, 180, 252, 0.34) 0%, rgba(165, 180, 252, 0) 68%),
+      radial-gradient(50% 48% at 88% 12%, rgba(147, 197, 253, 0.28) 0%, rgba(147, 197, 253, 0) 70%),
+      radial-gradient(56% 52% at 50% 95%, rgba(224, 231, 255, 0.45) 0%, rgba(248, 250, 252, 0) 75%),
+      linear-gradient(180deg, #f3f6fc 0%, #eef2fa 100%);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    box-shadow: 0 20px 50px -24px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  }
+
+  .dark .exec-glass-shell {
+    background:
+      radial-gradient(58% 48% at 12% 8%, rgba(99, 102, 241, 0.16) 0%, rgba(99, 102, 241, 0) 70%),
+      radial-gradient(48% 46% at 88% 14%, rgba(56, 189, 248, 0.12) 0%, rgba(56, 189, 248, 0) 72%),
+      linear-gradient(180deg, rgba(15, 23, 42, 0.88) 0%, rgba(10, 14, 26, 0.96) 100%);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    box-shadow: 0 24px 55px -24px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+
+  .exec-glass-card {
+    background: rgba(255, 255, 255, 0.78);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    box-shadow: 0 12px 30px -16px rgba(15, 23, 42, 0.1), 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+
+  .dark .exec-glass-card {
+    background: rgba(17, 24, 39, 0.72);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(148, 163, 184, 0.15);
+    box-shadow: 0 16px 32px -16px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  }
+
+  .exec-live-monitor {
+    background:
+      radial-gradient(85% 65% at 85% 0%, rgba(99, 102, 241, 0.28) 0%, rgba(99, 102, 241, 0) 65%),
+      radial-gradient(70% 60% at 15% 100%, rgba(16, 185, 129, 0.14) 0%, rgba(16, 185, 129, 0) 65%),
+      linear-gradient(160deg, #1b2447 0%, #111834 55%, #0c1227 100%);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    box-shadow: 0 24px 48px -20px rgba(12, 18, 39, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+
+  .exec-editorial-name {
+    font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
+    font-style: italic;
+    color: #5b63d3;
+  }
+
+  .dark .exec-editorial-name {
+    color: #a5b4fc;
   }
 }
