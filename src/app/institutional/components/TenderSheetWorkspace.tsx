@@ -713,13 +713,19 @@ export default function TenderSheetWorkspace({
         await saveInstitutionalRemissions(nextRems);
       }
 
-      // 3. Descontar inventario si está activado y el SKU existe en bodega
+      // 3. Descontar inventario y registrar Kárdex si está activado y el SKU existe en bodega
+      const skippedTmpSkus: string[] = [];
       if (invoiceDeductStock) {
         try {
-          const { data: whList } = await supabase.from('warehouses').select('id').limit(1);
+          const { data: whList } = await supabase.from('warehouses').select('id, name').limit(1);
           const defaultWhId = whList?.[0]?.id;
+          const defaultWhName = whList?.[0]?.name || 'Bodega Principal';
           if (defaultWhId) {
             for (const it of invoiceReviewItems) {
+              if (String(it.sku || '').toUpperCase().startsWith('TMP-')) {
+                skippedTmpSkus.push(it.sku);
+                continue;
+              }
               const { data: stRow } = await supabase
                 .from('inventory_stock')
                 .select('quantity')
@@ -727,14 +733,32 @@ export default function TenderSheetWorkspace({
                 .eq('warehouse_id', defaultWhId)
                 .maybeSingle();
               if (stRow) {
-                const nextQty = Math.max(0, Number(stRow.quantity || 0) - Number(it.qty || 0));
+                const qtyOut = Number(it.qty || 0);
+                const nextQty = Math.max(0, Number(stRow.quantity || 0) - qtyOut);
                 await supabase
                   .from('inventory_stock')
                   .upsert({ sku: it.sku, warehouse_id: defaultWhId, quantity: nextQty }, { onConflict: 'sku,warehouse_id' });
+                await supabase.from('kardex').insert({
+                  sku: it.sku,
+                  warehouse_id: defaultWhId,
+                  movement_type: 'FACTURA_INSTITUCIONAL',
+                  location: defaultWhName,
+                  document_ref: `${invoiceDocNumber.trim()} (${activeProject.name})`,
+                  qty_in: 0,
+                  qty_out: qtyOut,
+                  balance: nextQty,
+                  unit_cost: Number(it.unitPrice || 0),
+                });
               }
             }
           }
         } catch {}
+      }
+      if (skippedTmpSkus.length > 0) {
+        toast({
+          title: `Aviso: ${skippedTmpSkus.length} ítem(s) TMP omitidos de Kárdex`,
+          description: `Los códigos temporales (${skippedTmpSkus.slice(0, 3).join(', ')}) no tienen SKU en inventario; mapéalos para descontar existencia.`,
+        });
       }
 
       // 4. Registrar partida contable de doble entrada vinculada a Contabilidad de Licitaciones

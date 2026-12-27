@@ -13,14 +13,15 @@ import KardexValuedTab from './components/KardexValuedTab';
 import ProductionTab from './components/ProductionTab';
 import FractionAndDischargesTab from './components/FractionAndDischargesTab';
 import ExternalSaleDteTab from './components/ExternalSaleDteTab';
+import InventoryInsightsTab from './components/InventoryInsightsTab';
 import ProcurementRequisitionSheet from '@/components/ProcurementRequisitionSheet';
 import { useUser, hasTabPermission } from '@/supabase/use-user';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
-import { Package, Factory, Scissors, ArrowLeftRight, BarChart3, Warehouse, Gift, Shield, ClipboardList, FileJson } from 'lucide-react';
+import { Package, Factory, Scissors, ArrowLeftRight, BarChart3, Warehouse, Gift, Shield, ClipboardList, FileJson, TrendingDown } from 'lucide-react';
 import { ModeToggle } from '@/components/mode-toggle';
 import { ModuleManualButton } from '@/components/ModuleManualButton';
 
-type LogisticsTabId = 'inventario' | 'bodegas' | 'fraccionamiento' | 'produccion' | 'traslados' | 'kardex-valued' | 'hoja-pedido' | 'descargos-dte';
+type LogisticsTabId = 'inventario' | 'bodegas' | 'fraccionamiento' | 'produccion' | 'traslados' | 'kardex-valued' | 'hoja-pedido' | 'descargos-dte' | 'analisis-stock';
 
 const LOGISTICS_TABS: Array<{ id: LogisticsTabId; label: string }> = [
   { id: 'inventario', label: '1. Inventario & Catálogo' },
@@ -31,6 +32,7 @@ const LOGISTICS_TABS: Array<{ id: LogisticsTabId; label: string }> = [
   { id: 'kardex-valued', label: '6. Kardex' },
   { id: 'hoja-pedido', label: '7. Hoja de Pedido (Bodega)' },
   { id: 'descargos-dte', label: '8. Descargos DTE Externos' },
+  { id: 'analisis-stock', label: '9. Análisis y Rotación' },
 ];
 
 function LogisticaContent() {
@@ -39,7 +41,7 @@ function LogisticaContent() {
   const { isTabVisible, isSubTabVisible } = useTenantPlan();
 
   const canTab = (tabId: string) =>
-    tabId === 'hoja-pedido' || tabId === 'descargos-dte'
+    tabId === 'hoja-pedido' || tabId === 'descargos-dte' || tabId === 'analisis-stock'
       ? isTabVisible(tabId) && (isAdmin || hasTabPermission(role, 'logistica', 'inventario', permissions))
       : isTabVisible(tabId) && (isAdmin || hasTabPermission(role, 'logistica', tabId, permissions));
 
@@ -171,6 +173,14 @@ function LogisticaContent() {
                 <FileJson size={14} /> 8. Descargos DTE Externos
               </TabsTrigger>
             )}
+            {canTab('analisis-stock') && (
+              <TabsTrigger
+                value="analisis-stock"
+                className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
+              >
+                <TrendingDown size={14} /> 9. Análisis y Rotación
+              </TabsTrigger>
+            )}
           </TabsList>
 
           {canTab('inventario') && (
@@ -240,6 +250,11 @@ function LogisticaContent() {
           {canTab('descargos-dte') && (
             <TabsContent value="descargos-dte" className="outline-none">
               <ExternalSaleDteTab />
+            </TabsContent>
+          )}
+          {canTab('analisis-stock') && (
+            <TabsContent value="analisis-stock" className="outline-none">
+              <InventoryInsightsTab />
             </TabsContent>
           )}
         </Tabs>

@@ -48,6 +48,15 @@ const FiscalSpecialDocsTab = dynamic(() => import('./components/FiscalSpecialDoc
   ),
 });
 
+const SupplierEvaluationPanel = dynamic(() => import('./components/SupplierEvaluationPanel'), {
+  ssr: false,
+  loading: () => (
+    <div className="py-16 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+      <Loader2 className="h-4 w-4 animate-spin text-indigo-500" /> Cargando Evaluación de Proveedores...
+    </div>
+  ),
+});
+
 function ComprasContent() {
   const searchParams = useSearchParams();
   const { isTabVisible } = useTenantPlan();
@@ -80,6 +89,7 @@ function ComprasContent() {
       registro: showRegistro,
       gmail: showBandeja,
       especiales: true,
+      evaluacion: true,
     };
     if (!allowedMap[activeTab]) {
       setActiveTab(firstAllowedTab);
@@ -149,6 +159,12 @@ function ComprasContent() {
               >
                 Otros DTE (FSE / Ret.)
               </TabsTrigger>
+              <TabsTrigger
+                value="evaluacion"
+                className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
+              >
+                Evaluación Proveedores
+              </TabsTrigger>
             </TabsList>
             <ModuleManualButton moduleKey="compras" />
             <ModeToggle />
@@ -190,6 +206,9 @@ function ComprasContent() {
         )}
         <TabsContent value="especiales" className="m-0 outline-none w-full">
           <FiscalSpecialDocsTab />
+        </TabsContent>
+        <TabsContent value="evaluacion" className="m-0 outline-none w-full">
+          <SupplierEvaluationPanel />
         </TabsContent>
       </Tabs>
     </div>

@@ -23,6 +23,7 @@ import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { loadBankAccountsForTreasury } from '@/lib/treasury-documents';
 import { postDoubleEntryJournal } from '@/lib/accounting-journal';
+import { loadAccountingCatalog, type AccountingAccount } from '@/lib/accounting-catalog';
 
 interface BankMovement {
   id: string;
@@ -51,13 +52,15 @@ export default function BankReconciliationTab() {
   const [statementBalance, setStatementBalance] = useState<string>('0.00');
   const [bankAccounts, setBankAccounts] = useState<Array<{ id: string; bank_name: string; account_number?: string; current_balance?: number }>>([]);
   const [selectedBankId, setSelectedBankId] = useState<string>('ALL');
+  const [bankLedgerAccounts, setBankLedgerAccounts] = useState<AccountingAccount[]>([]);
+  const [selectedLedgerCode, setSelectedLedgerCode] = useState<string>('1102');
   const [statementLines, setStatementLines] = useState<BankStatementLine[]>([]);
   const [postingLineId, setPostingLineId] = useState<string | null>(null);
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const [jRes, cfgRes, banksData] = await Promise.all([
+      const [jRes, cfgRes, banksData, catalogData] = await Promise.all([
         supabase
           .from('journal')
           .select('id, created_at, description, amount, type, journal_lines(id, account_code, debit, credit)')
@@ -69,14 +72,17 @@ export default function BankReconciliationTab() {
           .eq('key', 'bank_reconciliation_state')
           .maybeSingle(),
         loadBankAccountsForTreasury().catch(() => []),
+        loadAccountingCatalog().catch(() => []),
       ]);
 
       setBankAccounts(banksData || []);
+      const bankAccs = (catalogData || []).filter((a) => a.code.startsWith('1102') && a.active !== false);
+      setBankLedgerAccounts(bankAccs.length > 0 ? bankAccs : [{ code: '1102', name: 'Bancos e Instituciones Financieras', group: 'Activo', active: true }]);
 
       const rows: BankMovement[] = [];
       (jRes.data || []).forEach((j: any) => {
         const lines = j.journal_lines || [];
-        const bankLines = lines.filter((l: any) => String(l.account_code || '').startsWith('1102'));
+        const bankLines = lines.filter((l: any) => String(l.account_code || '').startsWith(selectedLedgerCode || '1102'));
         bankLines.forEach((l: any, idx: number) => {
           rows.push({
             id: l.id || `${j.id}_${idx}`,
@@ -105,7 +111,7 @@ export default function BankReconciliationTab() {
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [selectedLedgerCode]);
 
   const visibleMovements = useMemo(() => {
     if (selectedBankId === 'ALL') return movements;
@@ -220,10 +226,10 @@ export default function BankReconciliationTab() {
         lines: isCharge
           ? [
               { account_code: '6101', account_name: 'Gastos de Administración (Bancarios)', debit: amt, credit: 0 },
-              { account_code: '1102', account_name: 'Bancos e Instituciones Financieras', debit: 0, credit: amt },
+              { account_code: selectedLedgerCode || '1102', account_name: 'Bancos e Instituciones Financieras', debit: 0, credit: amt },
             ]
           : [
-              { account_code: '1102', account_name: 'Bancos e Instituciones Financieras', debit: amt, credit: 0 },
+              { account_code: selectedLedgerCode || '1102', account_name: 'Bancos e Instituciones Financieras', debit: amt, credit: 0 },
               { account_code: '4103', account_name: 'Otros Ingresos Operacionales', debit: 0, credit: amt },
             ],
       });
@@ -306,6 +312,20 @@ export default function BankReconciliationTab() {
               {bankAccounts.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.bank_name} {b.account_number ? `(${b.account_number})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <Label className="text-[10px] font-black uppercase text-muted-foreground block">Cuenta Contable</Label>
+            <select
+              value={selectedLedgerCode}
+              onChange={(e) => setSelectedLedgerCode(e.target.value)}
+              className="h-9 mt-1 rounded-xl border border-border bg-background px-3 text-xs font-mono font-bold"
+            >
+              {bankLedgerAccounts.map((acc) => (
+                <option key={acc.code} value={acc.code}>
+                  {acc.code} · {acc.name}
                 </option>
               ))}
             </select>

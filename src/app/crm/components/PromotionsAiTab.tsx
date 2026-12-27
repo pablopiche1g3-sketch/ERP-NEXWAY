@@ -21,6 +21,8 @@ import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
+import { useUser } from '@/supabase/use-user';
+import { supabase } from '@/supabase/client';
 import {
   loadCrmPromotions,
   saveCrmPromotions,
@@ -30,7 +32,27 @@ import {
 
 export default function PromotionsAiTab() {
   const { toast } = useToast();
+  const { isAdmin, role } = useUser();
+  const canManagePromos =
+    isAdmin ||
+    ['admin', 'administrador', 'gerencia', 'gerente', 'encargado', 'supervisor'].includes(
+      String(role || '').toLowerCase().trim()
+    );
+  const [minMarginPct, setMinMarginPct] = useState<number>(15);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    supabase
+      .from('commercial_settings')
+      .select('min_margin_pct')
+      .limit(1)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data?.min_margin_pct !== undefined && data?.min_margin_pct !== null) {
+          setMinMarginPct(Number(data.min_margin_pct) || 15);
+        }
+      });
+  }, []);
 
   const [loading, setLoading] = useState(true);
   const [parsing, setParsing] = useState(false);
@@ -106,6 +128,26 @@ export default function PromotionsAiTab() {
 
   const handleConfirmDrafts = async () => {
     if (draftPromotions.length === 0) return;
+    if (!canManagePromos) {
+      toast({
+        variant: 'destructive',
+        title: 'Permiso requerido',
+        description: 'Solo un Encargado o Administrador puede activar promociones en Facturación POS.',
+      });
+      return;
+    }
+    const maxSafeDiscount = Math.max(0, 100 - minMarginPct);
+    const unsafePromo = draftPromotions.find(
+      (p) => p.benefitType === 'PERCENT_DISCOUNT' && Number(p.discountPercent || 0) > maxSafeDiscount
+    );
+    if (unsafePromo) {
+      toast({
+        variant: 'destructive',
+        title: 'Descuento excede el piso de margen',
+        description: `La promoción "${unsafePromo.title}" aplica ${unsafePromo.discountPercent}% y compromete el margen mínimo configurado (${minMarginPct}%). Ajusta el descuento antes de activarla.`,
+      });
+      return;
+    }
     setSaving(true);
     try {
       const next = [...draftPromotions, ...promotions];

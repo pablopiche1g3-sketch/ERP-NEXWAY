@@ -48,6 +48,7 @@ import {
   mapRemittanceByClosingDate,
 } from '@/lib/cash-remittances';
 import ExecutiveRemittanceReportTab from './ExecutiveRemittanceReportTab';
+import ApprovalMatrixPanel from './ApprovalMatrixPanel';
 
 interface PaymentAuthEntry {
   authorized: boolean;
@@ -62,7 +63,7 @@ export default function ApprovalsAndAuditTab() {
   const { toast } = useToast();
 
   const [loading, setLoading] = useState(true);
-  const [subView, setSubView] = useState<'approvals' | 'remittances' | 'audit'>('approvals');
+  const [subView, setSubView] = useState<'approvals' | 'remittances' | 'matrix' | 'audit'>('approvals');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [remittanceAlertCount, setRemittanceAlertCount] = useState(0);
 
@@ -429,6 +430,17 @@ export default function ApprovalsAndAuditTab() {
             </button>
             <button
               type="button"
+              onClick={() => setSubView('matrix')}
+              className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition-all flex items-center gap-1.5 ${
+                subView === 'matrix'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <ShieldCheck size={13} /> Matriz de Autorizaciones
+            </button>
+            <button
+              type="button"
               onClick={() => setSubView('audit')}
               className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition-all flex items-center gap-1.5 ${
                 subView === 'audit'
@@ -460,6 +472,8 @@ export default function ApprovalsAndAuditTab() {
         </div>
       ) : subView === 'remittances' ? (
         <ExecutiveRemittanceReportTab onPendingCountChange={setRemittanceAlertCount} />
+      ) : subView === 'matrix' ? (
+        <ApprovalMatrixPanel />
       ) : subView === 'approvals' ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {/* 1. Pagos CxP por Autorizar */}

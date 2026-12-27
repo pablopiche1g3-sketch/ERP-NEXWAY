@@ -54,6 +54,9 @@ import { SettingsTab } from './components/settings-tab';
 import FiscalReportsTab from './components/FiscalReportsTab';
 import ManualAuditTab from './components/ManualAuditTab';
 import FixedAssetsAndAnnualCloseTab from './components/FixedAssetsAndAnnualCloseTab';
+import FiscalMonitorDteTab from './components/FiscalMonitorDteTab';
+import { verifySecurityPin } from '@/lib/credit-authorization';
+import { logAuditEvent } from '@/lib/audit-trail';
 import UtilityBillsTab, {
   UTILITY_BILLS_CONFIG_KEY,
   type UtilityBillRecord,
@@ -1339,7 +1342,39 @@ export default function AccountingPage() {
     try {
       const next = { ...closedPeriods };
       if (isCurrentPeriodClosed) {
+        const enteredPin =
+          typeof window !== 'undefined'
+            ? window.prompt(`🔐 Ingrese PIN Interno de Gerencia/Admin para reabrir el período cerrado ${filterMonth}/${filterYear}:`)
+            : '';
+        if (!enteredPin || enteredPin.trim().length < 4) {
+          toast({ variant: 'destructive', title: 'Reapertura cancelada', description: 'Se requiere un PIN de autorización válido.' });
+          setTogglingClose(false);
+          return;
+        }
+        const pinCheck = await verifySecurityPin(enteredPin.trim());
+        if (!pinCheck.valid) {
+          toast({ variant: 'destructive', title: 'PIN inválido', description: 'No autorizado para reabrir un período contable cerrado.' });
+          setTogglingClose(false);
+          return;
+        }
+        const reason =
+          typeof window !== 'undefined'
+            ? window.prompt(`Motivo obligatorio de reapertura del período ${filterMonth}/${filterYear}:`)
+            : '';
+        if (!reason || reason.trim().length < 6) {
+          toast({ variant: 'destructive', title: 'Motivo requerido', description: 'Debe justificar la reapertura (mínimo 6 caracteres).' });
+          setTogglingClose(false);
+          return;
+        }
         delete next[currentPeriodKey];
+        void logAuditEvent({
+          module: 'CONTABILIDAD',
+          action: 'REAPERTURA_PERIODO_CONTABLE',
+          entity: currentPeriodKey,
+          summary: `Período ${filterMonth}/${filterYear} reabierto por ${pinCheck.authorizedByName}. Motivo: ${reason.trim()}`,
+          userEmail: pinCheck.authorizedByEmail,
+          severity: 'CRITICAL',
+        });
       } else {
         const totalDebe = trialBalanceAccounts.reduce((s, a) => s + (a.debit || 0), 0);
         const totalHaber = trialBalanceAccounts.reduce((s, a) => s + (a.credit || 0), 0);
@@ -2066,12 +2101,12 @@ export default function AccountingPage() {
               <button
                 type="button"
                 onClick={() => {
-                  if (!['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh'].includes(activeTab)) {
+                  if (!['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh', 'monitor_dte'].includes(activeTab)) {
                     setActiveTab(isTabVisible('contab_libros_iva') ? 'libros_iva' : 'sandbox_mh');
                   }
                 }}
                 className={`inline-flex items-center justify-center whitespace-nowrap rounded-xl px-4 py-2 font-bold text-xs md:text-sm transition-all ${
-                  ['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh'].includes(activeTab)
+                  ['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh', 'monitor_dte'].includes(activeTab)
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-foreground'
                 }`}
@@ -2167,7 +2202,7 @@ export default function AccountingPage() {
           )}
 
           {/* Sub-barra unificada para Hacienda e IVA (MH) */}
-          {['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh'].includes(activeTab) && (
+          {['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh', 'monitor_dte'].includes(activeTab) && (
             <div className="flex flex-wrap items-center gap-2 bg-card border border-border p-1.5 rounded-2xl w-fit shadow-sm">
               {isTabVisible('contab_libros_iva') && (
                 <>
@@ -2201,23 +2236,39 @@ export default function AccountingPage() {
                 </>
               )}
               {isTabVisible('contab_centro_mh') && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={activeTab === 'sandbox_mh' ? 'default' : 'ghost'}
-                  onClick={() => setActiveTab('sandbox_mh')}
-                  className="rounded-xl h-8 text-xs font-bold gap-1.5"
-                >
-                  <ShieldCheck size={13} /> 4. Centro DTE / Hacienda MH
-                </Button>
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={activeTab === 'sandbox_mh' ? 'default' : 'ghost'}
+                    onClick={() => setActiveTab('sandbox_mh')}
+                    className="rounded-xl h-8 text-xs font-bold gap-1.5"
+                  >
+                    <ShieldCheck size={13} /> 4. Centro DTE / Hacienda MH
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={activeTab === 'monitor_dte' ? 'default' : 'ghost'}
+                    onClick={() => setActiveTab('monitor_dte')}
+                    className="rounded-xl h-8 text-xs font-bold gap-1.5"
+                  >
+                    <Activity size={13} /> 5. Monitor Fiscal DTE
+                  </Button>
+                </>
               )}
             </div>
           )}
 
           {isTabVisible('contab_centro_mh') && (
-            <TabsContent value="sandbox_mh" className="space-y-6 outline-none">
-              <HaciendaSandboxPanel />
-            </TabsContent>
+            <>
+              <TabsContent value="sandbox_mh" className="space-y-6 outline-none">
+                <HaciendaSandboxPanel />
+              </TabsContent>
+              <TabsContent value="monitor_dte" className="space-y-6 outline-none">
+                <FiscalMonitorDteTab />
+              </TabsContent>
+            </>
           )}
 
           <TabsContent value="diario" className="space-y-4 outline-none">

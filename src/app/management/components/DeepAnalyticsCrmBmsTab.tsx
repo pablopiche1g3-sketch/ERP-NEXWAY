@@ -293,6 +293,75 @@ export default function DeepAnalyticsCrmBmsTab() {
     return { validSales: valid, filteredSales: current, previousSales: prev };
   }, [sales, period]);
 
+  // Comparativo Interanual (Mes actual vs. mismo mes del año anterior + Acumulado anual)
+  const yoyComparison = useMemo(() => {
+    const now = new Date();
+    const curYear = now.getFullYear();
+    const curMonth = now.getMonth();
+    const prevYear = curYear - 1;
+
+    const monthStartCur = new Date(curYear, curMonth, 1).getTime();
+    const monthEndCur = new Date(curYear, curMonth + 1, 1).getTime();
+    const monthStartPrev = new Date(prevYear, curMonth, 1).getTime();
+    const monthEndPrev = new Date(prevYear, curMonth + 1, 1).getTime();
+
+    const ytdStartCur = new Date(curYear, 0, 1).getTime();
+    const ytdEndCur = now.getTime();
+    const ytdStartPrev = new Date(prevYear, 0, 1).getTime();
+    const ytdEndPrev = new Date(prevYear, curMonth, now.getDate(), 23, 59, 59, 999).getTime();
+
+    let curMonthRev = 0;
+    let curMonthCount = 0;
+    let prevMonthRev = 0;
+    let prevMonthCount = 0;
+    let curYtdRev = 0;
+    let prevYtdRev = 0;
+
+    for (const s of validSales) {
+      const t = new Date(s.created_at || 0).getTime();
+      const amount = Number(s.total) || 0;
+      if (t >= monthStartCur && t < monthEndCur) {
+        curMonthRev += amount;
+        curMonthCount += 1;
+      } else if (t >= monthStartPrev && t < monthEndPrev) {
+        prevMonthRev += amount;
+        prevMonthCount += 1;
+      }
+      if (t >= ytdStartCur && t <= ytdEndCur) curYtdRev += amount;
+      if (t >= ytdStartPrev && t <= ytdEndPrev) prevYtdRev += amount;
+    }
+
+    const monthGrowthPct =
+      prevMonthRev > 0
+        ? ((curMonthRev - prevMonthRev) / prevMonthRev) * 100
+        : curMonthRev > 0
+        ? 100
+        : 0;
+    const ytdGrowthPct =
+      prevYtdRev > 0
+        ? ((curYtdRev - prevYtdRev) / prevYtdRev) * 100
+        : curYtdRev > 0
+        ? 100
+        : 0;
+    const monthLabel = now.toLocaleDateString('es-SV', { month: 'long' });
+
+    return {
+      curYear,
+      prevYear,
+      monthLabel: monthLabel.charAt(0).toUpperCase() + monthLabel.slice(1),
+      curMonthRev,
+      curMonthCount,
+      curMonthTicket: curMonthCount > 0 ? curMonthRev / curMonthCount : 0,
+      prevMonthRev,
+      prevMonthCount,
+      prevMonthTicket: prevMonthCount > 0 ? prevMonthRev / prevMonthCount : 0,
+      monthGrowthPct,
+      curYtdRev,
+      prevYtdRev,
+      ytdGrowthPct,
+    };
+  }, [validSales]);
+
   const costBySku = useMemo(() => {
     const map = new Map<string, number>();
     for (const p of inventory) {
@@ -1090,6 +1159,86 @@ export default function DeepAnalyticsCrmBmsTab() {
           </CardContent>
         </Card>
       </div>
+
+      {/* COMPARATIVO INTERANUAL */}
+      <Card className="rounded-2xl border-border/70 bg-card shadow-sm">
+        <CardContent className="p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <p className="text-xs font-black text-foreground">
+                Comparativo Interanual · {yoyComparison.monthLabel} {yoyComparison.curYear} vs. {yoyComparison.monthLabel} {yoyComparison.prevYear}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                Evolución real de facturación mensual y acumulado anual frente al mismo período del año anterior.
+              </p>
+            </div>
+            <Badge
+              variant="outline"
+              className={`text-[11px] font-black font-mono ${
+                yoyComparison.monthGrowthPct >= 0
+                  ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
+                  : 'border-rose-500/40 text-rose-600 dark:text-rose-400 bg-rose-500/10'
+              }`}
+            >
+              {yoyComparison.prevMonthRev > 0
+                ? `${yoyComparison.monthGrowthPct >= 0 ? '+' : ''}${yoyComparison.monthGrowthPct.toFixed(1)}% interanual`
+                : 'Sin historial año anterior'}
+            </Badge>
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-3 rounded-xl bg-muted/30 border border-border/60">
+              <p className="text-[10px] uppercase font-bold text-muted-foreground">
+                {yoyComparison.monthLabel} {yoyComparison.curYear}
+              </p>
+              <p className="text-base font-black font-mono text-foreground mt-0.5">
+                ${yoyComparison.curMonthRev.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+              <p className="text-[10px] text-muted-foreground mt-0.5">
+                {yoyComparison.curMonthCount} docs · Ticket ${yoyComparison.curMonthTicket.toFixed(2)}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-muted/30 border border-border/60">
+              <p className="text-[10px] uppercase font-bold text-muted-foreground">
+                {yoyComparison.monthLabel} {yoyComparison.prevYear}
+              </p>
+              <p className="text-base font-black font-mono text-foreground mt-0.5">
+                ${yoyComparison.prevMonthRev.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+              <p className="text-[10px] text-muted-foreground mt-0.5">
+                {yoyComparison.prevMonthCount} docs · Ticket ${yoyComparison.prevMonthTicket.toFixed(2)}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-muted/30 border border-border/60">
+              <p className="text-[10px] uppercase font-bold text-muted-foreground">
+                Acumulado {yoyComparison.curYear}
+              </p>
+              <p className="text-base font-black font-mono text-foreground mt-0.5">
+                ${yoyComparison.curYtdRev.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+              <p className="text-[10px] text-muted-foreground mt-0.5">Enero a fecha actual</p>
+            </div>
+            <div className="p-3 rounded-xl bg-muted/30 border border-border/60">
+              <p className="text-[10px] uppercase font-bold text-muted-foreground">
+                Acumulado {yoyComparison.prevYear} (mismo corte)
+              </p>
+              <p className="text-base font-black font-mono text-foreground mt-0.5">
+                ${yoyComparison.prevYtdRev.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+              <p
+                className={`text-[10px] font-bold mt-0.5 ${
+                  yoyComparison.ytdGrowthPct >= 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {yoyComparison.prevYtdRev > 0
+                  ? `${yoyComparison.ytdGrowthPct >= 0 ? '+' : ''}${yoyComparison.ytdGrowthPct.toFixed(1)}% vs. ${yoyComparison.prevYear}`
+                  : 'Primer año registrado'}
+              </p>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* ACORDEÓN OPCIONAL DE ESTADÍSTICA TRADICIONAL */}
       <div className="rounded-xl border border-border/60 bg-muted/20 px-4 py-2">

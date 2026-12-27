@@ -83,6 +83,30 @@ export async function postDoubleEntryJournal(params: PostDoubleEntryParams) {
       // Si no se puede leer system_config, no bloquear flujo operativo
     }
 
+    // 2.5 Intentar ejecución atómica en Postgres vía RPC (con respaldo seguro si no está desplegado en el cliente)
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('fn_post_double_entry_atomic', {
+        p_description: description,
+        p_amount: amount,
+        p_type: type,
+        p_branch_id: branchId || null,
+        p_lines: (lines || []).map((l) => ({
+          account_code: l.account_code,
+          debit: Number(l.debit || 0),
+          credit: Number(l.credit || 0),
+        })),
+        p_created_at: createdAt || new Date().toISOString(),
+      });
+      if (!rpcErr && rpcData?.ok) {
+        return { success: true, journalId: rpcData.journal_id };
+      }
+      if (rpcErr && /PERIODO_CERRADO|PARTIDA_DESCUADRADA/i.test(rpcErr.message || '')) {
+        return { success: false, error: new Error(rpcErr.message) };
+      }
+    } catch {
+      // Fallback al flujo validado cliente + rollback
+    }
+
     const journalPayload: any = {
       description,
       amount,
