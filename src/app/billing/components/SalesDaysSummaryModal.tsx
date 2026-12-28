@@ -10,6 +10,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { supabase } from '@/supabase/client';
+import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import { useToast } from '@/hooks/use-toast';
 import { useUser } from '@/supabase/use-user';
 import { Button } from '@/components/ui/button';
@@ -42,6 +43,7 @@ interface TopSoldRow {
   name: string;
   qty: number;
   amount: number;
+  stock: number;
 }
 
 export function SalesDaysSummaryModal({
@@ -66,25 +68,36 @@ export function SalesDaysSummaryModal({
     try {
       const now = Date.now();
       const since90Iso = new Date(now - 90 * 86400000).toISOString();
-      const sinceRangeMs = now - rangeDays * 86400000;
+      const sinceRangeMs = (() => {
+        if (rangeDays === 1) {
+          const startOfToday = new Date();
+          startOfToday.setHours(0, 0, 0, 0);
+          return startOfToday.getTime();
+        }
+        return now - rangeDays * 86400000;
+      })();
 
       const stockQuery = warehouseId
         ? supabase.from('inventory_stock').select('sku, quantity').eq('warehouse_id', warehouseId).gt('quantity', 0)
         : supabase.from('inventory_stock').select('sku, quantity').gt('quantity', 0);
 
-      const [invRes, stockRes, salesRes] = await Promise.all([
-        supabase.from('inventory').select('sku, name, price, is_service').limit(800),
-        stockQuery.limit(1200),
-        supabase
-          .from('sales')
-          .select('id, total, status, branch_id, created_at')
-          .gte('created_at', since90Iso)
-          .order('created_at', { ascending: false })
-          .limit(800),
+      let salesQuery = supabase
+        .from('sales')
+        .select('id, total, status, branch_id, created_at')
+        .gte('created_at', since90Iso)
+        .order('created_at', { ascending: false });
+      if (branchId) {
+        salesQuery = salesQuery.eq('branch_id', branchId);
+      }
+
+      const [invRows, stockRes, salesRes] = await Promise.all([
+        fetchAllSupabaseRows<any>('inventory', 'sku, name, price, is_service'),
+        stockQuery.limit(5000),
+        salesQuery.limit(1500),
       ]);
 
       const invMap = new Map<string, { name: string; price: number; isService: boolean }>();
-      (invRes.data || []).forEach((p: any) => {
+      (invRows || []).forEach((p: any) => {
         if (!p?.sku) return;
         invMap.set(String(p.sku).toUpperCase(), {
           name: String(p.name || p.sku),
@@ -100,7 +113,8 @@ export function SalesDaysSummaryModal({
       });
 
       const activeSales = (salesRes.data || []).filter((s: any) => {
-        if (String(s.status || '').toUpperCase().includes('ANUL')) return false;
+        const st = String(s.status || '').toUpperCase();
+        if (st === 'CANCELADA' || st.includes('ANUL') || st === 'PENDIENTE_COBRO') return false;
         if (branchId && s.branch_id && s.branch_id !== branchId) return false;
         return true;
       });
@@ -140,6 +154,7 @@ export function SalesDaysSummaryModal({
                 name: invMap.get(k)?.name || sku,
                 qty,
                 amount: amt,
+                stock: stockBySku.get(k) || 0,
               });
             } else {
               prev.qty += qty;

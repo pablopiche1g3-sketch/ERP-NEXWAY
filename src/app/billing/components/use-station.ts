@@ -110,7 +110,18 @@ export function useStation(userEmail: string | undefined) {
           .select('*')
           .eq('id', station.warehouse_id)
           .maybeSingle();
-        setState(prev => ({ ...prev, activeStation: station, activeWarehouse: wh || null }));
+        if (typeof window !== 'undefined') {
+          const prevEst = localStorage.getItem('established_station_id');
+          if (prevEst && prevEst !== station.id) {
+            localStorage.removeItem('established_station_id');
+          }
+        }
+        setState(prev => ({
+          ...prev,
+          activeStation: station,
+          activeWarehouse: wh || null,
+          establishedStationId: prev.establishedStationId === station.id ? prev.establishedStationId : null,
+        }));
         toast({
           title: "Caja Asignada",
           description: `Se asignó la caja '${station.name}' (Bodega: ${station.warehouse_name || wh?.name || 'Asociada'}).`

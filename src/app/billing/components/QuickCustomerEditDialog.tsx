@@ -213,7 +213,9 @@ export default function QuickCustomerEditDialog({
     }
 
     const parsedLimit = Math.max(0, parseFloat(creditLimit) || 0);
-    const parsedDays = Math.max(0, parseInt(creditDays) || 30);
+    const rawDaysNum = parseInt(creditDays, 10);
+    const parsedDays = !isNaN(rawDaysNum) ? Math.max(0, rawDaysNum) : 30;
+    const isGranContribuyente = tipoContribuyente.toLowerCase().includes('gran');
 
     setSaving(true);
     try {
@@ -224,9 +226,11 @@ export default function QuickCustomerEditDialog({
         address: address.trim() || null,
         nit: nit.trim() || null,
         nrc: nrc.trim() || null,
+        is_gran_contribuyente: isGranContribuyente,
       };
       if (canEditCredit) {
         basePayload.credit_limit = parsedLimit;
+        basePayload.credit_days = parsedDays;
       }
 
       let savedRow: any = null;
@@ -287,6 +291,7 @@ export default function QuickCustomerEditDialog({
         actividad_economica: giro.trim(),
         descActividad: giro.trim(),
         tipo_contribuyente: tipoContribuyente,
+        is_gran_contribuyente: isGranContribuyente,
         category: tipoContribuyente.toLowerCase().includes('ccf') || nrc.trim() ? 'Crédito Fiscal' : 'Consumidor Final',
         phone: phone.trim(),
         address: address.trim(),

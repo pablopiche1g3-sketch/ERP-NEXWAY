@@ -33,6 +33,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { supabase } from '@/supabase/client';
+import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import { useUser } from '@/supabase/use-user';
 import { fetchSystemAppUsers } from '@/lib/session-operator';
 import {
@@ -150,7 +151,7 @@ export default function QuotationsTab({
   }, []);
   const [quoteCreditDays, setQuoteCreditDays] = useState<string>('30');
   const [quoteSellerMeta, setQuoteSellerMeta] = useState<
-    Record<string, { sellerEmail?: string; sellerName?: string; paymentMethod?: string; creditDays?: number }>
+    Record<string, { sellerEmail?: string; sellerName?: string; paymentMethod?: string; creditDays?: number; taxMode?: 'con-iva' | 'sin-iva' }>
   >({});
 
   // Cliente Receptor (mismo patrón que Facturación)
@@ -189,7 +190,11 @@ export default function QuotationsTab({
           setQuoteItems((prev) =>
             prev.map((item) => {
               const sp = map[String(item.sku || '').trim().toUpperCase()];
-              return sp !== undefined ? { ...item, price: sp } : item;
+              if (sp === undefined) return item;
+              const factor = Number(item.fractionFactor || 1);
+              const supplies = Number(item.suppliesCost || 0);
+              const effectivePrice = Number((sp * factor + supplies).toFixed(4));
+              return { ...item, baseUnitPrice: sp, originalPrice: effectivePrice, price: effectivePrice };
             })
           );
         }
@@ -301,9 +306,10 @@ export default function QuotationsTab({
   useEffect(() => {
     const fetchInitialData = async () => {
       try {
-        const [printRes, custRes] = await Promise.all([
+        const [printRes, custMetaRes, allCustomers] = await Promise.all([
           supabase.from('system_config').select('*').eq('key', 'print_config').maybeSingle(),
-          supabase.from('customers').select('id, name, email, nit, nrc').order('name').limit(200)
+          supabase.from('system_config').select('value').eq('key', 'customers_extended_metadata').maybeSingle(),
+          fetchAllSupabaseRows<any>('customers', '*', { orderBy: 'name', ascending: true }),
         ]);
         if (printRes.data?.value) {
           const val = printRes.data.value;
@@ -316,9 +322,22 @@ export default function QuotationsTab({
             accentColor: qCfg.accentColor || val.brandAccentColor || prev.accentColor,
           }));
         }
-        if (custRes.data) {
-          setCustomers(custRes.data);
-        }
+        const extMetaMap: Record<string, any> =
+          custMetaRes.data?.value && typeof custMetaRes.data.value === 'object' ? custMetaRes.data.value : {};
+        const mergedCustomers = (allCustomers || []).map((c: any) => {
+          const meta = extMetaMap[c.id] || {};
+          return {
+            ...c,
+            price_list_id: c.price_list_id ?? meta.price_list_id ?? null,
+            is_authorized_credit: c.is_authorized_credit ?? meta.is_authorized_credit ?? false,
+            credit_limit: c.credit_limit ?? meta.credit_limit ?? 0,
+            credit_days: c.credit_days ?? meta.credit_days ?? 0,
+            is_gran_contribuyente: c.is_gran_contribuyente ?? meta.is_gran_contribuyente ?? false,
+            phone: c.phone || meta.phone || meta.contact_phone || '',
+            address: c.address || meta.address || '',
+          };
+        });
+        setCustomers(mergedCustomers);
       } catch (err) {
         console.error('Error loading quotation defaults:', err);
       }
@@ -832,9 +851,9 @@ export default function QuotationsTab({
         customerNit: matchedCustomer?.nit || undefined,
         customerNrc: matchedCustomer?.nrc || undefined,
         sellerName: sellerInfo?.sellerName || undefined,
-        paymentMethod: sellerInfo?.paymentMethod || 'Efectivo',
-        creditDays: sellerInfo?.creditDays,
-        taxMode: 'con-iva',
+        paymentMethod: sellerInfo?.paymentMethod || q.payment_method || 'Efectivo',
+        creditDays: sellerInfo?.creditDays || q.credit_days,
+        taxMode: (q.tax_mode || sellerInfo?.taxMode || 'con-iva') as 'con-iva' | 'sin-iva',
         subtotal: qSubtotal,
         iva: qIva,
         total: qTotal,
@@ -919,8 +938,13 @@ export default function QuotationsTab({
           }
         }
       } catch (apiFallbackErr: any) {
-        // Fallback limpio si la migración SQL de columnas nuevas aún no se ejecuta en Supabase
-        if (apiFallbackErr?.status === 403 || apiFallbackErr?.status === 429) {
+        // Nunca evadir validaciones de servidor (PIN, margen, descuentos, auth, rate limit)
+        const errStatus = Number(apiFallbackErr?.status || 0);
+        const errMsg = String(apiFallbackErr?.message || '');
+        const isSchemaMissingError =
+          (errStatus >= 500 || errStatus === 0) &&
+          (errMsg.includes('column') || errMsg.includes('schema cache') || errMsg.includes('does not exist'));
+        if (!isSchemaMissingError) {
           throw apiFallbackErr;
         }
         const { data: legacyRow, error: legacyErr } = await supabase
@@ -952,6 +976,7 @@ export default function QuotationsTab({
           sellerName: matchedSeller?.full_name || selectedSellerEmail || '',
           paymentMethod: quotePaymentMethod || 'Efectivo',
           creditDays: quotePaymentMethod === 'Credito' ? (parseInt(quoteCreditDays) || 30) : undefined,
+          taxMode,
         };
         const nextMeta = { ...quoteSellerMeta, [inserted.id]: sellerEntry };
         setQuoteSellerMeta(nextMeta);
@@ -971,7 +996,14 @@ export default function QuotationsTab({
         } catch {}
       }
 
-      const refCode = inserted?.id ? `PRE-${String(inserted.id).slice(0, 6).toUpperCase()}` : quoteNumber;
+      const refCode = inserted?.quote_number || (inserted?.id ? `PRE-${String(inserted.id).slice(0, 6).toUpperCase()}` : quoteNumber);
+      const printItemsSnapshot = [...quoteItems];
+      const printCustomerName = customerName.trim() || 'Cliente Consumidor Final';
+      const printCustomerNit = customerNit.trim() || undefined;
+      const printCustomerNrc = customerNrc.trim() || undefined;
+      const printSubtotal = subtotal;
+      const printIva = iva;
+      const printTotal = total;
 
       if (shouldPrint) {
         toast({ title: `Pre-Factura ${refCode} Guardada`, description: 'Disponible en Caja (Facturación). Generando documento de imprenta...' });
@@ -980,17 +1012,17 @@ export default function QuotationsTab({
         const html = buildQuotationDocumentHtml({
           branding,
           quoteNumber: refCode,
-          customerName: customerName.trim() || 'Cliente Consumidor Final',
-          customerNit: customerNit.trim() || undefined,
-          customerNrc: customerNrc.trim() || undefined,
+          customerName: printCustomerName,
+          customerNit: printCustomerNit,
+          customerNrc: printCustomerNrc,
           sellerName: matchedSeller?.full_name || selectedSellerEmail || undefined,
           paymentMethod: quotePaymentMethod,
           creditDays: quotePaymentMethod === 'Credito' ? (parseInt(quoteCreditDays) || 30) : undefined,
           taxMode,
-          subtotal,
-          iva,
-          total,
-          items: quoteItems
+          subtotal: printSubtotal,
+          iva: printIva,
+          total: printTotal,
+          items: printItemsSnapshot
         });
         printHtmlDocument(html, `Cotizacion ${refCode}`);
       } else {
@@ -1004,12 +1036,18 @@ export default function QuotationsTab({
               ? 'Ya aparece en Facturación → botón "Cargar Cotización". El inventario no fue alterado.'
               : 'Disponible en "Mis cotizaciones abiertas" para enviar por WhatsApp/Correo o pasar a Caja cuando confirme el cliente.'
         });
-        setQuoteItems([]);
-        setCustomerName('');
-        setCustomerNit('');
-        setCustomerNrc('');
-        setQuoteSeq(Math.floor(100000 + Math.random() * 900000));
       }
+
+      // Rotar folio y limpiar formulario siempre tras guardar (evita duplicados al volver a pulsar Guardar e Imprimir)
+      setQuoteItems([]);
+      setCustomerName('');
+      setCustomerNit('');
+      setCustomerNrc('');
+      setSelectedQuoteCustomer(null);
+      setSelectedPromoId(null);
+      setIsFactoryQuoteMode(false);
+      setActivePromoDiscountPct(0);
+      setQuoteSeq(Math.floor(100000 + Math.random() * 900000));
 
       await fetchSavedQuotes();
       onQuotationSaved?.();
@@ -1026,6 +1064,20 @@ export default function QuotationsTab({
   };
 
   const handleDeleteSavedQuote = async (id: string) => {
+    const target = savedQuotes.find((q) => q.id === id);
+    const st = String(target?.estado_comercial || target?.status || '').toUpperCase();
+    if (st === 'FACTURADA' || st === 'CONVERTIDA') {
+      toast({
+        variant: 'destructive',
+        title: 'Cotización ya facturada',
+        description: 'No se puede eliminar una cotización que ya fue convertida en factura.',
+      });
+      return;
+    }
+    const label = target?.quote_number || `PRE-${String(id).slice(0, 6).toUpperCase()}`;
+    if (typeof window !== 'undefined' && !window.confirm(`¿Eliminar la cotización ${label}? Esta acción no se puede deshacer.`)) {
+      return;
+    }
     try {
       const { error } = await supabase.from('quotations').delete().eq('id', id);
       if (error) throw error;
@@ -1179,7 +1231,12 @@ export default function QuotationsTab({
                     if (quoteItems.length > 0) {
                       setQuoteItems((prev) =>
                         prev.map((it) => {
-                          const base = Number(it.originalPrice || it.baseUnitPrice || it.price || 0);
+                          const factor = Number(it.fractionFactor || 1);
+                          const supplies = Number(it.suppliesCost || 0);
+                          const computedBase = it.baseUnitPrice
+                            ? Number((Number(it.baseUnitPrice) * factor + supplies).toFixed(4))
+                            : Number(it.price || 0);
+                          const base = Number(it.originalPrice || computedBase || it.price || 0);
                           const nextPrice = pct > 0 ? Number((base * (1 - pct / 100)).toFixed(4)) : base;
                           return { ...it, originalPrice: base, price: nextPrice };
                         })
@@ -1711,7 +1768,7 @@ export default function QuotationsTab({
                                     <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400">
                                       Sin stock (0)
                                     </span>
-                                  ) : item.availableStock < item.quantity ? (
+                                  ) : item.availableStock < item.quantity * (item.fractionFactor || 1) ? (
                                     <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400">
                                       Stock: {item.availableStock}
                                     </span>
@@ -2000,10 +2057,22 @@ export default function QuotationsTab({
                           return estado === 'LISTA_PARA_CAJA' || estado === 'PENDIENTE';
                         }
                         if (quickFilter === 'recordar_hoy') {
-                          return estado !== 'FACTURADA' && estado !== 'PERDIDA';
+                          const todayEnd = new Date();
+                          todayEnd.setHours(23, 59, 59, 999);
+                          return (
+                            (estado === 'ENVIADA' || estado === 'NEGOCIACION') &&
+                            Boolean(q.proxima_accion_fecha) &&
+                            new Date(q.proxima_accion_fecha).getTime() <= todayEnd.getTime()
+                          );
                         }
-                        // mis_abiertas
-                        return estado !== 'FACTURADA' && estado !== 'PERDIDA' && estado !== 'VENCIDA';
+                        // mis_abiertas (alineado con el contador de QuotesWorkflowBar)
+                        if (estado === 'FACTURADA' || estado === 'PERDIDA' || estado === 'VENCIDA') return false;
+                        const owner = String(q.vendedor_id || q.seller_email || quoteSellerMeta[q.id]?.sellerEmail || '').toLowerCase();
+                        return (
+                          !owner ||
+                          owner === String(user?.id || '').toLowerCase() ||
+                          owner === String(user?.email || '').toLowerCase()
+                        );
                       })
                       .map(q => {
                       const refCode = q.quote_number || `PRE-${String(q.id).slice(0, 6).toUpperCase()}`;

@@ -245,10 +245,14 @@ export async function POST(req: NextRequest) {
     items.forEach((it) => {
       const qty = Number(it.quantity || 1);
       const price = Number(it.price || 0);
+      const factor = Number(it.fractionFactor || 1);
       totalRevenue += qty * price;
-      const unitCost = Number(it.cost ?? costMap.get(String(it.sku || '').toUpperCase()) ?? 0);
+      const skuKey = String(it.sku || '').trim().toUpperCase();
+      // Siempre priorizar costo real de BD (costMap) sobre el costo enviado desde el cliente
+      const dbCost = costMap.get(skuKey);
+      const unitCost = dbCost !== undefined && dbCost > 0 ? dbCost : Number(it.cost || 0);
       if (unitCost > 0) {
-        totalCost += qty * unitCost;
+        totalCost += qty * unitCost * (factor > 0 ? factor : 1);
         knownCostCount++;
       }
     });

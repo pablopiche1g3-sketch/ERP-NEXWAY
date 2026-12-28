@@ -22,6 +22,7 @@ interface HistoryItem {
 interface CustomerHistoryDialogProps {
   customerId: string | null;
   customerName: string;
+  branchId?: string | null;
   onAddToCart?: (item: HistoryItem) => void;
   onAddMultipleToCart?: (items: HistoryItem[]) => void;
 }
@@ -29,6 +30,7 @@ interface CustomerHistoryDialogProps {
 export function CustomerHistoryDialog({ 
   customerId, 
   customerName,
+  branchId,
   onAddToCart,
   onAddMultipleToCart
 }: CustomerHistoryDialogProps) {
@@ -40,24 +42,39 @@ export function CustomerHistoryDialog({
     if (!customerId && !customerName) return;
     setLoading(true);
     try {
-      // 1. Fetch sales for this customer
+      // 1. Fetch sales for this customer (sin interpolar comas en .or() para evitar errores PostgREST)
       let query = supabase
         .from('sales')
         .select('*')
         .order('created_at', { ascending: false })
-        .limit(15);
+        .limit(30);
 
-      if (customerId && customerName) {
-        query = query.or(`customer_id.eq.${customerId},customer_name.ilike.%${customerName}%`);
-      } else if (customerId) {
-        query = query.eq('customer_id', customerId);
-      } else if (customerName) {
-        query = query.ilike('customer_name', `%${customerName}%`);
+      if (branchId) {
+        query = query.eq('branch_id', branchId);
       }
 
-      const { data: sales, error: salesErr } = await query;
-      
+      if (customerId) {
+        query = query.eq('customer_id', customerId);
+      } else if (customerName) {
+        query = query.ilike('customer_name', `%${customerName.trim()}%`);
+      }
+
+      const { data: salesByIdOrName, error: salesErr } = await query;
       if (salesErr) throw salesErr;
+
+      // Fallback seguro por nombre exacto si el cliente tiene ventas legacy sin customer_id
+      let sales = salesByIdOrName || [];
+      if (sales.length === 0 && customerId && customerName.trim()) {
+        let nameQ = supabase
+          .from('sales')
+          .select('*')
+          .ilike('customer_name', customerName.trim())
+          .order('created_at', { ascending: false })
+          .limit(30);
+        if (branchId) nameQ = nameQ.eq('branch_id', branchId);
+        const { data: legacySales } = await nameQ;
+        sales = legacySales || [];
+      }
 
       if (sales && sales.length > 0) {
         const saleIds = sales.map(s => s.id);
@@ -163,6 +180,12 @@ export function CustomerHistoryDialog({
                         <Badge variant="outline" className="font-mono text-xs bg-white dark:bg-black/50">
                           {sale.correlative}
                         </Badge>
+                        {(String(sale.status || '').toUpperCase() === 'CANCELADA' ||
+                          String(sale.status || '').toUpperCase().includes('ANUL')) && (
+                          <Badge className="text-[10px] bg-rose-600 text-white font-black">
+                            ANULADA
+                          </Badge>
+                        )}
                         {onAddMultipleToCart && sale.items && sale.items.length > 0 && (
                           <Button
                             size="sm"

@@ -154,9 +154,13 @@ export function QuotesWorkflowBar({
 
   const activePromos = useMemo(() => {
     const now = Date.now();
-    return (promotions || []).filter(
-      (p) => p.activa && (!p.fecha_fin || new Date(p.fecha_fin).getTime() >= now)
-    );
+    return (promotions || []).filter((p) => {
+      if (!p.activa) return false;
+      if (!p.fecha_fin) return true;
+      const raw = String(p.fecha_fin).trim();
+      const endTs = raw.length <= 10 ? new Date(`${raw}T23:59:59-06:00`).getTime() : new Date(raw).getTime();
+      return Number.isNaN(endTs) ? true : endTs >= now;
+    });
   }, [promotions]);
 
   const findCustomerForQuote = (q: any) =>
@@ -174,6 +178,27 @@ export function QuotesWorkflowBar({
       const quoteNum = activeSendTarget.quote_number || `COT-${String(activeSendTarget.id).slice(0, 6).toUpperCase()}`;
       const nextFollowupIso = new Date(Date.now() + followupDays * 86400000).toISOString();
 
+      const email = channel === 'EMAIL' ? sanitizeVisibleEmail(cust?.email) : null;
+      if (channel === 'EMAIL' && !email) {
+        toast({
+          variant: 'destructive',
+          title: 'Cliente sin correo',
+          description: 'Agrega el correo del cliente en Directorio para enviarla por email.',
+        });
+        setSending(false);
+        return;
+      }
+
+      // Validar PIN y registrar seguimiento en servidor ANTES de despachar correo o WhatsApp
+      await callQuoteActionApi({
+        action: 'SEND',
+        quoteId: activeSendTarget.id,
+        channel,
+        isReminder,
+        proxima_accion_fecha: nextFollowupIso,
+        sellerPin: sellerPin.trim() || undefined,
+      });
+
       if (channel === 'WHATSAPP') {
         openQuoteWhatsapp({
           phone: cust?.phone || cust?.contact_phone || '',
@@ -187,17 +212,7 @@ export function QuotesWorkflowBar({
             .join(', '),
           isReminder,
         });
-      } else {
-        const email = sanitizeVisibleEmail(cust?.email);
-        if (!email) {
-          toast({
-            variant: 'destructive',
-            title: 'Cliente sin correo',
-            description: 'Agrega el correo del cliente en Directorio para enviarla por email.',
-          });
-          setSending(false);
-          return;
-        }
+      } else if (email) {
         await sendDocumentEmailClient({
           to: email,
           docCategory: 'COTIZACION',
@@ -214,15 +229,6 @@ export function QuotesWorkflowBar({
           })),
         });
       }
-
-      await callQuoteActionApi({
-        action: 'SEND',
-        quoteId: activeSendTarget.id,
-        channel,
-        isReminder,
-        proxima_accion_fecha: nextFollowupIso,
-        sellerPin: sellerPin.trim() || undefined,
-      });
 
       toast({
         title: channel === 'WHATSAPP' ? 'WhatsApp abierto y seguimiento programado ✓' : 'Cotización enviada por correo ✓',
@@ -386,9 +392,13 @@ export function QuotesWorkflowBar({
                       variant="outline"
                       className="h-7 px-2 text-[10.5px] font-bold gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
                       onClick={async () => {
-                        await callQuoteActionApi({ action: 'READY_FOR_POS', quoteId: q.id });
-                        toast({ title: 'Pasada a Caja POS ✓' });
-                        await onRefreshQuotes();
+                        try {
+                          await callQuoteActionApi({ action: 'READY_FOR_POS', quoteId: q.id });
+                          toast({ title: 'Pasada a Caja POS ✓' });
+                          await onRefreshQuotes();
+                        } catch (err: any) {
+                          toast({ variant: 'destructive', title: 'Error al pasar a caja', description: err?.message || 'No se pudo actualizar la cotización.' });
+                        }
                       }}
                     >
                       <ShoppingCart size={11} /> Pasar a Caja

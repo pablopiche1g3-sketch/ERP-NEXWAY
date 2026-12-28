@@ -219,7 +219,8 @@ export interface SecurityPinVerificationResult {
  */
 export async function verifySecurityPin(
   inputPin: string,
-  explicitUserEmail?: string | null
+  explicitUserEmail?: string | null,
+  options?: { requireSupervisorOnly?: boolean }
 ): Promise<SecurityPinVerificationResult> {
   const cleanInput = String(inputPin || '').trim();
   if (cleanInput.length < 4) {
@@ -235,6 +236,7 @@ export async function verifySecurityPin(
       body: JSON.stringify({
         pin: cleanInput,
         explicitUserEmail: explicitUserEmail || undefined,
+        requireSupervisorOnly: Boolean(options?.requireSupervisorOnly),
       }),
     });
     const data = await res.json().catch(() => ({}));

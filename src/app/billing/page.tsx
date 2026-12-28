@@ -1,7 +1,7 @@
 
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   Search, 
   Plus, 
@@ -218,6 +218,14 @@ import type { CartItem, PaymentMethod } from './components/types';
 import QuotationsTab from './components/QuotationsTab';
 import ProcurementRequisitionSheet from '@/components/ProcurementRequisitionSheet';
 
+function getLocalYmd(d: Date): string {
+  const valid = Number.isNaN(d.getTime()) ? new Date() : d;
+  const y = valid.getFullYear();
+  const m = String(valid.getMonth() + 1).padStart(2, '0');
+  const day = String(valid.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 export default function BillingPage() {
   const { user, role, isAdmin, permissions, branchId: userAssignedBranchId, assignedWarehouseId } = useUser();
   const router = useRouter();
@@ -255,6 +263,16 @@ export default function BillingPage() {
 
   const station = useStation(user?.email);
   const { activeStation, activeWarehouse, availableStations, establishedStationId, clearEstablishedStation, establishStation } = station;
+
+  // Filtrar estaciones disponibles por bodega/sucursal asignada para usuarios no administradores
+  const filteredAvailableStations = useMemo(() => {
+    if (isUserAdmin || canSeeAllBranches) return availableStations;
+    if (restrictedWarehouseId) {
+      const byWh = availableStations.filter((st: any) => st.warehouse_id === restrictedWarehouseId);
+      if (byWh.length > 0) return byWh;
+    }
+    return availableStations;
+  }, [availableStations, isUserAdmin, canSeeAllBranches, restrictedWarehouseId]);
 
   const handleAssignStation = async (stationId: string) => {
     await station.assignStation(stationId);
@@ -365,8 +383,9 @@ export default function BillingPage() {
     });
   }, [user]);
 
-  // --- PERSISTENCIA Y DESCUENTOS ---
+  // --- PERSISTENCIA Y DESCUENTOS (fuente única: localStorage con guardia de hidratación) ---
   const [selectedQuoteId, setSelectedQuoteId] = useState<string | null>(null);
+  const draftHydratedRef = useRef(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -374,7 +393,11 @@ export default function BillingPage() {
         const savedCart = localStorage.getItem('billing_draft_cart');
         const savedCustomer = localStorage.getItem('billing_draft_customer');
         const savedQuoteId = localStorage.getItem('billing_draft_quote_id');
-        if (savedCart) setCart(JSON.parse(savedCart));
+        const savedPrefs = localStorage.getItem('billing_draft_prefs');
+        if (savedCart) {
+          const parsedCart = JSON.parse(savedCart);
+          if (Array.isArray(parsedCart)) setCart(parsedCart);
+        }
         if (savedCustomer) {
           const c = JSON.parse(savedCustomer);
           if (c.name) setCustomerName(c.name);
@@ -384,19 +407,30 @@ export default function BillingPage() {
         if (savedQuoteId && savedQuoteId.trim()) {
           setSelectedQuoteId(savedQuoteId.trim());
         }
+        if (savedPrefs) {
+          const p = JSON.parse(savedPrefs);
+          if (p.docType) setDocType(p.docType);
+          if (p.paymentMethod) setPaymentMethod(p.paymentMethod);
+        }
       } catch (e) {
         console.error('Error loading draft', e);
+      } finally {
+        draftHydratedRef.current = true;
       }
     }
   }, []);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && draftHydratedRef.current) {
       localStorage.setItem('billing_draft_cart', JSON.stringify(cart));
       localStorage.setItem('billing_draft_customer', JSON.stringify({
         name: customerName,
         email: customerEmail,
         selected: selectedCustomer
+      }));
+      localStorage.setItem('billing_draft_prefs', JSON.stringify({
+        docType,
+        paymentMethod,
       }));
       if (selectedQuoteId) {
         localStorage.setItem('billing_draft_quote_id', selectedQuoteId);
@@ -404,22 +438,34 @@ export default function BillingPage() {
         localStorage.removeItem('billing_draft_quote_id');
       }
     }
-  }, [cart, customerName, customerEmail, selectedCustomer, selectedQuoteId]);
+  }, [cart, customerName, customerEmail, selectedCustomer, selectedQuoteId, docType, paymentMethod]);
 
   useEffect(() => {
     // Si el cliente tiene Lista de Precios Especial, prevalece su tarifa especial (no acumular descuento VIP/perfil encima)
     if (selectedCustomer?.price_list_id) return;
     setCart(prev => prev.map(item => {
-      // Respetar precios exactos ya negociados/cotizados en una Pre-Factura cargada
-      if ((item as any).fromQuotation) return item;
+      // Respetar precios exactos ya negociados/cotizados en una Pre-Factura cargada o promociones activas
+      if ((item as any).fromQuotation || (item as any).promoApplied || (item as any).isComboBlock) return item;
       let discount = 0;
       const profile = selectedCustomer?.benefit_profile?.toLowerCase() || '';
       if (profile.includes('constructor')) discount = 0.15;
       else if (profile.includes('distribuidor')) discount = 0.20;
       else if (profile.includes('vip')) discount = 0.10;
       
-      const base = (item as any).originalPrice || item.price;
-      return { ...item, price: base * (1 - discount) };
+      const base = Number((item as any).originalPrice ?? item.price) || 0;
+      const discountedBase = Number((base * (1 - discount)).toFixed(4));
+      const fracFactor = Number((item as any).fractionFactor || 1);
+      const suppliesCost = Number((item as any).suppliesCost || 0);
+      const nextPrice =
+        fracFactor !== 1
+          ? Number(((discountedBase * fracFactor) + suppliesCost).toFixed(2))
+          : Number(discountedBase.toFixed(2));
+      return {
+        ...item,
+        originalPrice: base,
+        baseUnitPrice: discountedBase,
+        price: nextPrice,
+      };
     }));
   }, [selectedCustomer]);
   // --------------------------------
@@ -462,9 +508,9 @@ export default function BillingPage() {
         sellerMetaRow?.value && typeof sellerMetaRow.value === 'object' ? sellerMetaRow.value : {};
       const combinedSellerMeta = { ...localSellerMeta, ...remoteSellerMeta };
 
-      // Cola exclusiva de Caja POS: solo LISTA_PARA_CAJA (o registros legados PENDIENTE/EN_ESPERA sin estado_comercial)
-      // Excluye SIEMPRE cotizaciones ya facturadas, convertidas, canceladas, perdidas o vencidas
-      const closedStates = new Set(['FACTURADA', 'CONVERTIDA', 'CANCELADA', 'PERDIDA', 'VENCIDA', 'COMPLETADA']);
+      // Cola exclusiva de Caja POS: solo LISTA_PARA_CAJA (o registros legados PENDIENTE sin estado_comercial).
+      // EN_ESPERA pertenece exclusivamente a Borradores/Pendientes; excluye siempre facturadas/cerradas.
+      const closedStates = new Set(['FACTURADA', 'CONVERTIDA', 'CANCELADA', 'PERDIDA', 'VENCIDA', 'COMPLETADA', 'EN_ESPERA']);
       const normalizedQuotes = (quotesData || [])
         .filter((q: any) => {
           const estadoCom = String(q.estado_comercial || '').toUpperCase().trim();
@@ -475,7 +521,7 @@ export default function BillingPage() {
           if (estadoCom) {
             return estadoCom === 'LISTA_PARA_CAJA';
           }
-          return st === 'PENDIENTE' || st === 'EN_ESPERA';
+          return st === 'PENDIENTE';
         })
         .map((q: any) => ({
           ...q,
@@ -487,14 +533,19 @@ export default function BillingPage() {
           isPreFacturaSale: false
         }));
 
-      // También incluir cualquier pre-factura legacy que hubiera quedado en sales (PENDIENTE_COBRO)
+      // También incluir cualquier pre-factura legacy que hubiera quedado en sales (PENDIENTE_COBRO) aislada por sucursal
+      const enforcedBranchId = !canSeeAllBranches && userAssignedBranchId ? userAssignedBranchId : activeBranchId;
       let legacyPreFacturas: any[] = [];
       try {
-        const { data: preSales } = await supabase
+        let preSalesQ = supabase
           .from('sales')
           .select('*')
           .eq('status', 'PENDIENTE_COBRO')
           .order('created_at', { ascending: false });
+        if (!canSeeAllBranches && enforcedBranchId) {
+          preSalesQ = preSalesQ.eq('branch_id', enforcedBranchId);
+        }
+        const { data: preSales } = await preSalesQ;
         if (preSales && preSales.length > 0) {
           const saleIds = preSales.map((s: any) => s.id);
           const { data: dbItems } = await supabase
@@ -549,12 +600,17 @@ export default function BillingPage() {
     setLoadingQuotes(true);
     let remoteDrafts: any[] = [];
     try {
-      // 1. Cargar Pre-Facturas pendientes desde public.sales
-      const { data: preFacturas, error: preErr } = await supabase
+      // 1. Cargar Pre-Facturas pendientes desde public.sales (aislado por sucursal si aplica)
+      const enforcedBranchId = !canSeeAllBranches && userAssignedBranchId ? userAssignedBranchId : activeBranchId;
+      let preFacturasQ = supabase
         .from('sales')
         .select('*')
         .eq('status', 'PENDIENTE_COBRO')
         .order('created_at', { ascending: false });
+      if (!canSeeAllBranches && enforcedBranchId) {
+        preFacturasQ = preFacturasQ.eq('branch_id', enforcedBranchId);
+      }
+      const { data: preFacturas, error: preErr } = await preFacturasQ;
 
       if (!preErr && preFacturas) {
         const saleIds = preFacturas.map(s => s.id);
@@ -788,11 +844,17 @@ export default function BillingPage() {
     setCart(finalItemsForCart.map((it: any) => ({ ...it, fromQuotation: true })));
     const qCustName = (quote.customer_name || '').trim();
     setCustomerName(qCustName);
-    if (qCustName && customers?.length > 0) {
-      const matchedCust = customers.find(
-        (c: any) => (c.name || '').trim().toLowerCase() === qCustName.toLowerCase()
-      );
-      if (matchedCust) setSelectedCustomer(matchedCust);
+    setCreditOverrideAuth(null);
+    const matchedCust =
+      (quote.customer_id && customers?.find((c: any) => c.id === quote.customer_id)) ||
+      (qCustName && customers?.find((c: any) => (c.name || '').trim().toLowerCase() === qCustName.toLowerCase())) ||
+      null;
+    if (matchedCust) {
+      setSelectedCustomer(matchedCust);
+      setCustomerEmail(matchedCust.email || '');
+    } else {
+      setSelectedCustomer(null);
+      setCustomerEmail('');
     }
     if (quote.sellerEmail) {
       setSelectedSellerEmail(quote.sellerEmail);
@@ -829,6 +891,14 @@ export default function BillingPage() {
 
   const deleteQuotationFromModal = async (quote: any, e: React.MouseEvent) => {
     e.stopPropagation();
+    const st = String(quote.estado_comercial || quote.status || '').toUpperCase();
+    if (st === 'FACTURADA' || st === 'CONVERTIDA') {
+      toast({ variant: 'destructive', title: 'Cotización ya facturada', description: 'No se puede eliminar una cotización que ya fue facturada.' });
+      return;
+    }
+    if (typeof window !== 'undefined' && !window.confirm(`¿Eliminar ${quote.quote_number || 'esta pre-factura'}?`)) {
+      return;
+    }
     try {
       if (quote.isPreFacturaSale) {
         await supabase.from('sales').update({ status: 'CANCELADA' }).eq('id', quote.id);
@@ -843,14 +913,30 @@ export default function BillingPage() {
   };
 
   const loadDraftToCart = (draft: any) => {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(draft.id || ''));
     setCart(normalizeIncomingCartItems(draft.items || []));
-    if (draft.customer_name && draft.customer_name !== 'Borrador Guardado' && draft.customer_name !== 'Cliente Consumidor Final') {
-      setCustomerName(draft.customer_name);
+    setCreditOverrideAuth(null);
+    setPaymentMethod('Efectivo');
+    const rawName = String(draft.customer_name || '').trim();
+    if (rawName && rawName !== 'Borrador Guardado' && rawName !== 'Cliente Consumidor Final') {
+      setCustomerName(rawName);
+      const matched =
+        (draft.customer_id && customers?.find((c: any) => c.id === draft.customer_id)) ||
+        customers?.find((c: any) => (c.name || '').trim().toLowerCase() === rawName.toLowerCase()) ||
+        null;
+      setSelectedCustomer(matched);
+      setCustomerEmail(matched?.email || '');
+    } else {
+      setCustomerName('');
+      setSelectedCustomer(null);
+      setCustomerEmail('');
     }
     if (draft.isPreFactura) {
       setSelectedPendingSaleId(draft.id);
+      setSelectedQuoteId(null);
     } else {
       setSelectedPendingSaleId(null);
+      setSelectedQuoteId(isUuid ? draft.id : null);
     }
     setShowPendingDraftsDialog(false);
     setShowQuotationsDialog(false);
@@ -872,7 +958,12 @@ export default function BillingPage() {
       if (draft.isPreFactura) {
         await supabase.from('sales').update({ status: 'CANCELADA' }).eq('id', draft.id);
       } else {
-        await supabase.from('quotations').delete().or(`quote_number.eq.${draft.quote_number},id.eq.${draft.id}`);
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(draft.id || ''));
+        if (isUuid) {
+          await supabase.from('quotations').delete().eq('id', draft.id);
+        } else if (draft.quote_number) {
+          await supabase.from('quotations').delete().eq('quote_number', draft.quote_number);
+        }
       }
     } catch (e) {
       console.error(e);
@@ -1314,13 +1405,53 @@ export default function BillingPage() {
     try {
       let authorizedBy = user?.email || 'Admin';
       if (!isUserAdmin) {
-        const pinCheck = await verifySecurityPin(annulAdjustmentPin.trim());
+        const pinCheck = await verifySecurityPin(annulAdjustmentPin.trim(), undefined, { requireSupervisorOnly: true });
         if (!pinCheck.valid) {
-          toast({ variant: 'destructive', title: 'PIN inválido', description: 'Se requiere PIN de encargado/admin para anular notas fiscales.' });
+          toast({ variant: 'destructive', title: 'PIN de Encargado requerido', description: pinCheck.error || 'Se requiere PIN de encargado/admin para anular notas fiscales.' });
           setAnnullingAdjustmentLoading(false);
           return;
         }
         authorizedBy = pinCheck.authorizedByName || authorizedBy;
+      }
+
+      const noteTotal = Number(annullingAdjustmentNote.total || 0);
+      const noteNet = Number((noteTotal / 1.13).toFixed(2));
+      const noteIva = Number((noteTotal - noteNet).toFixed(2));
+      const existingNoteMeta = adjustmentDteMetaMap[annullingAdjustmentNote.id] || {};
+      const isCreditOriginNote = Boolean(existingNoteMeta.isCreditOrigin);
+      const counterAccCode = isCreditOriginNote ? '1103' : '1101';
+      const counterAccName = isCreditOriginNote ? 'Cuentas por Cobrar Clientes' : 'Efectivo y Equivalentes de Efectivo';
+
+      // 1. Reversión Contable PRIMERO (valida período contable cerrado antes de anular la nota)
+      if (noteTotal > 0) {
+        const revLines =
+          annullingAdjustmentNote.noteType === 'CREDITO'
+            ? [
+                { account_code: counterAccCode, account_name: counterAccName, debit: noteTotal, credit: 0 },
+                { account_code: '4101', account_name: 'Ventas de Mercadería Gravadas', debit: 0, credit: noteNet },
+                { account_code: '2102', account_name: 'IVA Débito Fiscal (13%)', debit: 0, credit: noteIva },
+              ]
+            : [
+                { account_code: '4101', account_name: 'Ventas de Mercadería Gravadas', debit: noteNet, credit: 0 },
+                { account_code: '2102', account_name: 'IVA Débito Fiscal (13%)', debit: noteIva, credit: 0 },
+                { account_code: '1103', account_name: 'Cuentas por Cobrar Clientes', debit: 0, credit: noteTotal },
+              ];
+        const jRev = await postDoubleEntryJournal({
+          description: `Reversión por Anulación de ${annullingAdjustmentNote.noteType === 'DEBITO' ? 'ND' : 'NC'} [${annullingAdjustmentNote.docCode}] · Motivo: ${cleanReason}`,
+          amount: noteTotal,
+          type: 'Avanzado',
+          branchId: activeBranchId || null,
+          lines: revLines,
+        });
+        if (!jRev.success) {
+          toast({
+            variant: 'destructive',
+            title: 'Anulación bloqueada por Contabilidad',
+            description: jRev.error?.message || 'No se pudo generar el contra-asiento contable (período cerrado o descuadre).',
+          });
+          setAnnullingAdjustmentLoading(false);
+          return;
+        }
       }
 
       const tableName = annullingAdjustmentNote.noteType === 'DEBITO' ? 'debit_notes' : 'credit_notes';
@@ -1330,12 +1461,21 @@ export default function BillingPage() {
         .eq('id', annullingAdjustmentNote.id);
       if (updErr) throw updErr;
 
-      // Revertir stock y Kárdex en la bodega principal/activa
-      const targetWh = activeWarehouse || warehouses[0] || null;
+      // 2. Revertir stock y Kárdex solo si la nota original afectó stock físico (usando bodega original y costo real)
+      const shouldRevertStock = existingNoteMeta.affectsStock !== false;
+      const targetWh =
+        (existingNoteMeta.warehouseId ? warehouses.find((w) => w.id === existingNoteMeta.warehouseId) : null) ||
+        activeWarehouse ||
+        warehouses[0] ||
+        null;
       const itemsArr = Array.isArray(annullingAdjustmentNote.items) ? annullingAdjustmentNote.items : [];
-      if (targetWh && itemsArr.length > 0) {
+      if (shouldRevertStock && targetWh && itemsArr.length > 0) {
         for (const item of itemsArr) {
           if (!item.sku) continue;
+          const catMatch = (masterCatalog || []).find(
+            (p: any) => String(p.sku || '').trim().toUpperCase() === String(item.sku || '').trim().toUpperCase()
+          );
+          if (catMatch?.is_service) continue;
           const { data: stRecord } = await supabase
             .from('inventory_stock')
             .select('quantity')
@@ -1344,8 +1484,11 @@ export default function BillingPage() {
             .maybeSingle();
           const currentQty = stRecord ? parseFloat(stRecord.quantity) || 0 : 0;
           const qtyDelta = Number(item.quantity || 0);
-          // Anular NC => restar lo que se reintegró; Anular ND => devolver lo que se descontó
-          const nextQty = annullingAdjustmentNote.noteType === 'CREDITO' ? currentQty - qtyDelta : currentQty + qtyDelta;
+          // Anular NC => restar lo que se reintegró (sin permitir stock negativo); Anular ND => devolver lo que se descontó
+          const nextQty =
+            annullingAdjustmentNote.noteType === 'CREDITO'
+              ? Math.max(0, Number((currentQty - qtyDelta).toFixed(4)))
+              : Number((currentQty + qtyDelta).toFixed(4));
           await supabase.from('inventory_stock').upsert(
             { sku: item.sku, warehouse_id: targetWh.id, quantity: nextQty },
             { onConflict: 'sku,warehouse_id' }
@@ -1358,7 +1501,7 @@ export default function BillingPage() {
             qty_in: annullingAdjustmentNote.noteType === 'DEBITO' ? qtyDelta : 0,
             qty_out: annullingAdjustmentNote.noteType === 'CREDITO' ? qtyDelta : 0,
             balance: nextQty,
-            unit_cost: 0,
+            unit_cost: Number(catMatch?.cost || item.cost || 0),
           });
         }
       }
@@ -1874,6 +2017,24 @@ export default function BillingPage() {
     }
     setSendingQuickTransfer(true);
     try {
+      // Verificar disponibilidad real en bodega origen antes de emitir la solicitud
+      const { data: originStockRow } = await supabase
+        .from('inventory_stock')
+        .select('quantity')
+        .eq('warehouse_id', qtOriginWh)
+        .eq('sku', qtSku)
+        .maybeSingle();
+      const availOrigin = Number(originStockRow?.quantity ?? qtSelectedProd?.originStock ?? 0);
+      if (availOrigin < qtyNum) {
+        toast({
+          variant: 'destructive',
+          title: 'Existencia insuficiente en bodega origen',
+          description: `Solicitaste ${qtyNum} und. de [${qtSku}], pero la bodega origen solo dispone de ${availOrigin} und.`,
+        });
+        setSendingQuickTransfer(false);
+        return;
+      }
+
       const prodObj =
         qtSelectedProd ||
         qtCatalog.find((p) => p.sku === qtSku) ||
@@ -1968,7 +2129,13 @@ export default function BillingPage() {
       .then(list => setCrmPromotions(list.filter(p => p.active)))
       .catch(() => {});
     fetchCommercialPromotionsAndSettings()
-      .then(res => setCommercialPromos((res.promotions || []).filter(p => p.activa && (!p.fecha_fin || new Date(p.fecha_fin).getTime() >= Date.now()))))
+      .then(res => setCommercialPromos((res.promotions || []).filter(p => {
+        if (!p.activa) return false;
+        if (!p.fecha_fin) return true;
+        const raw = String(p.fecha_fin).trim();
+        const endTs = raw.length <= 10 ? new Date(`${raw}T23:59:59-06:00`).getTime() : new Date(raw).getTime();
+        return Number.isNaN(endTs) ? true : endTs >= Date.now();
+      })))
       .catch(() => {});
   }, []);
 
@@ -2105,20 +2272,32 @@ export default function BillingPage() {
       return;
     }
 
-    const newCartItems = chosen.map((it, idx) => ({
-      id: it.fractionText
-        ? `combo_${nowId}_${idx}_${it.sku}__frac__${it.fractionText}`
-        : `combo_${nowId}_${idx}_${it.sku}`,
-      sku: it.sku,
-      name: `${it.name} [${selectedComboObj.code}]`,
-      baseName: it.baseName || it.name,
-      price: Number(it.unitPrice || 0),
-      quantity: Number(it.quantity || 1),
-      ...(it.fractionText ? { fractionText: it.fractionText } : {}),
-      ...(it.fractionFactor ? { fractionFactor: it.fractionFactor } : {}),
-      ...(it.fixedSupplies ? { fixedSupplies: it.fixedSupplies } : {}),
-      ...(it.suppliesCost ? { suppliesCost: it.suppliesCost } : {}),
-    }));
+    const sumChosenDesglosado = chosen.reduce((s, it) => s + Number(it.quantity || 1) * Number(it.unitPrice || 0), 0);
+    const comboPriceRatio =
+      allSelected && Number(selectedComboObj.comboPrice || 0) > 0 && sumChosenDesglosado > 0
+        ? Number(selectedComboObj.comboPrice) / sumChosenDesglosado
+        : 1;
+
+    const newCartItems = chosen.map((it, idx) => {
+      const baseUnit = Number(it.unitPrice || 0);
+      const effectiveUnit = Number((baseUnit * comboPriceRatio).toFixed(4));
+      return {
+        id: it.fractionText
+          ? `combo_${nowId}_${idx}_${it.sku}__frac__${it.fractionText}`
+          : `combo_${nowId}_${idx}_${it.sku}`,
+        sku: it.sku,
+        name: `${it.name} [${selectedComboObj.code}]`,
+        baseName: it.baseName || it.name,
+        price: effectiveUnit,
+        originalPrice: baseUnit,
+        promoApplied: comboPriceRatio < 0.9999,
+        quantity: Number(it.quantity || 1),
+        ...(it.fractionText ? { fractionText: it.fractionText } : {}),
+        ...(it.fractionFactor ? { fractionFactor: it.fractionFactor } : {}),
+        ...(it.fixedSupplies ? { fixedSupplies: it.fixedSupplies } : {}),
+        ...(it.suppliesCost ? { suppliesCost: it.suppliesCost } : {}),
+      };
+    });
     setCart(prev => [...prev, ...newCartItems]);
     setIsComboModalOpen(false);
     toast({
@@ -2232,8 +2411,11 @@ export default function BillingPage() {
 
   const buildBillingCustomerStatementInput = (customerFilterName: string, mode: 'GLOBAL' | 'DESGLOSADO') => {
     const allCreditSales = (salesAll || []).filter((s) => {
+      const st = String(s.status || '').toUpperCase();
+      if (st === 'CANCELADA' || st === 'ANULADA' || st === 'PENDIENTE_COBRO') return false;
       const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-      if (!pm.includes('credito')) return false;
+      const hasMixedCredit = pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0;
+      if (!pm.includes('credito') && !hasMixedCredit) return false;
       return String(s.customer || '').toLowerCase() === customerFilterName.toLowerCase();
     });
     const onlyAbonos = (journalPayments || []).filter((j) => {
@@ -2333,8 +2515,11 @@ export default function BillingPage() {
     try {
       const branding = await loadPrintBranding('billing');
       const allCreditSales = (salesAll || []).filter(s => {
+        const st = String(s.status || '').toUpperCase();
+        if (st === 'CANCELADA' || st === 'ANULADA' || st === 'PENDIENTE_COBRO') return false;
         const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-        if (!pm.includes('credito')) return false;
+        const hasMixedCredit = pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0;
+        if (!pm.includes('credito') && !hasMixedCredit) return false;
         if (customerFilterName) {
           return String(s.customer || '').toLowerCase() === customerFilterName.toLowerCase();
         }
@@ -2605,6 +2790,8 @@ export default function BillingPage() {
           if (parsed.cashDenominations) setCashDenominations(parsed.cashDenominations);
           if (parsed.baseFloatDenominations) setBaseFloatDenominations(parsed.baseFloatDenominations);
           if (parsed.baseFloatDirectAmount !== undefined) setBaseFloatDirectAmount(parsed.baseFloatDirectAmount);
+          if (parsed.deliveryCashDirectAmount !== undefined) setDeliveryCashDirectAmount(parsed.deliveryCashDirectAmount);
+          if (Array.isArray(parsed.cashDeliveries)) setCashDeliveries(parsed.cashDeliveries);
           if (parsed.closingDifferenceNote !== undefined) setClosingDifferenceNote(parsed.closingDifferenceNote);
           if (parsed.expenses) setExpenses(parsed.expenses);
           if (parsed.physicalCard !== undefined) setPhysicalCard(parsed.physicalCard);
@@ -2630,6 +2817,8 @@ export default function BillingPage() {
       cashDenominations,
       baseFloatDenominations,
       baseFloatDirectAmount,
+      deliveryCashDirectAmount,
+      cashDeliveries,
       closingDifferenceNote,
       expenses,
       physicalCard,
@@ -2680,6 +2869,8 @@ export default function BillingPage() {
       '0.25': 0, '0.10': 0, '0.05': 0, '0.01': 0
     });
     setBaseFloatDirectAmount('');
+    setDeliveryCashDirectAmount('');
+    setCashDeliveries([]);
     setClosingDifferenceNote('');
     setExpenses([]);
     setPhysicalCard(0);
@@ -3058,12 +3249,12 @@ export default function BillingPage() {
 
     let authorizedBy = user?.email || 'Supervisor';
     if (!isUserAdmin) {
-      const pinCheck = await verifySecurityPin(paymentCorrectionPin.trim());
+      const pinCheck = await verifySecurityPin(paymentCorrectionPin.trim(), undefined, { requireSupervisorOnly: true });
       if (!pinCheck.valid) {
         toast({
           variant: 'destructive',
           title: 'PIN de Encargado / Admin requerido',
-          description: 'Un cajero no puede corregir métodos de pago sin autorización del encargado.',
+          description: pinCheck.error || 'Un cajero no puede corregir métodos de pago sin autorización del encargado.',
         });
         return;
       }
@@ -3071,9 +3262,55 @@ export default function BillingPage() {
     }
 
     try {
+      const accForMethod = (m: string) => {
+        const lower = String(m || '').toLowerCase();
+        if (lower.includes('cred')) return { code: '1103', name: 'Cuentas por Cobrar Clientes' };
+        if (lower.includes('tarj') || lower.includes('transf')) return { code: '1102', name: 'Bancos e Instituciones Financieras' };
+        return { code: '1101', name: 'Efectivo y Equivalentes de Efectivo' };
+      };
+      const nextAcc = accForMethod(newPaymentMethod);
+      const adjAmt = Number(editingPaymentSale.total || 0);
+
+      // 1. Reclasificación contable PRIMERO (si período contable está cerrado, aborta antes de mutar la venta)
+      if (adjAmt > 0) {
+        const reclassLines: any[] = [
+          { account_code: nextAcc.code, account_name: nextAcc.name, debit: adjAmt, credit: 0 },
+        ];
+        if (editingPaymentSale.paymentMethod === 'Mixto' && editingPaymentSale.paymentDetails) {
+          const pd = editingPaymentSale.paymentDetails;
+          const mCash = Number(pd.cash || 0) + Number(pd.cheque || 0);
+          const mBank = Number(pd.card || 0) + Number(pd.transfer || 0);
+          const mCred = Number(pd.credit || 0);
+          if (mCash > 0) reclassLines.push({ account_code: '1101', account_name: 'Efectivo y Equivalentes de Efectivo', debit: 0, credit: mCash });
+          if (mBank > 0) reclassLines.push({ account_code: '1102', account_name: 'Bancos e Instituciones Financieras', debit: 0, credit: mBank });
+          if (mCred > 0) reclassLines.push({ account_code: '1103', account_name: 'Cuentas por Cobrar Clientes', debit: 0, credit: mCred });
+        } else {
+          const prevAcc = accForMethod(editingPaymentSale.paymentMethod);
+          reclassLines.push({ account_code: prevAcc.code, account_name: prevAcc.name, debit: 0, credit: adjAmt });
+        }
+
+        const jReclass = await postDoubleEntryJournal({
+          description: `Reclasificación Método de Pago [${editingPaymentSale.correlative}] (${editingPaymentSale.paymentMethod} → ${newPaymentMethod}) · Motivo: ${cleanReason}`,
+          type: 'Avanzado',
+          amount: adjAmt,
+          branchId: activeBranchId || null,
+          lines: reclassLines,
+        });
+        if (!jReclass.success) {
+          toast({
+            variant: 'destructive',
+            title: 'Cambio bloqueado por Contabilidad',
+            description: jReclass.error?.message || 'El período contable está cerrado o la reclasificación no cuadra.',
+          });
+          return;
+        }
+      }
+
+      // 2. Actualizar payment_method y sincronizar status (PENDIENTE para Crédito, ACTIVA para Contado)
+      const nextStatus = newPaymentMethod === 'Credito' ? 'PENDIENTE' : 'ACTIVA';
       const { error: saleErr } = await supabase
         .from('sales')
-        .update({ payment_method: newPaymentMethod })
+        .update({ payment_method: newPaymentMethod, status: nextStatus })
         .eq('id', editingPaymentSale.id);
       
       if (saleErr) throw saleErr;
@@ -3082,31 +3319,9 @@ export default function BillingPage() {
         user_id: user?.id,
         action: 'CORRECTION_PAYMENT_METHOD',
         entity_id: editingPaymentSale.id,
-        old_value: { payment_method: editingPaymentSale.paymentMethod },
-        new_value: { payment_method: newPaymentMethod, reason: cleanReason, authorized_by: authorizedBy }
+        old_value: { payment_method: editingPaymentSale.paymentMethod, status: editingPaymentSale.status },
+        new_value: { payment_method: newPaymentMethod, status: nextStatus, reason: cleanReason, authorized_by: authorizedBy }
       });
-
-      const accForMethod = (m: string) => {
-        const lower = String(m || '').toLowerCase();
-        if (lower.includes('cred')) return { code: '1103', name: 'Cuentas por Cobrar Clientes' };
-        if (lower.includes('tarj') || lower.includes('transf')) return { code: '1102', name: 'Bancos e Instituciones Financieras' };
-        return { code: '1101', name: 'Efectivo y Equivalentes de Efectivo' };
-      };
-      const prevAcc = accForMethod(editingPaymentSale.paymentMethod);
-      const nextAcc = accForMethod(newPaymentMethod);
-      const adjAmt = Number(editingPaymentSale.total || 0);
-      if (adjAmt > 0) {
-        await postDoubleEntryJournal({
-          description: `Reclasificación Método de Pago [${editingPaymentSale.correlative}] (${editingPaymentSale.paymentMethod} → ${newPaymentMethod}) · Motivo: ${cleanReason}`,
-          type: 'Avanzado',
-          amount: adjAmt,
-          branchId: activeBranchId || null,
-          lines: [
-            { account_code: nextAcc.code, account_name: nextAcc.name, debit: adjAmt, credit: 0 },
-            { account_code: prevAcc.code, account_name: prevAcc.name, debit: 0, credit: adjAmt },
-          ],
-        });
-      }
 
       await logAuditEvent({
         module: 'FACTURACION',
@@ -3169,12 +3384,12 @@ export default function BillingPage() {
     try {
       let authorizedBy = user?.email || 'Encargado / Admin';
       if (!isUserAdmin) {
-        const pinCheck = await verifySecurityPin(invalidationPin.trim());
+        const pinCheck = await verifySecurityPin(invalidationPin.trim(), undefined, { requireSupervisorOnly: true });
         if (!pinCheck.valid) {
           toast({
             variant: 'destructive',
             title: 'Permiso de Encargado requerido',
-            description: 'Los cajeros no pueden invalidar documentos sin PIN de autorización de Encargado o Administrador.',
+            description: pinCheck.error || 'Los cajeros no pueden invalidar documentos sin PIN de autorización de Encargado o Administrador.',
           });
           setIsInvalidatingSubmitting(false);
           return;
@@ -3182,35 +3397,50 @@ export default function BillingPage() {
         authorizedBy = pinCheck.authorizedByName || pinCheck.authorizedByEmail || 'Encargado / Admin (PIN)';
       }
 
-      // 1. Marcar venta como CANCELADA en Supabase
-      const { error } = await supabase
-        .from('sales')
-        .update({ status: 'CANCELADA' })
-        .eq('id', invalidatingSale.id);
-
-      if (error) throw error;
-
-      // 2. Buscar transmisión DTE original y perfil de empresa para armar Evento Oficial MH v2
-      const [allTxs, compCfgRes, mhCfg] = await Promise.all([
-        loadDteTransmissions().catch(() => []),
-        supabase.from('system_config').select('value').eq('key', 'company_profile').maybeSingle(),
-        loadHaciendaSandboxConfig().catch(() => ({ ambiente: '00' as const })),
-      ]);
-
-      const matchedTx = allTxs.find(
-        (t) =>
-          (t.saleId && t.saleId === invalidatingSale.id) ||
-          (t.correlative && t.correlative === invalidatingSale.correlative)
+      const tipoDte = String(invalidatingSale.docType || '').toUpperCase().includes('CCF') ? '03' : '01';
+      const deadlineCheck = checkDteInvalidationDeadline(
+        tipoDte,
+        invalidatingSale.timestamp || invalidatingSale.created_at || new Date().toISOString()
       );
+      if (!deadlineCheck.allowed) {
+        toast({
+          variant: 'destructive',
+          title: 'Plazo legal MH vencido',
+          description: `${deadlineCheck.ruleLabel} (límite: ${deadlineCheck.deadlineDate}). Emite una Nota de Crédito (DTE-05) en Ajustes y Devoluciones.`,
+        });
+        setIsInvalidatingSubmitting(false);
+        return;
+      }
 
       const saleTotal = Number(invalidatingSale.total || 0);
-      const saleNet = Number((saleTotal / 1.13).toFixed(2));
-      const saleIva = Number((saleTotal - saleNet).toFixed(2));
-      const tipoDte = String(invalidatingSale.docType || '').toUpperCase().includes('CCF') ? '03' : '01';
+      const saleRete1 = Number(invalidatingSale.paymentDetails?.ivaRetention1 || 0);
+      const grossSaleTotal = Number((invalidatingSale.paymentDetails?.grossTotal || (saleTotal + saleRete1)).toFixed(2));
+      const saleNet = Number((grossSaleTotal / 1.13).toFixed(2));
+      const saleIva = Number((grossSaleTotal - saleNet).toFixed(2));
 
-      // 3. Reversión Contable Automática (Partida Doble en Libro Diario)
+      // 1. Reversión Contable PRIMERO (si el período contable está cerrado, aborta antes de cancelar la venta)
       let accountingReversed = false;
-      try {
+      const revLines: any[] = [
+        { account_code: '4101', account_name: 'Ventas de Mercadería Gravadas', debit: saleNet, credit: 0 },
+        { account_code: '2102', account_name: 'IVA Débito Fiscal (13%)', debit: saleIva, credit: 0 },
+      ];
+      if (saleRete1 > 0) {
+        revLines.push({
+          account_code: '1106',
+          account_name: 'IVA Retenido 1% por Cobrar (Gran Contribuyente)',
+          debit: 0,
+          credit: saleRete1,
+        });
+      }
+      if (invalidatingSale.paymentMethod === 'Mixto' && invalidatingSale.paymentDetails) {
+        const pd = invalidatingSale.paymentDetails;
+        const mCash = Number(pd.cash || 0) + Number(pd.cheque || 0);
+        const mBank = Number(pd.card || 0) + Number(pd.transfer || 0);
+        const mCred = Number(pd.credit || 0);
+        if (mCash > 0) revLines.push({ account_code: '1101', account_name: 'Efectivo y Equivalentes de Efectivo', debit: 0, credit: mCash });
+        if (mBank > 0) revLines.push({ account_code: '1102', account_name: 'Bancos e Instituciones Financieras', debit: 0, credit: mBank });
+        if (mCred > 0) revLines.push({ account_code: '1103', account_name: 'Cuentas por Cobrar Clientes', debit: 0, credit: mCred });
+      } else {
         const pmLower = String(invalidatingSale.paymentMethod || '').toLowerCase();
         const creditAccountCode = pmLower.includes('cred')
           ? '1103'
@@ -3223,44 +3453,98 @@ export default function BillingPage() {
             : creditAccountCode === '1102'
             ? 'Bancos e Instituciones Financieras'
             : 'Efectivo y Equivalentes de Efectivo';
-
-        await postDoubleEntryJournal({
-          description: `Reversión por Invalidación DTE [${invalidatingSale.correlative}] · ${invalidatingSale.customer || 'Consumidor Final'} (${cleanReason})`,
-          amount: saleTotal,
-          type: 'Avanzado',
-          branchId: activeBranchId || null,
-          lines: [
-            { account_code: '4101', account_name: 'Ventas de Mercadería Gravadas', debit: saleNet, credit: 0 },
-            { account_code: '2102', account_name: 'IVA Débito Fiscal (13%)', debit: saleIva, credit: 0 },
-            { account_code: creditAccountCode, account_name: creditAccountName, debit: 0, credit: saleTotal },
-          ],
-        });
-        accountingReversed = true;
-      } catch (revErr) {
-        console.warn('No se pudo generar contrapartida de invalidación:', revErr);
+        revLines.push({ account_code: creditAccountCode, account_name: creditAccountName, debit: 0, credit: saleTotal });
       }
 
-      // 4. Reingreso de Mercadería a Bodega + Kárdex (si está habilitado)
+      // Cargar ítems una vez para revertir COGS + stock con costo real
+      const { data: sItems } = await supabase
+        .from('sales_items')
+        .select('sku, quantity, price')
+        .eq('sale_id', invalidatingSale.id);
+
+      const catCostMap = new Map<string, { cost: number; isService: boolean }>();
+      (masterCatalog || []).forEach((p: any) => {
+        if (p?.sku) {
+          catCostMap.set(String(p.sku).trim().toUpperCase(), {
+            cost: Number(p.cost || 0),
+            isService: Boolean(p.is_service),
+          });
+        }
+      });
+
+      let revCogs = 0;
+      if (invalidationRestoreStock && Array.isArray(sItems)) {
+        for (const it of sItems) {
+          const info = catCostMap.get(String(it.sku || '').trim().toUpperCase());
+          if (info && !info.isService && info.cost > 0) {
+            revCogs += info.cost * Number(it.quantity || 0);
+          }
+        }
+        revCogs = Number(revCogs.toFixed(2));
+        if (revCogs > 0) {
+          revLines.push({ account_code: '1105', account_name: 'Inventarios de Mercadería', debit: revCogs, credit: 0 });
+          revLines.push({ account_code: '5101', account_name: 'Costo de Mercadería Vendida', debit: 0, credit: revCogs });
+        }
+      }
+
+      const revRes = await postDoubleEntryJournal({
+        description: `Reversión por Invalidación DTE [${invalidatingSale.correlative}] · ${invalidatingSale.customer || 'Consumidor Final'} (${cleanReason})`,
+        amount: grossSaleTotal,
+        type: 'Avanzado',
+        branchId: activeBranchId || null,
+        lines: revLines,
+      });
+
+      if (!revRes.success) {
+        toast({
+          variant: 'destructive',
+          title: 'Invalidación bloqueada por Contabilidad',
+          description: revRes.error?.message || 'No se pudo generar la contrapartida contable (período cerrado o descuadre). La factura NO fue modificada.',
+        });
+        setIsInvalidatingSubmitting(false);
+        return;
+      }
+      accountingReversed = true;
+
+      // 2. Marcar venta como CANCELADA en Supabase
+      const { error } = await supabase
+        .from('sales')
+        .update({ status: 'CANCELADA' })
+        .eq('id', invalidatingSale.id);
+
+      if (error) throw error;
+
+      // 3. Buscar transmisión DTE original y perfil de empresa para armar Evento Oficial MH v2
+      const [allTxs, compCfgRes, mhCfg] = await Promise.all([
+        loadDteTransmissions().catch(() => []),
+        supabase.from('system_config').select('value').eq('key', 'company_profile').maybeSingle(),
+        loadHaciendaSandboxConfig().catch(() => ({ ambiente: '00' as const })),
+      ]);
+
+      const matchedTx = allTxs.find(
+        (t) =>
+          (t.saleId && t.saleId === invalidatingSale.id) ||
+          (t.correlative && t.correlative === invalidatingSale.correlative)
+      );
+
+      // 4. Reingreso de Mercadería a Bodega Activa + Kárdex con costo real (omitiendo servicios)
       let stockRestored = false;
       if (invalidationRestoreStock && warehouses.length > 0) {
         try {
-          const { data: sItems } = await supabase
-            .from('sales_items')
-            .select('sku, quantity, price')
-            .eq('sale_id', invalidatingSale.id);
-
-          const targetWh = warehouses[0];
+          const targetWh = activeWarehouse || warehouses[0];
           if (Array.isArray(sItems) && sItems.length > 0 && targetWh?.id) {
             for (const it of sItems) {
               const qty = Number(it.quantity || 0);
-              if (!it.sku || qty <= 0) continue;
+              const skuUp = String(it.sku || '').trim().toUpperCase();
+              const info = catCostMap.get(skuUp);
+              if (!it.sku || qty <= 0 || skuUp === 'PROMO-BONIF' || info?.isService) continue;
               const { data: stRow } = await supabase
                 .from('inventory_stock')
                 .select('quantity')
                 .eq('sku', it.sku)
                 .eq('warehouse_id', targetWh.id)
                 .maybeSingle();
-              const nextQty = Number(stRow?.quantity || 0) + qty;
+              const nextQty = Number(((parseFloat(stRow?.quantity) || 0) + qty).toFixed(4));
               await supabase
                 .from('inventory_stock')
                 .upsert(
@@ -3275,7 +3559,7 @@ export default function BillingPage() {
                 qty_in: qty,
                 qty_out: 0,
                 balance: nextQty,
-                unit_cost: Number(it.price || 0),
+                unit_cost: Number(info?.cost || 0),
               });
             }
             stockRestored = true;
@@ -3640,22 +3924,34 @@ export default function BillingPage() {
         custMetaRes,
         whRes,
         salesRes,
+        pendingCreditSalesRes,
         closingsRes,
         journalRes,
+        cxcRegRes,
         cashConfRes,
-        pendingTrRes,
         initInvRes,
         banksRes,
         payMetaRes
       ] = await Promise.all([
-        supabase.from('customers').select('*').order('name').limit(300),
+        fetchAllSupabaseRows<any>('customers', '*', { orderBy: 'name' }).then((data) => ({ data })),
         supabase.from('system_config').select('value').eq('key', 'customers_extended_metadata').maybeSingle(),
         whQuery.order('name'),
-        salesQuery.order('created_at', { ascending: false }).limit(300),
-        supabase.from('daily_closings').select('*').order('date', { ascending: false }).limit(60),
-        supabase.from('journal').select('*').eq('type', 'Ingreso').order('created_at', { ascending: false }).limit(200),
+        salesQuery.order('created_at', { ascending: false }).limit(1500),
+        (enforcedBranchId
+          ? (!canSeeAllBranches
+              ? supabase.from('sales').select('*').eq('status', 'PENDIENTE').eq('branch_id', enforcedBranchId)
+              : supabase.from('sales').select('*').eq('status', 'PENDIENTE').or(`branch_id.eq.${enforcedBranchId},branch_id.is.null`))
+          : supabase.from('sales').select('*').eq('status', 'PENDIENTE')
+        ).order('created_at', { ascending: false }).limit(1000),
+        supabase.from('daily_closings').select('*').order('date', { ascending: false }).limit(120),
+        supabase
+          .from('journal')
+          .select('*')
+          .or('type.eq.Ingreso,description.ilike.%Abono a Crédito%,description.ilike.%Abono a Credito%')
+          .order('created_at', { ascending: false })
+          .limit(1000),
+        supabase.from('system_config').select('value').eq('key', 'cxc_payments_registry').maybeSingle(),
         supabase.from('system_config').select('value').eq('key', 'cash_config').maybeSingle(),
-        supabase.from('transfers').select('*').in('status', ['PETICION', 'ENVIADO']).limit(50),
         fetchAllSupabaseRows<any>('inventory', '*', { orderBy: 'sku' }).then((data) => ({ data })),
         supabase.from('system_config').select('value').eq('key', 'bank_accounts_registry').maybeSingle(),
         supabase.from('system_config').select('value').eq('key', 'sales_payment_metadata').maybeSingle()
@@ -3720,54 +4016,96 @@ export default function BillingPage() {
       const whData = whRes.data || [];
       setWarehouses(whData);
 
-      const salesData = salesRes.data || [];
+      const salesMapById = new Map<string, any>();
+      [...(salesRes.data || []), ...(pendingCreditSalesRes.data || [])].forEach((s: any) => {
+        if (s?.id && !salesMapById.has(s.id)) salesMapById.set(s.id, s);
+      });
+      const salesData = Array.from(salesMapById.values()).sort(
+        (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+      );
       const customerById = new Map<string, any>();
       enrichedCustomers.forEach((c: any) => {
         if (c?.id) customerById.set(c.id, c);
       });
-      setSalesAll(salesData.map(s => {
+      const mappedSalesAll = salesData.map(s => {
         const matchedCust = s.customer_id ? customerById.get(s.customer_id) : null;
         return {
           id: s.id,
           correlative: s.correlative,
           docType: s.doc_type,
           customerId: s.customer_id,
+          branchId: s.branch_id || null,
           total: parseFloat(s.total) || 0,
           status: s.status,
           timestamp: s.created_at,
           paymentMethod: s.payment_method || 'Efectivo',
           paymentDetails: s.payment_details || combinedPayMeta[s.correlative] || null,
-          customer: s.customer_name || matchedCust?.name || 'Consumidor Final'
+          customer: s.customer_name || matchedCust?.name || 'Consumidor Final',
+          nit: s.customer_nit || matchedCust?.nit || '',
+          nrc: s.customer_nrc || matchedCust?.nrc || '',
+          customerEmail: s.customer_email || matchedCust?.email || '',
+          codigoGeneracion: s.codigo_generacion || null,
         };
-      }));
+      });
+      setSalesAll(mappedSalesAll);
 
-      const closingsData = closingsRes.data || [];
-      setPastDailyClosings(closingsData);
-      if (closingsData.length > 0) {
-        setLastClosingTimestamp(closingsData[0].created_at || closingsData[0].date);
-        setLastClosingDateStr(closingsData[0].date || null);
+      const allClosings = closingsRes.data || [];
+      const branchFilteredClosings = enforcedBranchId
+        ? allClosings.filter((c: any) => {
+            const cBranch = c.branch_id || c.details?.branch_id || null;
+            return !cBranch || cBranch === enforcedBranchId;
+          })
+        : allClosings;
+      setPastDailyClosings(branchFilteredClosings);
+      if (branchFilteredClosings.length > 0) {
+        setLastClosingTimestamp(branchFilteredClosings[0].created_at || branchFilteredClosings[0].date);
+        setLastClosingDateStr(branchFilteredClosings[0].date || null);
       } else {
         setLastClosingTimestamp(null);
         setLastClosingDateStr(null);
       }
 
-      setJournalPayments(journalRes.data || []);
+      // Unificar abonos de `journal` (Ingreso + Avanzado) + `cxc_payments_registry` (Finanzas y Notas de Crédito) sin duplicados
+      const saleCorrelativeById = new Map<string, string>();
+      mappedSalesAll.forEach((s) => {
+        if (s.id && s.correlative) saleCorrelativeById.set(s.id, s.correlative);
+      });
+      const journalRows: any[] = journalRes.data || [];
+      const seenPayKeys = new Set<string>();
+      const unifiedPayments: any[] = [];
+      for (const j of journalRows) {
+        const d = String(j.description || '');
+        const matchCorr = d.match(/\[([^\]]+)\]/);
+        const corr = matchCorr ? matchCorr[1] : '';
+        const amt = Number(parseFloat(j.amount) || 0).toFixed(2);
+        const dayKey = String(j.created_at || '').slice(0, 10);
+        const sig = `${corr}|${amt}|${dayKey}`;
+        if (corr) seenPayKeys.add(sig);
+        unifiedPayments.push(j);
+      }
+      const cxcRegistryArr: any[] = Array.isArray(cxcRegRes?.data?.value) ? cxcRegRes.data.value : [];
+      for (const p of cxcRegistryArr) {
+        const corr = p.correlative || (p.sale_id ? saleCorrelativeById.get(p.sale_id) : '') || '';
+        if (!corr) continue;
+        const amt = Number(parseFloat(p.amount) || 0).toFixed(2);
+        const dayKey = String(p.created_at || '').slice(0, 10);
+        const sig = `${corr}|${amt}|${dayKey}`;
+        if (seenPayKeys.has(sig)) continue;
+        seenPayKeys.add(sig);
+        unifiedPayments.push({
+          id: p.id || `cxc-${corr}-${amt}-${dayKey}`,
+          description: `Abono a Crédito [${corr}] | Pago: ${p.method || 'Finanzas/CXC'}${p.reference ? ` | Ref: ${p.reference}` : ''}`,
+          amount: parseFloat(p.amount) || 0,
+          type: 'Ingreso',
+          created_at: p.created_at || new Date().toISOString(),
+          method: p.method || '',
+          source: 'cxc_payments_registry',
+        });
+      }
+      setJournalPayments(unifiedPayments);
 
       if (cashConfRes.data?.value) {
         setCashConfig(cashConfRes.data.value);
-      }
-
-      const pendingTransfers = pendingTrRes.data || [];
-      const incomingMap: Record<string, number> = {};
-      const activeWhName = activeWarehouse?.name || activeStation?.warehouse_name;
-      if (activeWhName) {
-        pendingTransfers.forEach((t: any) => {
-          if (t.destination === activeWhName) {
-            (t.items || []).forEach((item: any) => {
-              incomingMap[item.sku] = (incomingMap[item.sku] || 0) + (parseFloat(item.quantity) || 0);
-            });
-          }
-        });
       }
 
       const initInvData = initInvRes.data || [];
@@ -3814,6 +4152,7 @@ export default function BillingPage() {
             min_stock: Number(item.min_stock || 0),
             cost: parseFloat(item.cost) || 0,
             price: parseFloat(item.price) || 0,
+            is_service: Boolean(item.is_service),
             quantity: filteredQty,
             bodegas: visibleBodegasMap
           };
@@ -3858,8 +4197,9 @@ export default function BillingPage() {
     const stationWhName = activeWarehouse?.name || null;
     const normalized = source.map((p: any) => {
       const bodegasObj = p.bodegas && typeof p.bodegas === 'object' ? p.bodegas : {};
+      const hasBodegaMap = Object.keys(bodegasObj).length > 0;
       const qty = stationWhName
-        ? (bodegasObj[stationWhName] !== undefined ? Number(bodegasObj[stationWhName]) : Number(p.quantity || 0))
+        ? (bodegasObj[stationWhName] !== undefined ? Number(bodegasObj[stationWhName]) : (hasBodegaMap ? 0 : Number(p.quantity || 0)))
         : Number(p.quantity || 0);
       return { ...p, quantity: qty };
     });
@@ -3981,68 +4321,12 @@ export default function BillingPage() {
 
   // Cargar datos al montar el componente + escuchar botón global Actualizar
   useEffect(() => {
-    loadBillingData();
     const onGlobalRefresh = () => {
       void loadBillingData();
     };
     window.addEventListener('nexway:global-refresh', onGlobalRefresh);
     return () => window.removeEventListener('nexway:global-refresh', onGlobalRefresh);
   }, []);
-
-  useEffect(() => {
-    // Restaurar estados desde sessionStorage
-    if (typeof window !== 'undefined') {
-      const storedCart = sessionStorage.getItem('bill_cart');
-      if (storedCart) {
-        try { setCart(JSON.parse(storedCart)); } catch (e) {}
-      }
-      const storedCustName = sessionStorage.getItem('bill_customerName');
-      if (storedCustName) setCustomerName(storedCustName);
-
-      const storedCustEmail = sessionStorage.getItem('bill_customerEmail');
-      if (storedCustEmail) setCustomerEmail(storedCustEmail);
-
-      const storedSelCust = sessionStorage.getItem('bill_selectedCustomer');
-      if (storedSelCust) {
-        try { setSelectedCustomer(JSON.parse(storedSelCust)); } catch (e) {}
-      }
-
-      const storedDocType = sessionStorage.getItem('bill_docType');
-      if (storedDocType) setDocType(storedDocType as any);
-
-      const storedPaymentMethod = sessionStorage.getItem('bill_paymentMethod');
-      if (storedPaymentMethod) setPaymentMethod(storedPaymentMethod as any);
-    }
-  }, []);
-
-  // Sincronizar estados a sessionStorage
-  useEffect(() => {
-    sessionStorage.setItem('bill_cart', JSON.stringify(cart));
-  }, [cart]);
-
-  useEffect(() => {
-    sessionStorage.setItem('bill_customerName', customerName);
-  }, [customerName]);
-
-  useEffect(() => {
-    sessionStorage.setItem('bill_customerEmail', customerEmail);
-  }, [customerEmail]);
-
-  useEffect(() => {
-    if (selectedCustomer) {
-      sessionStorage.setItem('bill_selectedCustomer', JSON.stringify(selectedCustomer));
-    } else {
-      sessionStorage.removeItem('bill_selectedCustomer');
-    }
-  }, [selectedCustomer]);
-
-  useEffect(() => {
-    sessionStorage.setItem('bill_docType', docType);
-  }, [docType]);
-
-  useEffect(() => {
-    sessionStorage.setItem('bill_paymentMethod', paymentMethod);
-  }, [paymentMethod]);
 
   // Cargar precios especiales del cliente seleccionado (respetando subpestaña billing_precio_especial)
   useEffect(() => {
@@ -4069,13 +4353,19 @@ export default function BillingPage() {
             });
             setClientPricesMap(map);
             
-            // Re-evaluar precios de ítems actuales en el carrito (respetando ítems ya cargados desde una cotización cerrada)
+            // Re-evaluar precios de ítems actuales en el carrito (respetando ítems ya cargados desde una cotización cerrada y respetando fracciones)
             setCart(prev => prev.map(item => {
-              if ((item as any).fromQuotation) return item;
+              if ((item as any).fromQuotation || (item as any).isComboBlock) return item;
               const skuUp = String(item.sku || '').trim().toUpperCase();
               const matchedPrice = map[item.sku] !== undefined ? map[item.sku] : map[skuUp];
               if (matchedPrice !== undefined) {
-                return { ...item, price: matchedPrice };
+                const fracFactor = Number((item as any).fractionFactor || 1);
+                const suppliesCost = Number((item as any).suppliesCost || 0);
+                const nextPrice =
+                  fracFactor !== 1
+                    ? Number(((matchedPrice * fracFactor) + suppliesCost).toFixed(2))
+                    : matchedPrice;
+                return { ...item, originalPrice: matchedPrice, baseUnitPrice: matchedPrice, price: nextPrice };
               }
               return item;
             }));
@@ -4104,7 +4394,7 @@ export default function BillingPage() {
 
   useEffect(() => {
     loadBillingData();
-  }, [activeBranchId]);
+  }, [activeBranchId, activeWarehouse?.id, userAssignedBranchId, restrictedWarehouseId, canSeeAllBranches]);
 
   const openAbonoModalForSale = (sale: any) => {
     const custName = sale?.customer || '';
@@ -4120,8 +4410,20 @@ export default function BillingPage() {
 
   const handleRegisterAbono = async () => {
     const customerNameTarget = abonoCustomerFilter || selectedSaleForAbono?.customer || '';
+    const isCreditPendingSale = (s: any) => {
+      if (s.status !== 'PENDIENTE') return false;
+      const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      return pm.includes('credito') || (pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0);
+    };
+    const getCreditPrincipal = (s: any) => {
+      const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      if (pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0) {
+        return Number(s.paymentDetails.credit) || 0;
+      }
+      return Number(s.total || 0);
+    };
     const customerPendingSales = (salesAll || []).filter(
-      s => s.paymentMethod === 'Credito' && s.status === 'PENDIENTE' && (s.customer || '') === customerNameTarget
+      s => isCreditPendingSale(s) && (s.customer || '') === customerNameTarget
     );
 
     // Construir lista de aplicaciones multi-factura (o fallback a la factura seleccionada)
@@ -4136,7 +4438,7 @@ export default function BillingPage() {
             return !d.toUpperCase().includes('CIERRE DIARIO DE CAJA') && d.includes(`[${s.correlative}]`);
           })
           .reduce((sum, j) => sum + (parseFloat(j.amount) || 0), 0);
-        const bal = Math.max(0, Number((s.total - prevPaid).toFixed(2)));
+        const bal = Math.max(0, Number((getCreditPrincipal(s) - prevPaid).toFixed(2)));
         if (parsed > bal + 0.01) {
           toast({
             variant: "destructive",
@@ -4157,7 +4459,7 @@ export default function BillingPage() {
           return !d.toUpperCase().includes('CIERRE DIARIO DE CAJA') && d.includes(`[${selectedSaleForAbono.correlative}]`);
         })
         .reduce((sum, j) => sum + (parseFloat(j.amount) || 0), 0);
-      const bal = Math.max(0, Number((selectedSaleForAbono.total - prevPaid).toFixed(2)));
+      const bal = Math.max(0, Number((getCreditPrincipal(selectedSaleForAbono) - prevPaid).toFixed(2)));
       if (amt > bal + 0.01) {
         toast({
           variant: "destructive",
@@ -4194,17 +4496,23 @@ export default function BillingPage() {
     try {
       let liquidatedCount = 0;
       let totalApplied = 0;
+      const nowIso = new Date().toISOString();
+      const newCxcEntries: any[] = [];
+      const receiptCode = `REC-AB-${Date.now().toString().slice(-6)}`;
 
       for (const app of applications) {
         const noteSuffix = abonoNotes.trim() ? ` | Ref: ${abonoNotes.trim()}` : '';
         const abonoCashAcc =
           abonoPaymentMethod === 'Tarjeta' || abonoPaymentMethod === 'Transferencia'
-            ? { code: '1102', name: 'Bancos e Instituciones Financieras' }
+            ? {
+                code: '1102',
+                name: chosenBank ? `Bancos - ${chosenBank.bank_name}` : 'Bancos e Instituciones Financieras',
+              }
             : { code: '1101', name: 'Efectivo y Equivalentes de Efectivo' };
         const abonoAmt = Number((app.amount || 0).toFixed(2));
         const jRes = await postDoubleEntryJournal({
           description: `Abono a Crédito [${app.sale.correlative}] - Cliente: ${app.sale.customer} | Pago: ${methodExtra}${noteSuffix}`,
-          type: 'Avanzado',
+          type: 'Ingreso',
           amount: abonoAmt,
           branchId: activeBranchId || null,
           lines: [
@@ -4214,6 +4522,18 @@ export default function BillingPage() {
         });
 
         if (!jRes.success) throw jRes.error || new Error('No se pudo registrar partida contable del abono.');
+
+        newCxcEntries.push({
+          id: `${receiptCode}-${app.sale.id.slice(0, 6)}`,
+          sale_id: app.sale.id,
+          correlative: app.sale.correlative,
+          amount: abonoAmt,
+          method: methodExtra,
+          bank_id: chosenBank?.id || null,
+          reference: abonoNotes.trim() || receiptCode,
+          notes: `Abono en Caja POS (${receiptCode}) por ${getSafeOperatorLabel(user?.email, 'Caja')}`,
+          created_at: nowIso,
+        });
 
         totalApplied += app.amount;
         const newBalance = app.currentBalance - app.amount;
@@ -4227,9 +4547,53 @@ export default function BillingPage() {
         }
       }
 
+      // Sincronizar también en cxc_payments_registry (lectura fresca para evitar pisar abonos de /finanzas)
+      try {
+        const { data: freshCfg } = await supabase
+          .from('system_config')
+          .select('value')
+          .eq('key', 'cxc_payments_registry')
+          .maybeSingle();
+        const currList: any[] = Array.isArray(freshCfg?.value) ? freshCfg.value : [];
+        await supabase
+          .from('system_config')
+          .upsert({ key: 'cxc_payments_registry', value: [...currList, ...newCxcEntries] }, { onConflict: 'key' });
+      } catch (regErr) {
+        console.warn('No se pudo sincronizar abono en cxc_payments_registry:', regErr);
+      }
+
+      await logAuditEvent({
+        module: 'FACTURACION',
+        action: 'ABONO_CXC_CAJA',
+        entity: receiptCode,
+        summary: `Abono CXC de $${totalApplied.toFixed(2)} a ${customerNameTarget} vía ${methodExtra} (${applications.map(a => a.sale.correlative).join(', ')}).`,
+        userEmail: user?.email || 'Caja POS',
+        severity: 'INFO',
+        metadata: {
+          receiptCode,
+          customer: customerNameTarget,
+          method: methodExtra,
+          totalApplied,
+          invoices: applications.map(a => ({ correlative: a.sale.correlative, amount: a.amount })),
+        },
+      }).catch(() => {});
+
+      // Imprimir comprobante formal de Abono de Caja
+      try {
+        const branding = await loadPrintBranding('billing').catch(() => null);
+        const rowsHtml = applications
+          .map(
+            (a) =>
+              `<tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-weight:700;">${a.sale.correlative}</td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;">$${a.currentBalance.toFixed(2)}</td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#059669;">$${a.amount.toFixed(2)}</td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;">$${Math.max(0, a.currentBalance - a.amount).toFixed(2)}</td></tr>`
+          )
+          .join('');
+        const recHtml = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"/><title>Recibo de Abono ${receiptCode}</title><style>body{font-family:Arial,sans-serif;color:#0f172a;max-width:640px;margin:20px auto;}table{width:100%;border-collapse:collapse;font-size:12px;margin-top:12px;}th{background:#f1f5f9;text-align:left;padding:6px 8px;font-size:10px;text-transform:uppercase;}</style></head><body><div style="border:1.5px solid #cbd5e1;border-radius:12px;padding:18px;"><div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:10px;"><div><h2 style="margin:0;font-size:16px;">${branding?.companyName || 'ERP NEXWAY'}</h2><p style="margin:2px 0 0;font-size:11px;color:#475569;">RECIBO OFICIAL DE ABONO A CUENTAS POR COBRAR</p></div><div style="font-family:monospace;font-weight:800;font-size:13px;">${receiptCode}</div></div><p style="font-size:12px;margin:12px 0 4px;"><strong>Cliente:</strong> ${customerNameTarget} &nbsp;|&nbsp; <strong>Fecha:</strong> ${new Date(nowIso).toLocaleString('es-SV')}</p><p style="font-size:12px;margin:0 0 8px;"><strong>Forma de Pago:</strong> ${methodExtra}${abonoNotes.trim() ? ` &nbsp;|&nbsp; <strong>Ref:</strong> ${abonoNotes.trim()}` : ''}</p><table><thead><tr><th>Documento</th><th style="text-align:right;">Saldo Ant.</th><th style="text-align:right;">Abono</th><th style="text-align:right;">Nuevo Saldo</th></tr></thead><tbody>${rowsHtml}</tbody></table><div style="margin-top:14px;text-align:right;font-size:15px;font-weight:800;color:#059669;">TOTAL RECIBIDO: $${totalApplied.toFixed(2)}</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:38px;font-size:11px;text-align:center;"><div style="border-top:1px solid #334155;padding-top:5px;">Recibido por (${getSafeOperatorLabel(user?.email, 'Caja')})</div><div style="border-top:1px solid #334155;padding-top:5px;">Firma del Cliente</div></div></div></body></html>`;
+        printHtmlDocument(recHtml, `Recibo_Abono_${receiptCode}`);
+      } catch {}
+
       toast({
         title: liquidatedCount > 0 ? "¡Pago / Abono Aplicado y Factura(s) Cancelada(s)!" : "Abono Registrado Exitosamente",
-        description: `Se aplicó $${totalApplied.toFixed(2)} en ${applications.length} factura(s) vía ${methodExtra}.${liquidatedCount > 0 ? ` (${liquidatedCount} cancelada(s) en totalidad)` : ''}`
+        description: `Recibo ${receiptCode}: $${totalApplied.toFixed(2)} aplicados en ${applications.length} factura(s) vía ${methodExtra}.${liquidatedCount > 0 ? ` (${liquidatedCount} cancelada(s) en totalidad)` : ''}`
       });
 
       setSelectedSaleForAbono(null);
@@ -4306,14 +4670,38 @@ export default function BillingPage() {
     });
   }, [salesAll, lastClosingTimestamp, lastClosingDateStr, closedDateSet]);
 
-  const systemCashSales = useMemo(() => 
-    activeShiftSales?.filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && s.status !== 'PENDIENTE')
+  // Abonos CXC recibidos en caja dentro del turno actual (para cuadrar Arqueo real)
+  const activeShiftAbonos = useMemo(() => {
+    const todayYmd = getLocalYmd(new Date());
+    return (journalPayments || []).filter((j) => {
+      const desc = String(j.description || '').toUpperCase();
+      if (!desc.includes('ABONO A CR') || desc.includes('CIERRE DIARIO DE CAJA') || desc.includes('NOTA DE CR')) {
+        return false;
+      }
+      if (!j.created_at) return false;
+      const ts = new Date(j.created_at).getTime();
+      const ymd = getLocalYmd(new Date(j.created_at));
+      if (lastClosingTimestamp && lastClosingDateStr === todayYmd) {
+        return ts > new Date(lastClosingTimestamp).getTime();
+      }
+      return ymd === todayYmd;
+    });
+  }, [journalPayments, lastClosingTimestamp, lastClosingDateStr]);
+
+  const systemCashSales = useMemo(() => {
+    const fromSales = activeShiftSales?.filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && (s.status !== 'PENDIENTE' || s.paymentMethod === 'Mixto'))
       .reduce((acc, s) => {
         if (s.paymentMethod === 'Efectivo') return acc + (s.total || 0);
         if (s.paymentMethod === 'Mixto' && s.paymentDetails?.cash) return acc + (Number(s.paymentDetails.cash) || 0);
         return acc;
-      }, 0) || 0
-  , [activeShiftSales]);
+      }, 0) || 0;
+    const fromAbonos = activeShiftAbonos.reduce((acc, j) => {
+      const d = String(j.description || '').toLowerCase();
+      if (d.includes('pago: tarjeta') || d.includes('pago: transferencia') || d.includes('pago: cheque')) return acc;
+      return acc + (parseFloat(j.amount) || 0);
+    }, 0);
+    return Number((fromSales + fromAbonos).toFixed(2));
+  }, [activeShiftSales, activeShiftAbonos]);
 
   // Cart Functions
   const totalCart = useMemo(() => cart.reduce((acc, item) => acc + (item.price * (Number(item.quantity) || 0)), 0), [cart]);
@@ -4339,32 +4727,45 @@ export default function BillingPage() {
   const splitCreditVal = parseFloat(splitAmounts.credit) || 0;
   const splitChequeVal = parseFloat(splitAmounts.cheque) || 0;
   const splitTotal = splitCashVal + splitCardVal + splitTransferVal + splitCreditVal + splitChequeVal;
-  const splitRemaining = Math.max(0, totalCart - splitTotal);
+  const splitRemaining = Math.max(0, Number((netPayableTotal - splitTotal).toFixed(2)));
 
   // Cálculos de Deuda Financiera y Límites de Crédito
   const { pendingCreditInvoices, outstandingDebt } = useMemo(() => {
     if (!selectedCustomer) return { pendingCreditInvoices: [], outstandingDebt: 0 };
     
-    const invoices = salesAll?.filter(
-      s => s.customerId === selectedCustomer.id && 
-           s.paymentMethod === 'Credito' && 
-           s.status === 'PENDIENTE'
-    ) || [];
+    const invoices = salesAll?.filter(s => {
+      if (s.customerId !== selectedCustomer.id || s.status !== 'PENDIENTE') return false;
+      const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      return pm.includes('credito') || (pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0);
+    }) || [];
 
     const debt = invoices.reduce((sum, s) => {
+      const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const principal = pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0 ? Number(s.paymentDetails.credit) : Number(s.total || 0);
       const totalAbonado = journalPayments
-        ?.filter(j => j.description.includes(`[${s.correlative}]`))
+        ?.filter(j => String(j.description || '').includes(`[${s.correlative}]`))
         .reduce((sAcc, j) => sAcc + (parseFloat(j.amount) || 0), 0) || 0;
-      return sum + Math.max(0, s.total - totalAbonado);
+      return sum + Math.max(0, principal - totalAbonado);
     }, 0);
 
     return { pendingCreditInvoices: invoices, outstandingDebt: debt };
   }, [selectedCustomer, salesAll, journalPayments]);
 
-  // Limpiar autorización excepcional de crédito si cambia de cliente
+  // Limpiar autorización excepcional de crédito si cambia de cliente o si el carrito supera el monto autorizado
   useEffect(() => {
     setCreditOverrideAuth(null);
   }, [selectedCustomer?.id]);
+
+  useEffect(() => {
+    if (creditOverrideAuth && totalCart > Number(creditOverrideAuth.newSaleAmount || 0) + 0.01) {
+      setCreditOverrideAuth(null);
+      toast({
+        variant: 'destructive',
+        title: 'Autorización de crédito invalidada',
+        description: 'El total del carrito aumentó tras la aprobación; solicite nuevamente el PIN de Encargado.',
+      });
+    }
+  }, [totalCart, creditOverrideAuth]);
 
   const creditStatusDetail = useMemo(() => {
     return evaluateCustomerCreditStatus({
@@ -4428,19 +4829,19 @@ export default function BillingPage() {
         approverName = me?.full_name || user?.email || 'Administrador';
         approverEmail = user?.email || 'admin@nexway.sv';
       } else {
-        const pinCheck = await verifySecurityPin(authManagerPin, user?.email);
+        const pinCheck = await verifySecurityPin(authManagerPin, undefined, { requireSupervisorOnly: true });
         if (!pinCheck.valid) {
           toast({
             variant: 'destructive',
-            title: 'PIN de Seguridad Incorrecto',
-            description: 'Solicite el PIN correcto al Encargado o Administrador (Gestión de Usuarios).',
+            title: 'PIN de Encargado / Gerencia Incorrecto',
+            description: pinCheck.error || 'Solo un Encargado, Supervisor o Administrador puede autorizar créditos excepcionales.',
           });
           setAuthorizingCredit(false);
           return;
         }
-        const selectedMgr = appUsersList.find((u) => u.email === authManagerEmail);
-        approverName = selectedMgr?.full_name || pinCheck.authorizedByName || authManagerEmail || 'Encargado / Gerencia';
-        approverEmail = selectedMgr?.email || pinCheck.authorizedByEmail || authManagerEmail || 'gerencia@nexway.sv';
+        // Usar estrictamente la identidad verificada por el servidor del dueño del PIN (nunca el dropdown editable)
+        approverName = pinCheck.authorizedByName || 'Encargado / Gerencia';
+        approverEmail = pinCheck.authorizedByEmail || 'gerencia@nexway.sv';
       }
 
       const authRecord: CreditOverrideAuthorization = {
@@ -4471,40 +4872,51 @@ export default function BillingPage() {
 
   // Revertir forma de pago a Efectivo si el crédito queda invalidado y no hay autorización de encargado
   useEffect(() => {
-    if (paymentMethod === 'Credito' && creditValidation.disabled && !creditValidation.needsOverride) {
+    if (paymentMethod === 'Credito' && creditValidation.disabled && !creditOverrideAuth) {
       setPaymentMethod('Efectivo');
     }
-  }, [creditValidation.disabled, creditValidation.needsOverride, paymentMethod]);
+  }, [creditValidation.disabled, creditOverrideAuth, paymentMethod]);
 
-  const systemCardSales = useMemo(() => 
-    activeShiftSales?.filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && s.status !== 'PENDIENTE')
+  const systemCardSales = useMemo(() => {
+    const fromSales = activeShiftSales?.filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && (s.status !== 'PENDIENTE' || s.paymentMethod === 'Mixto'))
       .reduce((acc, s) => {
         if (s.paymentMethod === 'Tarjeta') return acc + (s.total || 0);
         if (s.paymentMethod === 'Mixto' && s.paymentDetails?.card) return acc + (Number(s.paymentDetails.card) || 0);
         return acc;
-      }, 0) || 0
-  , [activeShiftSales]);
+      }, 0) || 0;
+    const fromAbonos = activeShiftAbonos.reduce((acc, j) => {
+      const d = String(j.description || '').toLowerCase();
+      return d.includes('pago: tarjeta') ? acc + (parseFloat(j.amount) || 0) : acc;
+    }, 0);
+    return Number((fromSales + fromAbonos).toFixed(2));
+  }, [activeShiftSales, activeShiftAbonos]);
 
-  const systemTransferSales = useMemo(() => 
-    activeShiftSales?.filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && s.status !== 'PENDIENTE')
+  const systemTransferSales = useMemo(() => {
+    const fromSales = activeShiftSales?.filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && (s.status !== 'PENDIENTE' || s.paymentMethod === 'Mixto'))
       .reduce((acc, s) => {
         if (s.paymentMethod === 'Transferencia') return acc + (s.total || 0);
         if (s.paymentMethod === 'Mixto' && s.paymentDetails?.transfer) return acc + (Number(s.paymentDetails.transfer) || 0);
         return acc;
-      }, 0) || 0
-  , [activeShiftSales]);
+      }, 0) || 0;
+    const fromAbonos = activeShiftAbonos.reduce((acc, j) => {
+      const d = String(j.description || '').toLowerCase();
+      return d.includes('pago: transferencia') ? acc + (parseFloat(j.amount) || 0) : acc;
+    }, 0);
+    return Number((fromSales + fromAbonos).toFixed(2));
+  }, [activeShiftSales, activeShiftAbonos]);
 
   const systemCreditSales = useMemo(() => 
-    activeShiftSales?.filter(s => s.status !== 'CANCELADA')
+    activeShiftSales?.filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION')
       .reduce((acc, s) => {
-        if (s.paymentMethod === 'Credito') return acc + (s.total || 0);
-        if (s.paymentMethod === 'Mixto' && s.paymentDetails?.credit) return acc + (Number(s.paymentDetails.credit) || 0);
+        const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        if (pm.includes('credito')) return acc + (s.total || 0);
+        if (pm === 'mixto' && s.paymentDetails?.credit) return acc + (Number(s.paymentDetails.credit) || 0);
         return acc;
       }, 0) || 0
   , [activeShiftSales]);
 
   const systemCheckSales = useMemo(() => 
-    activeShiftSales?.filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && s.status !== 'PENDIENTE')
+    activeShiftSales?.filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && (s.status !== 'PENDIENTE' || s.paymentMethod === 'Mixto'))
       .reduce((acc, s) => {
         if (s.paymentMethod === 'Cheque') return acc + (s.total || 0);
         if (s.paymentMethod === 'Mixto' && s.paymentDetails?.cheque) return acc + (Number(s.paymentDetails.cheque) || 0);
@@ -4637,7 +5049,7 @@ export default function BillingPage() {
   // Desglose detallado de ventas con Tarjeta del turno (para Cuadre de Caja)
   const cardTransactionsBreakdown = useMemo(() => {
     return (activeShiftSales || [])
-      .filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && s.status !== 'PENDIENTE')
+      .filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && (s.status !== 'PENDIENTE' || s.paymentMethod === 'Mixto'))
       .map(s => {
         const amount =
           s.paymentMethod === 'Tarjeta'
@@ -4669,7 +5081,7 @@ export default function BillingPage() {
   const transferBankBreakdown = useMemo(() => {
     const grouped: Record<string, { bankName: string; accountNumber: string; total: number; count: number; items: Array<{ correlative: string; customer: string; amount: number; reference?: string }> }> = {};
     (activeShiftSales || [])
-      .filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && s.status !== 'PENDIENTE')
+      .filter(s => s.status !== 'CANCELADA' && s.status !== 'PENDIENTE DE IMPRESION' && (s.status !== 'PENDIENTE' || s.paymentMethod === 'Mixto'))
       .forEach(s => {
         const amount =
           s.paymentMethod === 'Transferencia'
@@ -4715,7 +5127,7 @@ export default function BillingPage() {
     if (historialFilter === 'custom' && historialCustomDate) {
       return salesAll.filter(s => {
         if (!s.timestamp) return false;
-        const sDate = new Date(s.timestamp).toISOString().split('T')[0];
+        const sDate = getLocalYmd(new Date(s.timestamp));
         return sDate === historialCustomDate;
       });
     }
@@ -4772,8 +5184,8 @@ export default function BillingPage() {
 
   const changeDue = useMemo(() => {
     const received = parseFloat(cashReceived) || 0;
-    return Math.max(0, received - totalCart);
-  }, [cashReceived, totalCart]);
+    return Math.max(0, Number((received - netPayableTotal).toFixed(2)));
+  }, [cashReceived, netPayableTotal]);
 
   const getFractionOptionsForSku = (sku: string) => {
     const rule = productFractionRules[sku];
@@ -4847,16 +5259,24 @@ export default function BillingPage() {
     setCart(prev => {
       const cartItemId = fracOpt.value === '1/1' ? product.id : `${product.id}__frac_${fracOpt.value}`;
       const existing = prev.find(item => item.id === cartItemId);
+      const skuUp = String(product.sku || '').trim().toUpperCase();
       let basePrice = product.price;
+      const hasSpecialPrice =
+        clientPricesMap[product.sku] !== undefined || clientPricesMap[skuUp] !== undefined;
       if (clientPricesMap[product.sku] !== undefined) {
         basePrice = clientPricesMap[product.sku];
+      } else if (clientPricesMap[skuUp] !== undefined) {
+        basePrice = clientPricesMap[skuUp];
       }
 
       let discount = 0;
-      const profile = selectedCustomer?.benefit_profile?.toLowerCase() || '';
-      if (profile.includes('constructor')) discount = 0.15;
-      else if (profile.includes('distribuidor')) discount = 0.20;
-      else if (profile.includes('vip')) discount = 0.10;
+      // Si aplica Lista de Precios Especial, NO acumular descuento adicional de benefit_profile
+      if (!hasSpecialPrice && !selectedCustomer?.price_list_id) {
+        const profile = selectedCustomer?.benefit_profile?.toLowerCase() || '';
+        if (profile.includes('constructor')) discount = 0.15;
+        else if (profile.includes('distribuidor')) discount = 0.20;
+        else if (profile.includes('vip')) discount = 0.10;
+      }
 
       const discountedBasePrice = basePrice * (1 - discount);
       const effectivePrice =
@@ -4877,6 +5297,8 @@ export default function BillingPage() {
           ...item,
           quantity: Number(item.quantity || 0) + 1,
           availableStock: product.quantity !== undefined ? Number(product.quantity) : (item as any).availableStock,
+          cost: Number(product.cost || (item as any).cost || 0),
+          is_service: Boolean(product.is_service || (item as any).is_service),
           price: effectivePrice,
           originalPrice: basePrice,
           baseUnitPrice: discountedBasePrice,
@@ -4895,6 +5317,8 @@ export default function BillingPage() {
         price: effectivePrice || 0,
         originalPrice: basePrice,
         baseUnitPrice: discountedBasePrice,
+        cost: Number(product.cost || 0),
+        is_service: Boolean(product.is_service),
         availableStock: product.quantity !== undefined ? Number(product.quantity) : undefined,
         quantity: 1,
         fractionText: fracOpt.value,
@@ -4961,70 +5385,149 @@ export default function BillingPage() {
 
   const updateCartPrice = (id: string, priceVal: string) => {
     const numPrice = parseFloat(priceVal);
-    setCart(prev => prev.map(item => item.id === id ? { ...item, price: isNaN(numPrice) ? 0 : Math.max(0, numPrice) } : item));
+    if (isNaN(numPrice) || numPrice < 0) return;
+    if (!isUserAdmin) {
+      const target = cart.find((i) => i.id === id) as any;
+      const minAllowed = Math.max(0.01, Number(target?.cost || 0) * Number(target?.fractionFactor || 1));
+      if (numPrice < minAllowed && !target?.is_service) {
+        toast({
+          variant: 'destructive',
+          title: 'Precio por debajo del costo',
+          description: `Solo Administración puede fijar precios menores a $${minAllowed.toFixed(2)} (o $0.00).`,
+        });
+        return;
+      }
+    }
+    setCart(prev => prev.map(item => item.id === id ? { ...item, price: Number(numPrice.toFixed(4)) } : item));
+  };
+
+  const resolveLiveHistoryItem = (itemToAdd: { sku: string; name: string; price: number; quantity?: number }) => {
+    const skuUp = String(itemToAdd.sku || '').trim().toUpperCase();
+    const catMatch = (masterCatalog.length > 0 ? masterCatalog : inventory).find(
+      (p: any) => String(p.sku || '').trim().toUpperCase() === skuUp
+    );
+    const activeWhName = activeWarehouse?.name || activeStation?.warehouse_name || '';
+    const liveStock = catMatch
+      ? activeWhName && catMatch.bodegas && typeof catMatch.bodegas === 'object'
+        ? Number(catMatch.bodegas[activeWhName] ?? 0)
+        : Number(catMatch.quantity ?? 0)
+      : undefined;
+    const isService = Boolean(catMatch?.is_service);
+    const specialPrice = clientPricesMap[skuUp];
+    const basePrice = catMatch ? Number(catMatch.price || 0) : Number(itemToAdd.price || 0);
+    const livePrice = specialPrice !== undefined ? specialPrice : basePrice;
+    return {
+      sku: itemToAdd.sku,
+      name: catMatch?.name || itemToAdd.name || itemToAdd.sku,
+      price: livePrice,
+      originalPrice: basePrice,
+      cost: Number(catMatch?.cost || 0),
+      is_service: isService,
+      availableStock: liveStock,
+      quantity: itemToAdd.quantity || 1,
+      priceChanged: Math.abs(livePrice - Number(itemToAdd.price || 0)) > 0.009,
+    };
   };
 
   const handleAddToCartFromHistory = (itemToAdd: { sku: string; name: string; price: number; quantity?: number }) => {
+    const resolved = resolveLiveHistoryItem(itemToAdd);
+    if (!resolved.is_service && typeof resolved.availableStock === 'number' && resolved.availableStock <= 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Producto sin existencias',
+        description: `${resolved.name} [${resolved.sku}] tiene stock 0 en la sala de venta activa.`,
+      });
+      return;
+    }
     setCart(prev => {
-      const existing = prev.find(item => item.sku === itemToAdd.sku || item.id === itemToAdd.sku);
-      const qtyToAdd = itemToAdd.quantity || 1;
+      const existing = prev.find(item => item.sku === resolved.sku || item.id === resolved.sku);
       if (existing) {
-        return prev.map(item => (item.sku === itemToAdd.sku || item.id === itemToAdd.sku)
-          ? { ...item, quantity: Number(item.quantity || 0) + qtyToAdd }
+        return prev.map(item => (item.sku === resolved.sku || item.id === resolved.sku)
+          ? { ...item, quantity: Number(item.quantity || 0) + resolved.quantity }
           : item
         );
       }
       return [
         ...prev,
         {
-          id: itemToAdd.sku,
-          sku: itemToAdd.sku,
-          name: itemToAdd.name || itemToAdd.sku,
-          price: itemToAdd.price || 0,
-          originalPrice: itemToAdd.price || 0,
-          quantity: qtyToAdd
+          id: resolved.sku,
+          sku: resolved.sku,
+          name: resolved.name,
+          price: resolved.price,
+          originalPrice: resolved.originalPrice,
+          cost: resolved.cost,
+          is_service: resolved.is_service,
+          availableStock: resolved.availableStock,
+          quantity: resolved.quantity
         } as any
       ];
     });
     toast({
       title: "Producto agregado",
-      description: `${itemToAdd.name} se añadió a la factura actual.`
+      description: resolved.priceChanged
+        ? `${resolved.name} añadido con tarifa vigente ($${resolved.price.toFixed(2)}).`
+        : `${resolved.name} se añadió a la factura actual.`
     });
   };
 
   const handleAddMultipleToCartFromHistory = (itemsToAdd: Array<{ sku: string; name: string; price: number; quantity?: number }>) => {
     if (!itemsToAdd || itemsToAdd.length === 0) return;
+    const skippedOutOfStock: string[] = [];
+    const resolvedList = itemsToAdd
+      .map(resolveLiveHistoryItem)
+      .filter((r) => {
+        if (!r.is_service && typeof r.availableStock === 'number' && r.availableStock <= 0) {
+          skippedOutOfStock.push(r.name);
+          return false;
+        }
+        return true;
+      });
+    if (resolvedList.length === 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Sin existencias disponibles',
+        description: `Ninguno de los productos de esa compra tiene stock en la sala activa (${skippedOutOfStock.slice(0, 3).join(', ')}).`,
+      });
+      return;
+    }
     setCart(prev => {
       let currentCart = [...prev];
-      itemsToAdd.forEach(itemToAdd => {
-        const existingIndex = currentCart.findIndex(item => item.sku === itemToAdd.sku || item.id === itemToAdd.sku);
-        const qtyToAdd = itemToAdd.quantity || 1;
+      resolvedList.forEach(resolved => {
+        const existingIndex = currentCart.findIndex(item => item.sku === resolved.sku || item.id === resolved.sku);
         if (existingIndex > -1) {
           currentCart[existingIndex] = {
             ...currentCart[existingIndex],
-            quantity: Number(currentCart[existingIndex].quantity || 0) + qtyToAdd
+            quantity: Number(currentCart[existingIndex].quantity || 0) + resolved.quantity
           };
         } else {
           currentCart.push({
-            id: itemToAdd.sku,
-            sku: itemToAdd.sku,
-            name: itemToAdd.name || itemToAdd.sku,
-            price: itemToAdd.price || 0,
-            originalPrice: itemToAdd.price || 0,
-            quantity: qtyToAdd
+            id: resolved.sku,
+            sku: resolved.sku,
+            name: resolved.name,
+            price: resolved.price,
+            originalPrice: resolved.originalPrice,
+            cost: resolved.cost,
+            is_service: resolved.is_service,
+            availableStock: resolved.availableStock,
+            quantity: resolved.quantity
           } as any);
         }
       });
       return currentCart;
     });
     toast({
-      title: "Compra cargada",
-      description: `Se añadieron ${itemsToAdd.length} producto(s) a la factura actual.`
+      title: "Compra cargada con precios vigentes",
+      description: skippedOutOfStock.length > 0
+        ? `Se añadieron ${resolvedList.length} producto(s). Omitidos sin stock: ${skippedOutOfStock.slice(0, 2).join(', ')}.`
+        : `Se añadieron ${resolvedList.length} producto(s) a la factura actual.`
     });
   };
 
   const updateCartQuantity = (id: string, qty: number | string) => {
     const numQty = typeof qty === 'string' ? (qty === '' ? '' : parseFloat(qty)) : qty;
+    if (numQty !== '' && (isNaN(Number(numQty)) || Number(numQty) < 0)) {
+      return;
+    }
     if (numQty !== '' && Number(numQty) > 0) {
       const targetItem: any = cart.find(i => i.id === id);
       const avail = targetItem?.availableStock;
@@ -5086,30 +5589,87 @@ export default function BillingPage() {
       return;
     }
 
+    // Validar autorización de crédito antes de abrir el cobro
+    if (paymentMethod === 'Credito' && creditValidation.disabled) {
+      if (creditValidation.needsOverride) {
+        setIsCreditAuthModalOpen(true);
+      } else {
+        toast({
+          variant: 'destructive',
+          title: 'Crédito No Permitido',
+          description: creditValidation.reason,
+        });
+      }
+      return;
+    }
+
     const deductWh = activeWarehouse || (warehouses.length > 0 ? warehouses[0] : null);
     if (deductWh) {
       const localCatalogSource = masterCatalog.length > 0 ? masterCatalog : getOfflineCatalog().products;
       if (localCatalogSource.length > 0) {
-        // Validación instantánea (<1ms) contra el inventario local en memoria sin congelar la caja
+        // Agrupar requerimiento total por SKU (soporta líneas repetidas, fracciones, combos en bloque y envases; omite servicios y bonificaciones)
+        const requiredBySku = new Map<string, { qty: number; label: string }>();
+        const addReq = (rawSku: string, qtyNeeded: number, label: string) => {
+          const skuKey = String(rawSku || '').trim().toUpperCase();
+          if (!skuKey || skuKey === 'PROMO-BONIF' || qtyNeeded <= 0) return;
+          const prev = requiredBySku.get(skuKey);
+          requiredBySku.set(skuKey, {
+            qty: Number(((prev?.qty || 0) + qtyNeeded).toFixed(4)),
+            label: prev?.label || label,
+          });
+        };
+
         for (const item of cart) {
-          if ((item as any).is_service) continue;
-          const localProd = localCatalogSource.find(
-            (p: any) => String(p.sku || '').toUpperCase() === String(item.sku || '').toUpperCase()
+          const skuUp = String(item.sku || '').trim().toUpperCase();
+          if (skuUp === 'PROMO-BONIF' || (item as any).is_service) continue;
+          const unitsSold = Number(item.quantity) || 0;
+          if ((item as any).isComboBlock && Array.isArray((item as any).comboComponents)) {
+            for (const comp of (item as any).comboComponents) {
+              if (comp?.is_service) continue;
+              const compUnits = unitsSold * (Number(comp.quantity) || 1);
+              const compFactor = Number(comp.fractionFactor) || 1;
+              addReq(comp.sku, compUnits * compFactor, `${comp.name || comp.sku} (Combo ${item.name})`);
+              const cSup = comp.fixedSupplies;
+              if (cSup && compUnits > 0 && compFactor !== 1) {
+                if (cSup.packageSku) addReq(cSup.packageSku, compUnits, `Envase ${cSup.packageSku}`);
+                if (cSup.capSku) addReq(cSup.capSku, compUnits, `Tapa ${cSup.capSku}`);
+                if (cSup.extraSku) addReq(cSup.extraSku, compUnits, `Insumo ${cSup.extraSku}`);
+              }
+            }
+            continue;
+          }
+          const localProdCheck = localCatalogSource.find(
+            (p: any) => String(p.sku || '').trim().toUpperCase() === skuUp
           );
-          const physical = localProd
-            ? (localProd.bodegas && localProd.bodegas[deductWh.name] !== undefined
-                ? Number(localProd.bodegas[deductWh.name])
-                : Number(localProd.quantity || 0))
-            : 0;
-          const pendingIncoming = pendingIncomingQty[item.sku] || 0;
-          const available = physical + pendingIncoming;
+          if (localProdCheck?.is_service) continue;
           const fracFactor = Number((item as any).fractionFactor) || 1;
-          const requiredStock = Number(((Number(item.quantity) || 0) * fracFactor).toFixed(4));
-          if (available < requiredStock) {
+          addReq(item.sku, unitsSold * fracFactor, item.name || item.sku);
+          const sup = (item as any).fixedSupplies;
+          if (sup && unitsSold > 0 && fracFactor !== 1) {
+            if (sup.packageSku) addReq(sup.packageSku, unitsSold, `Envase ${sup.packageSku}`);
+            if (sup.capSku) addReq(sup.capSku, unitsSold, `Tapa ${sup.capSku}`);
+            if (sup.extraSku) addReq(sup.extraSku, unitsSold, `Insumo ${sup.extraSku}`);
+          }
+        }
+
+        for (const [skuUp, reqInfo] of Array.from(requiredBySku.entries())) {
+          const localProd = localCatalogSource.find(
+            (p: any) => String(p.sku || '').trim().toUpperCase() === skuUp
+          );
+          if (localProd?.is_service) continue;
+          const bodegasObj = localProd?.bodegas && typeof localProd.bodegas === 'object' ? localProd.bodegas : {};
+          const hasBodegas = Object.keys(bodegasObj).length > 0;
+          const physical = localProd
+            ? (bodegasObj[deductWh.name] !== undefined
+                ? Number(bodegasObj[deductWh.name])
+                : (hasBodegas ? 0 : Number(localProd.quantity || 0)))
+            : 0;
+          const available = physical;
+          if (available + 0.0001 < reqInfo.qty) {
             toast({
               variant: "destructive",
               title: "Stock Insuficiente",
-              description: `El producto "${item.name}" no tiene existencias suficientes en "${deductWh.name}". Disponible: ${physical}, Requerido: ${requiredStock}. No se puede facturar.`
+              description: `El producto "${reqInfo.label}" no tiene existencias suficientes en "${deductWh.name}". Disponible: ${physical}, Requerido: ${reqInfo.qty}. No se puede facturar.`
             });
             return;
           }
@@ -5241,8 +5801,23 @@ export default function BillingPage() {
   };
 
   const handleFinalizeSale = async () => {
-    if (paymentMethod === 'Efectivo' && (parseFloat(cashReceived) || 0) < totalCart) {
-      toast({ variant: "destructive", title: "Monto Insuficiente", description: "El efectivo recibido es menor al total a cobrar." });
+    const payableTarget = Number(netPayableTotal.toFixed(2));
+
+    if (paymentMethod === 'Credito' && creditValidation.disabled) {
+      toast({
+        variant: 'destructive',
+        title: 'Crédito No Permitido',
+        description: creditValidation.reason || 'El cliente no tiene crédito autorizado ni aprobación vigente de Encargado.',
+      });
+      if (creditValidation.needsOverride) {
+        setIsCheckoutOpen(false);
+        setIsCreditAuthModalOpen(true);
+      }
+      return;
+    }
+
+    if (paymentMethod === 'Efectivo' && (parseFloat(cashReceived) || 0) + 0.005 < payableTarget) {
+      toast({ variant: "destructive", title: "Monto Insuficiente", description: `El efectivo recibido es menor al total neto a cobrar ($${payableTarget.toFixed(2)}).` });
       return;
     }
 
@@ -5254,11 +5829,11 @@ export default function BillingPage() {
       const sCheque = parseFloat(splitAmounts.cheque) || 0;
       const sTotal = sCash + sCard + sTransfer + sCredit + sCheque;
 
-      if (Math.abs(sTotal - totalCart) > 0.01) {
+      if (Math.abs(sTotal - payableTarget) > 0.01) {
         toast({
           variant: "destructive",
           title: "Pago Mixto Descuadrado",
-          description: `El total asignado ($${sTotal.toFixed(2)}) debe ser igual al total de la venta ($${totalCart.toFixed(2)}).`
+          description: `El total asignado ($${sTotal.toFixed(2)}) debe ser igual al total neto a cobrar ($${payableTarget.toFixed(2)}).`
         });
         return;
       }
@@ -5275,7 +5850,7 @@ export default function BillingPage() {
 
     setIsProcessing(true);
 
-    // 0. Validar stock real en base de datos al momento de guardar
+    // 0. Validar bodega activa y detectar contingencia/offline ANTES de llamar a Supabase
     const deductWh = activeWarehouse || (warehouses.length > 0 ? warehouses[0] : null);
     if (!deductWh) {
       toast({ variant: "destructive", title: "Error de Bodega", description: "No hay una bodega activa o configurada." });
@@ -5284,77 +5859,6 @@ export default function BillingPage() {
     }
 
     try {
-      const skusInCart = Array.from(
-        new Set(
-          cart.flatMap((i: any) =>
-            i.isComboBlock && Array.isArray(i.comboComponents)
-              ? i.comboComponents.map((c: any) => c.sku).filter(Boolean)
-              : [i.sku]
-          )
-        )
-      );
-      const { data: dbStocks, error: stockCheckErr } = await supabase
-        .from('inventory_stock')
-        .select('*')
-        .eq('warehouse_id', deductWh.id)
-        .in('sku', skusInCart);
-
-      if (stockCheckErr) throw stockCheckErr;
-
-      const stockMap: Record<string, number> = {};
-      (dbStocks || []).forEach(s => {
-        stockMap[s.sku] = parseFloat(s.quantity) || 0;
-      });
-
-      for (const item of cart) {
-        if ((item as any).isComboBlock && Array.isArray((item as any).comboComponents)) {
-          for (const comp of (item as any).comboComponents) {
-            const cPhysical = stockMap[comp.sku] || 0;
-            const cPending = pendingIncomingQty[comp.sku] || 0;
-            const cAvailable = cPhysical + cPending;
-            const cFactor = Number(comp.fractionFactor) || 1;
-            const cReq = Number(((Number(item.quantity) || 0) * (Number(comp.quantity) || 1) * cFactor).toFixed(4));
-            if (cAvailable < cReq) {
-              logNexbotEvent(
-                'inventory',
-                'BLOQUEO_STOCK',
-                { sku: comp.sku, name: comp.name, combo: item.name, available: cAvailable, requested: cReq },
-                `El sistema bloqueó una venta del combo "${item.name}" porque el componente "${comp.name}" (SKU: ${comp.sku}) solo tiene ${cAvailable} disponibles y requiere ${cReq}.`
-              );
-              toast({
-                variant: "destructive",
-                title: "Stock Insuficiente en Combo (Bloqueado)",
-                description: `Componente "${comp.name}" del combo "${item.name}" sin existencia suficiente. Disponible: ${cPhysical}, Requerido: ${cReq}.`
-              });
-              setIsProcessing(false);
-              return;
-            }
-          }
-          continue;
-        }
-        const physical = stockMap[item.sku] || 0;
-        const pendingIncoming = pendingIncomingQty[item.sku] || 0;
-        const available = physical + pendingIncoming;
-        const fracFactor = Number((item as any).fractionFactor) || 1;
-        const requiredStock = Number(((Number(item.quantity) || 0) * fracFactor).toFixed(4));
-        if (available < requiredStock) {
-          logNexbotEvent(
-            'inventory',
-            'BLOQUEO_STOCK',
-            { sku: item.sku, name: item.name, available, requested: item.quantity },
-            `El sistema bloqueó una venta porque intentaron facturar ${item.quantity} unidades del producto "${item.name}" (SKU: ${item.sku}), pero solo hay ${available} disponibles en stock físico de bodega.`
-          );
-
-          toast({
-            variant: "destructive",
-            title: "Stock Insuficiente (Bloqueado)",
-            description: `No hay existencias para "${item.name}". Disponible: ${physical}, Requerido: ${item.quantity}.`
-          });
-          setIsProcessing(false);
-          return;
-        }
-      }
-
       const isPreFacturaOnly = activeStation?.station_role === 'PREFACTURACION_ONLY';
 
       const needsCardLast4 =
@@ -5386,11 +5890,17 @@ export default function BillingPage() {
       }
 
       const correlativeDatePart = activeShiftDateIso.replace(/-/g, '');
+      const uniqueTail = `${String(Date.now()).slice(-4)}${Math.floor(10 + Math.random() * 89)}`;
       const correlative = isPreFacturaOnly 
-        ? `PRE-${correlativeDatePart}-${Math.floor(1000 + Math.random() * 9000)}`
-        : `${docType}-${correlativeDatePart}-${Math.floor(1000 + Math.random() * 9000)}`;
+        ? `PRE-${correlativeDatePart}-${uniqueTail}`
+        : `${docType}-${correlativeDatePart}-${uniqueTail}`;
 
-      const selectedCust = customers.find(c => c.name === customerName);
+      const selectedCust =
+        selectedCustomer ||
+        customers.find(c => String(c.name || '').trim().toLowerCase() === String(customerName || '').trim().toLowerCase()) ||
+        null;
+
+      const cleanPayRef = (paymentReference || transferReference || '').trim();
 
       const baseSplitDetails = paymentMethod === 'Mixto' ? {
         cash: parseFloat(splitAmounts.cash) || 0,
@@ -5409,32 +5919,23 @@ export default function BillingPage() {
         bankId: chosenBank.id,
         bankName: chosenBank.bank_name,
         bankAccount: chosenBank.account_number || '',
-        transferReference: transferReference.trim() || undefined,
+        transferReference: cleanPayRef || undefined,
       } : {};
+
+      const refMeta = cleanPayRef ? { reference: cleanPayRef } : {};
+      const retMeta = ivaRetention1 > 0 ? { grossTotal: Number(totalCart.toFixed(2)), ivaRetention1: Number(ivaRetention1.toFixed(2)) } : {};
 
       const mergedPaymentDetails = {
         ...baseSplitDetails,
         ...cardMeta,
         ...transferMeta,
+        ...refMeta,
+        ...retMeta,
       };
       const paymentDetails = Object.keys(mergedPaymentDetails).length > 0 ? mergedPaymentDetails : null;
 
-      // Persistir espejo de metadatos (últimos 4 dígitos y banco designado) para el Cuadre de Caja y Gerencia
-      if (paymentDetails && (needsCardLast4 || needsTransferBank)) {
-        const nextMeta = { ...salesPaymentMeta, [correlative]: paymentDetails };
-        setSalesPaymentMeta(nextMeta);
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('nexway_sales_payment_metadata', JSON.stringify(nextMeta));
-          } catch {}
-        }
-        supabase
-          .from('system_config')
-          .upsert({ key: 'sales_payment_metadata', value: nextMeta }, { onConflict: 'key' })
-          .then(() => {});
-      }
-
       // --- RUTA DE CONTINGENCIA MH (MODELO DIFERIDO) SI NO HAY RED O HAY CONTINGENCIA MANUAL ACTIVA ---
+      // Se evalúa ANTES de consultar Supabase para que funcione realmente sin internet
       const isManualContingency = Boolean(activeContingency && activeContingency.tipoContingencia !== 3);
       const isInContingencyFlow =
         (typeof window !== 'undefined' && !navigator.onLine) || isManualContingency;
@@ -5450,6 +5951,12 @@ export default function BillingPage() {
           codEstableMH: (activeStation as any)?.codEstableMH || (activeStation as any)?.cod_estable_mh || null,
           codPuntoVentaMH: (activeStation as any)?.codPuntoVentaMH || (activeStation as any)?.cod_punto_venta_mh || null,
         });
+
+        let mhAmbiente: '00' | '01' = '00';
+        try {
+          const cachedMh = await loadHaciendaSandboxConfig();
+          if (cachedMh?.ambiente === '01') mhAmbiente = '01';
+        } catch {}
 
         // Construir DTE diferido oficial (tipoModelo=2, tipoOperacion=2, tipoContingencia=1..5)
         const deferredDteJson = buildOfficialDteJson({
@@ -5482,7 +5989,7 @@ export default function BillingPage() {
                 name: customerName || 'Consumidor Final',
                 email: sanitizeVisibleEmail(customerEmail),
               },
-          ambiente: '00',
+          ambiente: mhAmbiente,
           contingency: {
             tipoContingencia: contCode,
             motivoContin: contReason,
@@ -5498,18 +6005,22 @@ export default function BillingPage() {
           customerName: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
           customerId: selectedCust ? selectedCust.id : null,
           customerEmail: customerEmail || '',
-          total: totalCart,
+          total: payableTarget,
           paymentMethod,
           paymentDetails,
           splitAmounts: paymentMethod === 'Mixto' ? splitAmounts : undefined,
-          items: cart.map(i => ({
+          items: cart.map((i: any) => ({
             id: i.id,
             sku: i.sku,
             name: i.name,
             price: i.price,
-            originalPrice: (i as any).originalPrice || i.price,
-            quantity: Number(i.quantity) || 1
-          })),
+            originalPrice: i.originalPrice || i.price,
+            quantity: Number(i.quantity) || 1,
+            fractionFactor: Number(i.fractionFactor || 1),
+            fixedSupplies: i.fixedSupplies,
+            isComboBlock: Boolean(i.isComboBlock),
+            comboComponents: i.comboComponents,
+          })) as any,
           sellerEmail: sanitizeVisibleEmail(selectedSellerEmail || user?.email) || null,
           stationName: activeStation?.name || null,
           branchId: activeBranchId || null,
@@ -5524,13 +6035,13 @@ export default function BillingPage() {
 
         const updatedSession = addDteToActiveContingencySession({
           id: `cdte_${Date.now()}`,
-          correlative,
+          correlative: offlineCorrelative,
           tipoDoc: docType === 'CCF' ? '03' : '01',
           codigoGeneracion: deferredCodGen,
           numeroControl: deferredNumControl,
           customerName: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
-          customerEmail: customerEmail || selectedCustomer?.email || '',
-          total: totalCart,
+          customerEmail: customerEmail || selectedCust?.email || '',
+          total: payableTarget,
           createdAt: new Date().toISOString(),
           dteJson: deferredDteJson,
           status: 'PENDIENTE_EVENTO',
@@ -5538,11 +6049,18 @@ export default function BillingPage() {
         setActiveContingency(updatedSession);
         setOfflineQueue(getOfflineSalesQueue());
 
-        // Descuento local inmediato anti-sobreventa (RAM + caché offline)
-        const soldItemsForDeduct = cart.map(i => ({
-          sku: i.sku,
-          quantity: Number(i.quantity) || 1
-        }));
+        // Descuento local inmediato anti-sobreventa (RAM + caché offline) respetando fracciones y combos
+        const soldItemsForDeduct: Array<{ sku: string; quantity: number }> = [];
+        cart.forEach((i: any) => {
+          const uQty = Number(i.quantity) || 1;
+          if (i.isComboBlock && Array.isArray(i.comboComponents)) {
+            i.comboComponents.forEach((c: any) => {
+              if (c?.sku) soldItemsForDeduct.push({ sku: c.sku, quantity: uQty * (Number(c.quantity) || 1) * (Number(c.fractionFactor) || 1) });
+            });
+          } else if (i.sku && String(i.sku).toUpperCase() !== 'PROMO-BONIF') {
+            soldItemsForDeduct.push({ sku: i.sku, quantity: uQty * (Number(i.fractionFactor) || 1) });
+          }
+        });
         deductOfflineCatalogStock(soldItemsForDeduct, deductWh?.name || null);
         const soldBySku: Record<string, number> = {};
         soldItemsForDeduct.forEach(it => {
@@ -5563,24 +6081,24 @@ export default function BillingPage() {
           })
         );
 
-        const cashVal = parseFloat(cashReceived) || totalCart;
-        const changeVal = Math.max(0, cashVal - totalCart);
+        const cashVal = parseFloat(cashReceived) || payableTarget;
+        const changeVal = Math.max(0, Number((cashVal - payableTarget).toFixed(2)));
 
         setCompletedSaleData({
-          correlative,
+          correlative: offlineCorrelative,
           docType,
-          total: totalCart,
+          total: payableTarget,
           cashReceived: paymentMethod === 'Credito' ? 0 : cashVal,
           change: paymentMethod === 'Credito' ? 0 : changeVal,
           paymentMethod,
           creditDays: paymentMethod === 'Credito' || splitCreditVal > 0 ? (parseInt(posCreditDays) || 30) : undefined,
-          creditAmount: paymentMethod === 'Credito' ? totalCart : (paymentMethod === 'Mixto' ? splitCreditVal : 0),
+          creditAmount: paymentMethod === 'Credito' ? payableTarget : (paymentMethod === 'Mixto' ? splitCreditVal : 0),
           customerName: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
-          customerEmail: sanitizeVisibleEmail(customerEmail || selectedCustomer?.email),
-          customerNit: selectedCustomer?.nit,
-          customerNrc: selectedCustomer?.nrc,
-          customerGiro: selectedCustomer?.giro,
-          customerAddress: selectedCustomer?.address,
+          customerEmail: sanitizeVisibleEmail(customerEmail || selectedCust?.email),
+          customerNit: selectedCust?.nit,
+          customerNrc: selectedCust?.nrc,
+          customerGiro: selectedCust?.giro,
+          customerAddress: selectedCust?.address,
           codigoGeneracion: deferredCodGen,
           numeroControl: deferredNumControl,
           selloRecibido: '',
@@ -5593,7 +6111,7 @@ export default function BillingPage() {
 
         toast({
           title: "DTE Emitido en Contingencia MH (Modelo Diferido) ⚡",
-          description: `Comprobante ${correlative} (${deferredCodGen.slice(0, 8)}...) guardado en sesión de contingencia. Transmite el Evento al volver la conexión (24h).`
+          description: `Comprobante ${offlineCorrelative} (${deferredCodGen.slice(0, 8)}...) guardado en sesión de contingencia. Transmite el Evento al volver la conexión (24h).`
         });
 
         setCart([]);
@@ -5608,7 +6126,124 @@ export default function BillingPage() {
         return;
       }
 
+      // Validar stock real en base de datos agrupado por SKU (soporta líneas duplicadas, fracciones, combos y envases; omite servicios y bonificaciones)
+      const requiredDbBySku = new Map<string, { sku: string; qty: number; label: string }>();
+      const addDbReq = (rawSku: string, qtyNeeded: number, label: string) => {
+        const cleanSku = String(rawSku || '').trim();
+        const skuUp = cleanSku.toUpperCase();
+        if (!cleanSku || skuUp === 'PROMO-BONIF' || qtyNeeded <= 0) return;
+        const prev = requiredDbBySku.get(skuUp);
+        requiredDbBySku.set(skuUp, {
+          sku: prev?.sku || cleanSku,
+          qty: Number(((prev?.qty || 0) + qtyNeeded).toFixed(4)),
+          label: prev?.label || label,
+        });
+      };
+
+      const serviceSkusInMaster = new Set<string>(
+        (masterCatalog || [])
+          .filter((p: any) => Boolean(p?.is_service))
+          .map((p: any) => String(p.sku || '').trim().toUpperCase())
+      );
+
+      for (const item of cart) {
+        const skuUp = String(item.sku || '').trim().toUpperCase();
+        if (skuUp === 'PROMO-BONIF' || (item as any).is_service || serviceSkusInMaster.has(skuUp)) continue;
+        const unitsSold = Number(item.quantity) || 0;
+        if ((item as any).isComboBlock && Array.isArray((item as any).comboComponents)) {
+          for (const comp of (item as any).comboComponents) {
+            if (comp?.is_service || serviceSkusInMaster.has(String(comp?.sku || '').trim().toUpperCase())) continue;
+            const compUnits = unitsSold * (Number(comp.quantity) || 1);
+            const compFactor = Number(comp.fractionFactor) || 1;
+            addDbReq(comp.sku, compUnits * compFactor, `${comp.name || comp.sku} (Combo ${item.name})`);
+            const cSup = comp.fixedSupplies;
+            if (cSup && compUnits > 0 && compFactor !== 1) {
+              if (cSup.packageSku) addDbReq(cSup.packageSku, compUnits, `Envase ${cSup.packageSku}`);
+              if (cSup.capSku) addDbReq(cSup.capSku, compUnits, `Tapa ${cSup.capSku}`);
+              if (cSup.extraSku) addDbReq(cSup.extraSku, compUnits, `Insumo ${cSup.extraSku}`);
+            }
+          }
+          continue;
+        }
+        const fracFactor = Number((item as any).fractionFactor) || 1;
+        addDbReq(item.sku, unitsSold * fracFactor, item.name || item.sku);
+        const sup = (item as any).fixedSupplies;
+        if (sup && unitsSold > 0 && fracFactor !== 1) {
+          if (sup.packageSku) addDbReq(sup.packageSku, unitsSold, `Envase ${sup.packageSku}`);
+          if (sup.capSku) addDbReq(sup.capSku, unitsSold, `Tapa ${sup.capSku}`);
+          if (sup.extraSku) addDbReq(sup.extraSku, unitsSold, `Insumo ${sup.extraSku}`);
+        }
+      }
+
+      const skusInCart = Array.from(requiredDbBySku.values()).map((r) => r.sku);
+      const stockMap: Record<string, number> = {};
+      if (skusInCart.length > 0) {
+        const [{ data: dbStocks, error: stockCheckErr }, { data: dbInvFlags }] = await Promise.all([
+          supabase
+            .from('inventory_stock')
+            .select('*')
+            .eq('warehouse_id', deductWh.id)
+            .in('sku', skusInCart),
+          supabase.from('inventory').select('sku, is_service').in('sku', skusInCart),
+        ]);
+        if (stockCheckErr) throw stockCheckErr;
+        (dbInvFlags || []).forEach((r: any) => {
+          if (r?.is_service && r?.sku) serviceSkusInMaster.add(String(r.sku).trim().toUpperCase());
+        });
+        (dbStocks || []).forEach(s => {
+          stockMap[s.sku] = parseFloat(s.quantity) || 0;
+        });
+
+        for (const [skuUp, reqInfo] of Array.from(requiredDbBySku.entries())) {
+          if (serviceSkusInMaster.has(skuUp)) continue;
+          const physical = stockMap[reqInfo.sku] || 0;
+          if (physical + 0.0001 < reqInfo.qty) {
+            logNexbotEvent(
+              'inventory',
+              'BLOQUEO_STOCK',
+              { sku: reqInfo.sku, name: reqInfo.label, available: physical, requested: reqInfo.qty },
+              `El sistema bloqueó una venta porque intentaron facturar ${reqInfo.qty} unidades de "${reqInfo.label}" (SKU: ${reqInfo.sku}), pero solo hay ${physical} disponibles en ${deductWh.name}.`
+            );
+            toast({
+              variant: "destructive",
+              title: "Stock Insuficiente (Bloqueado)",
+              description: `No hay existencias suficientes para "${reqInfo.label}" en ${deductWh.name}. Disponible: ${physical}, Requerido: ${reqInfo.qty}.`
+            });
+            setIsProcessing(false);
+            return;
+          }
+        }
+      }
+
+      // Persistir espejo de metadatos de pago (Mixto, tarjeta, banco, referencia) leyendo versión fresca
+      if (paymentDetails) {
+        try {
+          const { data: freshPayRow } = await supabase
+            .from('system_config')
+            .select('value')
+            .eq('key', 'sales_payment_metadata')
+            .maybeSingle();
+          const basePayMap =
+            freshPayRow?.value && typeof freshPayRow.value === 'object'
+              ? { ...(freshPayRow.value as Record<string, any>) }
+              : { ...salesPaymentMeta };
+          const nextMeta = { ...basePayMap, [correlative]: paymentDetails };
+          setSalesPaymentMeta(nextMeta);
+          if (typeof window !== 'undefined') {
+            try {
+              localStorage.setItem('nexway_sales_payment_metadata', JSON.stringify(nextMeta));
+            } catch {}
+          }
+          await supabase
+            .from('system_config')
+            .upsert({ key: 'sales_payment_metadata', value: nextMeta }, { onConflict: 'key' });
+        } catch {}
+      }
+
       let insertedSale: any = null;
+
+      const saleHasCreditBalance =
+        paymentMethod === 'Credito' || (paymentMethod === 'Mixto' && (parseFloat(splitAmounts.credit) || 0) > 0);
 
       if (selectedPendingSaleId && !isPreFacturaOnly) {
         // Actualizar la Pre-Factura existente a Factura DTE formal
@@ -5616,8 +6251,8 @@ export default function BillingPage() {
           correlative,
           doc_type: docType,
           customer_id: selectedCust ? selectedCust.id : null,
-          total: totalCart,
-          status: paymentMethod === 'Credito' ? 'PENDIENTE' : 'ACTIVA',
+          total: payableTarget,
+          status: saleHasCreditBalance ? 'PENDIENTE' : 'ACTIVA',
           payment_method: paymentMethod,
           payment_details: paymentDetails,
           customer_name: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
@@ -5651,8 +6286,8 @@ export default function BillingPage() {
           correlative,
           doc_type: isPreFacturaOnly ? 'PRE_FACTURA' : docType,
           customer_id: selectedCust ? selectedCust.id : null,
-          total: totalCart,
-          status: isPreFacturaOnly ? 'PENDIENTE_COBRO' : (paymentMethod === 'Credito' ? 'PENDIENTE' : 'ACTIVA'),
+          total: payableTarget,
+          status: isPreFacturaOnly ? 'PENDIENTE_COBRO' : (saleHasCreditBalance ? 'PENDIENTE' : 'ACTIVA'),
           payment_method: paymentMethod,
           payment_details: paymentDetails,
           customer_name: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
@@ -5770,7 +6405,14 @@ export default function BillingPage() {
           });
         }
 
+        const masterCostBySku = new Map<string, number>();
+        (masterCatalog || []).forEach((p: any) => {
+          if (p?.sku) masterCostBySku.set(String(p.sku).trim().toUpperCase(), Number(p.cost || 0));
+        });
+
         const applyDeduction = (sku: string, deductQty: number, movementType: string, unitCost: number) => {
+          const skuUp = String(sku || '').trim().toUpperCase();
+          if (!skuUp || skuUp === 'PROMO-BONIF' || serviceSkusInMaster.has(skuUp) || deductQty <= 0) return;
           const prev = runningStock[sku] || 0;
           const next = Number((prev - deductQty).toFixed(4));
           runningStock[sku] = next;
@@ -5784,11 +6426,11 @@ export default function BillingPage() {
             sku,
             movement_type: movementType,
             location: deductWh.name,
-            document_ref: `${docType}-${correlative}`,
+            document_ref: correlative,
             qty_in: 0,
             qty_out: deductQty,
             balance: next,
-            unit_cost: unitCost,
+            unit_cost: Number(unitCost || masterCostBySku.get(skuUp) || 0),
           });
         };
 
@@ -5801,8 +6443,10 @@ export default function BillingPage() {
               const compUnits = Number((unitsSold * (Number(comp.quantity) || 1)).toFixed(4));
               const compFactor = Number(comp.fractionFactor) || 1;
               const compQty = Number((compUnits * compFactor).toFixed(4));
+              const compSkuUp = String(comp.sku || '').trim().toUpperCase();
+              const compRealCost = Number(comp.cost || masterCostBySku.get(compSkuUp) || 0);
               if (comp.sku && compQty > 0) {
-                applyDeduction(comp.sku, compQty, 'FACTURA_COMBO', Number(comp.unitPrice || 0));
+                applyDeduction(comp.sku, compQty, 'FACTURA_COMBO', compRealCost);
               }
               const cSup = comp.fixedSupplies;
               if (cSup && compUnits > 0 && compFactor !== 1) {
@@ -5816,8 +6460,10 @@ export default function BillingPage() {
 
           const fracFactor = Number((item as any).fractionFactor) || 1;
           const qty = Number((unitsSold * fracFactor).toFixed(4));
+          const itemSkuUp = String(item.sku || '').trim().toUpperCase();
+          const itemRealCost = Number((item as any).cost || masterCostBySku.get(itemSkuUp) || 0);
 
-          applyDeduction(item.sku, qty, 'FACTURA', item.price);
+          applyDeduction(item.sku, qty, 'FACTURA', itemRealCost);
 
           // Descontar automáticamente envase / tapa / complemento vinculado a la medida de fracción vendida
           const sup = (item as any).fixedSupplies;
@@ -5945,26 +6591,27 @@ export default function BillingPage() {
         }).catch(() => {});
       }
 
-      const cashVal = parseFloat(cashReceived) || totalCart;
-      const changeVal = Math.max(0, cashVal - totalCart);
+      const cashVal = parseFloat(cashReceived) || payableTarget;
+      const changeVal = Math.max(0, Number((cashVal - payableTarget).toFixed(2)));
 
       if (paymentMethod === 'Efectivo') {
-        processChange(totalCart, cashVal);
+        processChange(payableTarget, cashVal);
       }
 
-      // 4. Registro Contable Automático en Journal (Partida Doble Balanceada)
-      const gravada = totalCart / 1.13;
-      const ivaDebito = totalCart - gravada;
+      // 4. Registro Contable Automático en Journal (Partida Doble Balanceada incluyendo Retención 1% IVA y COGS real)
+      const gravada = Number((totalCart / 1.13).toFixed(2));
+      const ivaDebito = Number((totalCart - gravada).toFixed(2));
+      const reteAmt = Number((ivaRetention1 || 0).toFixed(2));
 
       const journalLines: any[] = [];
       if (paymentMethod === 'Efectivo') {
-        journalLines.push({ account_code: '1101', account_name: 'Efectivo y Equivalentes de Efectivo', debit: totalCart, credit: 0 });
+        journalLines.push({ account_code: '1101', account_name: 'Efectivo y Equivalentes de Efectivo', debit: payableTarget, credit: 0 });
       } else if (paymentMethod === 'Tarjeta' || paymentMethod === 'Transferencia') {
-        journalLines.push({ account_code: '1102', account_name: 'Bancos e Instituciones Financieras', debit: totalCart, credit: 0 });
+        journalLines.push({ account_code: '1102', account_name: chosenBank ? `Bancos - ${chosenBank.bank_name}` : 'Bancos e Instituciones Financieras', debit: payableTarget, credit: 0 });
       } else if (paymentMethod === 'Credito') {
-        journalLines.push({ account_code: '1103', account_name: 'Cuentas por Cobrar Clientes', debit: totalCart, credit: 0 });
+        journalLines.push({ account_code: '1103', account_name: 'Cuentas por Cobrar Clientes', debit: payableTarget, credit: 0 });
       } else if (paymentMethod === 'Cheque') {
-        journalLines.push({ account_code: '1101', account_name: 'Efectivo y Equivalentes (Cheques)', debit: totalCart, credit: 0 });
+        journalLines.push({ account_code: '1101', account_name: 'Efectivo y Equivalentes (Cheques)', debit: payableTarget, credit: 0 });
       } else if (paymentMethod === 'Mixto') {
         const sCash = parseFloat(splitAmounts.cash) || 0;
         const sCard = parseFloat(splitAmounts.card) || 0;
@@ -5978,18 +6625,47 @@ export default function BillingPage() {
         if (sCheque > 0) journalLines.push({ account_code: '1101', account_name: 'Efectivo y Equivalentes (Cheques)', debit: sCheque, credit: 0 });
       }
 
+      if (reteAmt > 0) {
+        journalLines.push({
+          account_code: '1106',
+          account_name: 'IVA Retenido 1% por Cobrar (Gran Contribuyente)',
+          debit: reteAmt,
+          credit: 0,
+        });
+      }
+
       // Créditos Fiscales / Ingresos
       journalLines.push({ account_code: '2102', account_name: 'IVA Débito Fiscal (13%)', debit: 0, credit: ivaDebito });
       journalLines.push({ account_code: '4101', account_name: 'Ventas de Mercadería Gravadas', debit: 0, credit: gravada });
 
-      // Costo de Ventas automático (5101 Debe vs 1105 Haber) sobre costo real de los ítems facturados
+      // Costo de Ventas automático (5101 Debe vs 1105 Haber) sobre costo real de masterCatalog + fracciones + combos + envases
       let totalCogs = 0;
+      const catalogPool = masterCatalog.length > 0 ? masterCatalog : inventory;
+      const cogsLookup = new Map<string, number>();
+      catalogPool.forEach((p: any) => {
+        if (p?.sku) cogsLookup.set(String(p.sku).trim().toUpperCase(), Number(p.cost || 0));
+      });
       for (const ci of cart) {
-        const invMatch = inventory.find((p: any) => p?.sku === ci.sku);
-        const unitCost = Number((ci as any).cost || invMatch?.cost || 0);
         const qtySold = Number(ci.quantity) || 0;
-        if (unitCost > 0 && qtySold > 0) {
-          totalCogs += unitCost * qtySold;
+        if (qtySold <= 0) continue;
+        if ((ci as any).isComboBlock && Array.isArray((ci as any).comboComponents)) {
+          for (const comp of (ci as any).comboComponents) {
+            const cSkuUp = String(comp.sku || '').trim().toUpperCase();
+            const cCost = Number(comp.cost || cogsLookup.get(cSkuUp) || 0);
+            const cQty = qtySold * (Number(comp.quantity) || 1) * (Number(comp.fractionFactor) || 1);
+            if (cCost > 0 && cQty > 0) totalCogs += cCost * cQty;
+          }
+          continue;
+        }
+        const skuUp = String(ci.sku || '').trim().toUpperCase();
+        const unitCost = Number((ci as any).cost || cogsLookup.get(skuUp) || 0);
+        const fracFactor = Number((ci as any).fractionFactor || 1);
+        const supCost = fracFactor !== 1 ? Number((ci as any).suppliesCost || 0) : 0;
+        if (unitCost > 0) {
+          totalCogs += unitCost * qtySold * fracFactor;
+        }
+        if (supCost > 0) {
+          totalCogs += supCost * qtySold;
         }
       }
       totalCogs = Number(totalCogs.toFixed(2));
@@ -5999,13 +6675,20 @@ export default function BillingPage() {
       }
 
       try {
-        await postDoubleEntryJournal({
+        const jRes = await postDoubleEntryJournal({
           description: `Venta POS [${correlative}] - ${customerName || 'Consumidor Final'} (${paymentMethod})`,
           amount: totalCart,
           type: 'Avanzado',
           branchId: activeBranchId || null,
           lines: journalLines
         });
+        if (!jRes.success) {
+          toast({
+            variant: 'destructive',
+            title: 'Aviso Contable',
+            description: `La venta ${correlative} se guardó, pero el asiento contable fue rechazado: ${jRes.error?.message || 'Período contable cerrado o descuadre.'}`,
+          });
+        }
       } catch (jErr) {
         console.warn('Error al registrar partida contable en journal:', jErr);
       }
@@ -6267,11 +6950,46 @@ export default function BillingPage() {
           whNameForDeduct
         );
       } catch {}
+      // Agregar descuentos reales por SKU (incluye líneas repetidas, fracciones, combos y envases/insumos fijos)
+      const deductedBySku = new Map<string, number>();
+      soldSnapshot.forEach((line: any) => {
+        const lineQty = Number(line.quantity) || 0;
+        if (line.isComboBlock && Array.isArray(line.comboComponents) && line.comboComponents.length > 0) {
+          line.comboComponents.forEach((comp: any) => {
+            const cSku = String(comp.sku || '').trim().toUpperCase();
+            if (!cSku) return;
+            const cQty = lineQty * (Number(comp.quantity) || 1) * (Number(comp.fractionFactor) || 1);
+            deductedBySku.set(cSku, Number(((deductedBySku.get(cSku) || 0) + cQty).toFixed(4)));
+            if (Array.isArray(comp.fixedSupplies)) {
+              comp.fixedSupplies.forEach((sup: any) => {
+                const sSku = String(sup.sku || '').trim().toUpperCase();
+                if (!sSku) return;
+                const sQty = lineQty * (Number(comp.quantity) || 1) * (Number(sup.quantity) || 1);
+                deductedBySku.set(sSku, Number(((deductedBySku.get(sSku) || 0) + sQty).toFixed(4)));
+              });
+            }
+          });
+        } else {
+          const skuUp = String(line.sku || '').trim().toUpperCase();
+          if (skuUp && skuUp !== 'PROMO-BONIF') {
+            const q = lineQty * (Number(line.fractionFactor) || 1);
+            deductedBySku.set(skuUp, Number(((deductedBySku.get(skuUp) || 0) + q).toFixed(4)));
+          }
+          if (Array.isArray(line.fixedSupplies)) {
+            line.fixedSupplies.forEach((sup: any) => {
+              const sSku = String(sup.sku || '').trim().toUpperCase();
+              if (!sSku) return;
+              const sQty = lineQty * (Number(sup.quantity) || 1);
+              deductedBySku.set(sSku, Number(((deductedBySku.get(sSku) || 0) + sQty).toFixed(4)));
+            });
+          }
+        }
+      });
+
       setMasterCatalog((prev) =>
         prev.map((p) => {
-          const soldLine = soldSnapshot.find((s) => String(s.sku || '').toUpperCase() === String(p.sku || '').toUpperCase());
-          if (!soldLine) return p;
-          const soldQty = Number(((Number(soldLine.quantity) || 0) * (Number((soldLine as any).fractionFactor) || 1)).toFixed(4));
+          const soldQty = deductedBySku.get(String(p.sku || '').trim().toUpperCase());
+          if (!soldQty || soldQty <= 0) return p;
           const nextQty = Math.max(0, Number((Number(p.quantity || 0) - soldQty).toFixed(4)));
           const nextBodegas = p.bodegas && typeof p.bodegas === 'object' ? { ...p.bodegas } : {};
           if (whNameForDeduct && nextBodegas[whNameForDeduct] !== undefined) {
@@ -6320,34 +7038,153 @@ export default function BillingPage() {
       return;
     }
 
+    const totalAdjustment = Number(
+      adjustmentForm.items.reduce((acc, i) => acc + ((Number(i.price) || 0) * (Number(i.quantity) || 0)), 0).toFixed(2)
+    );
+    if (totalAdjustment <= 0) {
+      toast({ variant: "destructive", title: "Monto inválido", description: "El monto total de la nota fiscal debe ser mayor a $0.00." });
+      return;
+    }
+
+    // Exigir PIN de Encargado / Admin a operadores no administradores
+    if (!isUserAdmin) {
+      const pinInput = typeof window !== 'undefined'
+        ? window.prompt(`Se requiere PIN de Encargado o Administrador para emitir esta Nota de ${type === 'CREDITO' ? 'Crédito' : 'Débito'} ($${totalAdjustment.toFixed(2)}):`)
+        : '';
+      if (!pinInput || pinInput.trim().length < 4) {
+        toast({ variant: 'destructive', title: 'Autorización cancelada', description: 'Se requiere PIN de supervisor para emitir notas fiscales.' });
+        return;
+      }
+      const pinCheck = await verifySecurityPin(pinInput.trim(), undefined, { requireSupervisorOnly: true });
+      if (!pinCheck.valid) {
+        toast({ variant: 'destructive', title: 'PIN de Encargado inválido', description: pinCheck.error || 'No se autorizó emitir la nota fiscal.' });
+        return;
+      }
+    }
+
     setIsProcessing(true);
     const table_name = type === 'CREDITO' ? 'credit_notes' : 'debit_notes';
-    const totalAdjustment = adjustmentForm.items.reduce((acc, i) => acc + (i.price * i.quantity), 0);
+    const targetWh = activeWarehouse || (warehouses.length > 0 ? warehouses[0] : null);
 
-    const defaultWh = warehouses.length > 0 ? warehouses[0] : null;
+    // Detectar si el motivo es puramente financiero (descuentos, bonificaciones, mora, flete, diferencia de precio) => NO mover inventario físico
+    const reasonLower = String(adjustmentForm.reason || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    const isFinancialOnlyAdjustment =
+      reasonLower.includes('descuento') ||
+      reasonLower.includes('bonificac') ||
+      reasonLower.includes('interes') ||
+      reasonLower.includes('mora') ||
+      reasonLower.includes('diferencia de precio') ||
+      reasonLower.includes('flete') ||
+      reasonLower.includes('transporte') ||
+      reasonLower.includes('ajuste de precio');
+    const affectsStock = !isFinancialOnlyAdjustment;
 
     try {
-      // Si es nota de débito (salida de más mercancía), validar y deducir stock estricto
-      if (type === 'DEBITO' && defaultWh) {
-        const skus = adjustmentForm.items.map(i => i.sku);
+      // Buscar factura origen y validar que NC no exceda el total disponible (descontando NC previas emitidas)
+      const { data: matchedSale } = await supabase
+        .from('sales')
+        .select('*')
+        .eq('correlative', adjustmentForm.refDoc)
+        .maybeSingle();
+
+      if (type === 'CREDITO' && matchedSale) {
+        const origTotal = Number(matchedSale.total || 0);
+        const { data: prevNcs } = await supabase
+          .from('credit_notes')
+          .select('total, status')
+          .eq('ref_doc', adjustmentForm.refDoc);
+        const alreadyCredited = (prevNcs || [])
+          .filter((n: any) => String(n.status || '').toUpperCase() !== 'ANULADA')
+          .reduce((sum: number, n: any) => sum + (Number(n.total) || 0), 0);
+        const maxRemaining = Number(Math.max(0, origTotal - alreadyCredited).toFixed(2));
+        if (totalAdjustment > maxRemaining + 0.01) {
+          toast({
+            variant: 'destructive',
+            title: 'Monto excede la factura original',
+            description: `La factura ${adjustmentForm.refDoc} ($${origTotal.toFixed(2)}) ya tiene $${alreadyCredited.toFixed(2)} en NC emitidas. Máximo acreditable: $${maxRemaining.toFixed(2)}.`,
+          });
+          setIsProcessing(false);
+          return;
+        }
+      }
+
+      // Si es nota de débito CON movimiento físico de mercadería, validar stock estricto
+      if (type === 'DEBITO' && affectsStock && targetWh) {
+        const skus = adjustmentForm.items.map(i => i.sku).filter(Boolean);
         const { data: dbStocks } = await supabase
           .from('inventory_stock')
           .select('sku, quantity')
-          .eq('warehouse_id', defaultWh.id)
+          .eq('warehouse_id', targetWh.id)
           .in('sku', skus);
         
         const stockMap: Record<string, number> = {};
         (dbStocks || []).forEach(s => stockMap[s.sku] = parseFloat(s.quantity) || 0);
 
         for (const item of adjustmentForm.items) {
+          const catMatch = (masterCatalog || []).find(
+            (p: any) => String(p.sku || '').trim().toUpperCase() === String(item.sku || '').trim().toUpperCase()
+          );
+          if (catMatch?.is_service) continue;
           const current = stockMap[item.sku] || 0;
           if (current < item.quantity) {
-            toast({ variant: "destructive", title: "Stock Insuficiente", description: `No hay existencias de ${item.sku} para la Nota de Débito.` });
+            toast({ variant: "destructive", title: "Stock Insuficiente", description: `No hay existencias de ${item.sku} en ${targetWh.name} para la Nota de Débito.` });
             setIsProcessing(false);
             return;
           }
         }
       }
+
+      const netAdj = Number((totalAdjustment / 1.13).toFixed(2));
+      const ivaAdj = Number((totalAdjustment - netAdj).toFixed(2));
+      const isCreditOrigin = Boolean(
+        matchedSale &&
+          String(matchedSale.payment_method || matchedSale.type || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .includes('credito')
+      );
+
+      // Validar asiento contable PRIMERO (período cerrado) antes de insertar la nota fiscal
+      const tempRef = `${type === 'CREDITO' ? 'NC' : 'ND'}-${Date.now().toString().slice(-6)}`;
+      const adjJournalLines =
+        type === 'CREDITO'
+          ? [
+              { account_code: '4101', account_name: 'Ventas de Mercadería Gravadas', debit: netAdj, credit: 0 },
+              { account_code: '2102', account_name: 'IVA Débito Fiscal (13%)', debit: ivaAdj, credit: 0 },
+              {
+                account_code: isCreditOrigin ? '1103' : '1101',
+                account_name: isCreditOrigin ? 'Cuentas por Cobrar Clientes' : 'Efectivo y Equivalentes de Efectivo',
+                debit: 0,
+                credit: totalAdjustment,
+              },
+            ]
+          : [
+              { account_code: '1103', account_name: 'Cuentas por Cobrar Clientes', debit: totalAdjustment, credit: 0 },
+              { account_code: '4101', account_name: 'Ventas de Mercadería Gravadas', debit: 0, credit: netAdj },
+              { account_code: '2102', account_name: 'IVA Débito Fiscal (13%)', debit: 0, credit: ivaAdj },
+            ];
+
+      const jAdjRes = await postDoubleEntryJournal({
+        description: `Nota de ${type === 'CREDITO' ? 'Crédito' : 'Débito'} Cliente [${tempRef}] Ref: ${adjustmentForm.refDoc} - ${adjustmentForm.customerName || 'Cliente'}`,
+        amount: totalAdjustment,
+        type: 'Avanzado',
+        branchId: activeBranchId || null,
+        lines: adjJournalLines,
+      });
+      if (!jAdjRes.success) {
+        toast({
+          variant: 'destructive',
+          title: 'Emisión bloqueada por Contabilidad',
+          description: jAdjRes.error?.message || 'El período contable está cerrado o el asiento no cuadra.',
+        });
+        setIsProcessing(false);
+        return;
+      }
+
       const { data: insertedAdjustment, error } = await supabase
         .from(table_name)
         .insert({
@@ -6362,88 +7199,79 @@ export default function BillingPage() {
         .single();
 
       if (error) throw error;
+
+      const docCode = `${type === 'CREDITO' ? 'NC' : 'ND'}-${insertedAdjustment.id.split('-')[0].toUpperCase()}`;
       
-      // Si es nota de crédito (devolución), reintegrar stock en la primera bodega
-      // Si es nota de débito (salida adicional), deducir stock de la primera bodega
-      if ((type === 'CREDITO' || type === 'DEBITO') && warehouses.length > 0) {
-        const defaultWh = warehouses[0];
-        const stockUpdates = [];
-        const kardexInserts = [];
+      // Mover inventario/Kárdex únicamente si la nota conlleva movimiento físico de mercadería (usando costo real y bodega activa)
+      if (affectsStock && targetWh) {
+        const stockUpdates: any[] = [];
+        const kardexInserts: any[] = [];
         
         for (const item of adjustmentForm.items) {
+          const catMatch = (masterCatalog || []).find(
+            (p: any) => String(p.sku || '').trim().toUpperCase() === String(item.sku || '').trim().toUpperCase()
+          );
+          if (!item.sku || catMatch?.is_service) continue;
           const { data: stRecord } = await supabase
             .from('inventory_stock')
             .select('quantity')
             .eq('sku', item.sku)
-            .eq('warehouse_id', defaultWh.id)
+            .eq('warehouse_id', targetWh.id)
             .maybeSingle();
 
           const currentStock = stRecord ? (parseFloat(stRecord.quantity) || 0) : 0;
-          const newQty = type === 'CREDITO' ? currentStock + item.quantity : currentStock - item.quantity;
+          const newQty =
+            type === 'CREDITO'
+              ? Number((currentStock + item.quantity).toFixed(4))
+              : Math.max(0, Number((currentStock - item.quantity).toFixed(4)));
           
           stockUpdates.push({
             action: 'UPSERT',
             sku: item.sku,
-            warehouse_id: defaultWh.id,
+            warehouse_id: targetWh.id,
             quantity: newQty
           });
           
           kardexInserts.push({
             sku: item.sku,
-            movement_type: 'FACTURA',
-            location: defaultWh.name,
-            document_ref: `${type}-${insertedAdjustment.id.split('-')[0]}`,
+            movement_type: type === 'CREDITO' ? 'NOTA_CREDITO' : 'NOTA_DEBITO',
+            location: targetWh.name,
+            document_ref: docCode,
             qty_in: type === 'CREDITO' ? item.quantity : 0,
             qty_out: type === 'DEBITO' ? item.quantity : 0,
             balance: newQty,
-            unit_cost: 0
+            unit_cost: Number(catMatch?.cost || 0)
           });
         }
         
-        try {
-          const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {
-            p_stock_updates: stockUpdates,
-            p_kardex_inserts: kardexInserts
-          });
-          if (rpcErr) throw rpcErr;
-        } catch (rpcFallbackErr) {
-          console.warn('RPC process_inventory_transaction fallback execution (NC/ND):', rpcFallbackErr);
-          for (const update of stockUpdates) {
-            const { error: stockErr } = await supabase.from('inventory_stock').upsert({
-              sku: update.sku,
-              warehouse_id: update.warehouse_id,
-              quantity: update.quantity
-            }, { onConflict: 'sku,warehouse_id' });
-            if (stockErr) throw stockErr;
-          }
-          for (const kItem of kardexInserts) {
-            const { error: kardexErr } = await supabase.from('kardex').insert(kItem);
-            if (kardexErr) console.warn('Kardex insert warning (NC/ND):', kardexErr);
+        if (stockUpdates.length > 0) {
+          try {
+            const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {
+              p_stock_updates: stockUpdates,
+              p_kardex_inserts: kardexInserts
+            });
+            if (rpcErr) throw rpcErr;
+          } catch (rpcFallbackErr) {
+            console.warn('RPC process_inventory_transaction fallback execution (NC/ND):', rpcFallbackErr);
+            for (const update of stockUpdates) {
+              const { error: stockErr } = await supabase.from('inventory_stock').upsert({
+                sku: update.sku,
+                warehouse_id: update.warehouse_id,
+                quantity: update.quantity
+              }, { onConflict: 'sku,warehouse_id' });
+              if (stockErr) throw stockErr;
+            }
+            for (const kItem of kardexInserts) {
+              const { error: kardexErr } = await supabase.from('kardex').insert(kItem);
+              if (kardexErr) console.warn('Kardex insert warning (NC/ND):', kardexErr);
+            }
           }
         }
       }
 
-      // 2. Vincular directamente con la factura original del cliente (CXC) y generar partida doble contable
-      const { data: matchedSale } = await supabase
-        .from('sales')
-        .select('*')
-        .eq('correlative', adjustmentForm.refDoc)
-        .maybeSingle();
-      const docCode = `${type === 'CREDITO' ? 'NC' : 'ND'}-${insertedAdjustment.id.split('-')[0].toUpperCase()}`;
-      const netAdj = Number((totalAdjustment / 1.13).toFixed(2));
-      const ivaAdj = Number((totalAdjustment - netAdj).toFixed(2));
-      const isCreditOrigin = Boolean(
-        matchedSale &&
-          String(matchedSale.payment_method || matchedSale.type || '')
-            .toLowerCase()
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .includes('credito')
-      );
-
       if (type === 'CREDITO') {
-        // Rebajar saldo CXC si la factura vinculada era al crédito
-        if (matchedSale) {
+        // Rebajar saldo CXC ÚNICAMENTE si la factura vinculada era al crédito (nunca en devoluciones de contado)
+        if (matchedSale && isCreditOrigin) {
           try {
             const { data: cxcCfg } = await supabase
               .from('system_config')
@@ -6454,6 +7282,7 @@ export default function BillingPage() {
             const ncAbono = {
               id: `${docCode}-CXC`,
               sale_id: matchedSale.id,
+              correlative: matchedSale.correlative,
               amount: totalAdjustment,
               method: 'Nota de Crédito Cliente',
               reference: docCode,
@@ -6468,25 +7297,8 @@ export default function BillingPage() {
             console.warn('Error aplicando Nota de Crédito a CXC:', cxcErr);
           }
         }
-
-        // Partida Doble Nota de Crédito a Cliente (Reversión Venta + IVA Débito vs Clientes/Caja)
-        await postDoubleEntryJournal({
-          description: `Nota de Crédito Cliente [${docCode}] Ref: ${adjustmentForm.refDoc} - ${adjustmentForm.customerName || 'Cliente'}`,
-          amount: totalAdjustment,
-          type: 'Avanzado',
-          lines: [
-            { account_code: '4101', account_name: 'Ventas de Mercadería Gravadas', debit: netAdj, credit: 0 },
-            { account_code: '2102', account_name: 'IVA Débito Fiscal (13%)', debit: ivaAdj, credit: 0 },
-            {
-              account_code: isCreditOrigin ? '1103' : '1101',
-              account_name: isCreditOrigin ? 'Cuentas por Cobrar Clientes' : 'Efectivo y Equivalentes de Efectivo',
-              debit: 0,
-              credit: totalAdjustment,
-            },
-          ],
-        });
       } else {
-        // Nota de Débito a Cliente (Cargo adicional a CXC + Partida Doble)
+        // Nota de Débito a Cliente (Cargo adicional a CXC)
         if (matchedSale) {
           try {
             const { data: manCfg } = await supabase
@@ -6516,17 +7328,6 @@ export default function BillingPage() {
             console.warn('Error registrando cargo de Nota de Débito en CXC:', ndErr);
           }
         }
-
-        await postDoubleEntryJournal({
-          description: `Nota de Débito Cliente [${docCode}] Ref: ${adjustmentForm.refDoc} - ${adjustmentForm.customerName || 'Cliente'}`,
-          amount: totalAdjustment,
-          type: 'Avanzado',
-          lines: [
-            { account_code: '1103', account_name: 'Cuentas por Cobrar Clientes', debit: totalAdjustment, credit: 0 },
-            { account_code: '4101', account_name: 'Ventas de Mercadería Gravadas', debit: 0, credit: netAdj },
-            { account_code: '2102', account_name: 'IVA Débito Fiscal (13%)', debit: 0, credit: ivaAdj },
-          ],
-        });
       }
 
       // 3. Resolver aviso pendiente en BMS si aplicaba
@@ -6540,18 +7341,18 @@ export default function BillingPage() {
             })
           : [];
 
-      toast({ 
-        title: resolvedClientAlerts.length > 0
-          ? `🔔 Nota de Crédito Emitida y Aviso BMS Resuelto (${docCode})`
-          : `Nota de ${type === 'CREDITO' ? 'Crédito' : 'Débito'} Emitida (${docCode})`, 
-        description: `Se vinculó a factura ${adjustmentForm.refDoc}, se actualizó CXC/Stock y se contabilizó por $${totalAdjustment.toFixed(2)}. Generando impresión...` 
-      });
-
-      // Generar JSON DTE-05 / DTE-06 oficial + guardar metadatos para historial/reenvío/anulación
-      const [ncBranding] = await Promise.all([
+      // Generar JSON DTE-05 / DTE-06 con ambiente y documento relacionado reales (NUNCA fabricar sello MH apócrifo)
+      const [ncBranding, mhCfgAdj] = await Promise.all([
         loadPrintBranding('credit_notes'),
+        loadHaciendaSandboxConfig().catch(() => ({ enabled: false, autoTransmit: false, ambiente: '00' as const })),
         loadDefaultPrinterSettings(),
       ]);
+      const adjAmbiente: '00' | '01' = mhCfgAdj?.ambiente === '01' ? '01' : '00';
+      const origTipoDoc = String(matchedSale?.doc_type || '').toUpperCase().includes('CCF') ? '03' : '01';
+      const origFechaEmi = matchedSale?.created_at
+        ? new Date(matchedSale.created_at).toISOString().slice(0, 10)
+        : new Date().toISOString().slice(0, 10);
+
       const matchedCustomerObj = customers.find(
         c =>
           (adjustmentForm.customerId && c.id === adjustmentForm.customerId) ||
@@ -6560,7 +7361,7 @@ export default function BillingPage() {
       const generatedDteJson = buildDteV2Document({
         tipoDte: type === 'DEBITO' ? '06' : '05',
         correlative: docCode,
-        ambiente: '00',
+        ambiente: adjAmbiente,
         tenant: {
           nit: ncBranding?.nit || '',
           nrc: ncBranding?.nrc || '',
@@ -6586,29 +7387,59 @@ export default function BillingPage() {
         },
         relatedDocs: [
           {
-            tipoDocumento: '03',
+            tipoDocumento: origTipoDoc,
             tipoGeneracion: 1,
             numeroDocumento: String(adjustmentForm.refDoc),
-            fechaEmision: new Date().toISOString().slice(0, 10),
+            fechaEmision: origFechaEmi,
           },
         ],
         observaciones: adjustmentForm.reason,
       });
       const codGenAdj = generatedDteJson?.identificacion?.codigoGeneracion || '';
       const numCtrlAdj = generatedDteJson?.identificacion?.numeroControl || '';
-      const selloAdj = `${new Date().getFullYear()}${String(codGenAdj).replace(/[^A-F0-9]/g, '').padEnd(36, '0').slice(0, 36)}`;
+      // Solo guardar sello real recibido de MH/Sandbox (nunca fabricar un sello falso con el UUID)
+      let selloAdj = '';
+      if (mhCfgAdj?.enabled && mhCfgAdj?.autoTransmit) {
+        try {
+          const txAdjRes = await transmitDteViaSandbox(generatedDteJson as any);
+          if (txAdjRes?.selloRecibido) {
+            selloAdj = String(txAdjRes.selloRecibido);
+          }
+        } catch (mhAdjErr) {
+          console.warn('Transmisión DTE-05/06 pendiente:', mhAdjErr);
+        }
+      }
+
+      toast({ 
+        title: resolvedClientAlerts.length > 0
+          ? `🔔 Nota de Crédito Emitida y Aviso BMS Resuelto (${docCode})`
+          : `Nota de ${type === 'CREDITO' ? 'Crédito' : 'Débito'} Emitida (${docCode})`, 
+        description: `Vinculada a ${adjustmentForm.refDoc} ($${totalAdjustment.toFixed(2)}). ${affectsStock ? 'Stock y Kárdex actualizados.' : 'Ajuste financiero (sin alterar stock físico).'} ${selloAdj ? `Sello MH: ${selloAdj.slice(0, 12)}...` : 'Pendiente de sello MH.'}` 
+      });
 
       try {
+        const { data: freshMetaRow } = await supabase
+          .from('system_config')
+          .select('value')
+          .eq('key', ADJUSTMENT_DTE_META_KEY)
+          .maybeSingle();
+        const baseMetaMap =
+          freshMetaRow?.value && typeof freshMetaRow.value === 'object'
+            ? { ...(freshMetaRow.value as Record<string, any>) }
+            : { ...adjustmentDteMetaMap };
         const nextMeta = {
-          ...adjustmentDteMetaMap,
+          ...baseMetaMap,
           [insertedAdjustment.id]: {
             docCode,
             noteType: type,
             codGeneracion: codGenAdj,
             numeroControl: numCtrlAdj,
-            selloRecepcion: selloAdj,
-            ambiente: '00',
-            dteJson: { ...generatedDteJson, selloRecepcionMH: selloAdj },
+            selloRecepcion: selloAdj || null,
+            ambiente: adjAmbiente,
+            affectsStock,
+            warehouseId: targetWh?.id || null,
+            isCreditOrigin,
+            dteJson: selloAdj ? { ...generatedDteJson, selloRecepcionMH: selloAdj } : generatedDteJson,
             emailSent: false,
           },
         };
@@ -6634,8 +7465,8 @@ export default function BillingPage() {
           customerEmail: matchedCustomerObj?.email,
           codGeneracion: codGenAdj,
           numeroControl: numCtrlAdj,
-          selloRecepcion: selloAdj,
-          ambiente: '00',
+          selloRecepcion: selloAdj || 'PENDIENTE TRANSMISIÓN MH',
+          ambiente: adjAmbiente,
           status: 'EMITIDA',
           items: adjustmentForm.items.map(it => ({
             sku: it.sku,
@@ -6724,7 +7555,35 @@ export default function BillingPage() {
     setIsProcessing(true);
     try {
       const closingDateStr = activeShiftDateIso;
-      const salesReportedAmt = Number(reportedSalesAmount) || (systemCashSales + systemCardSales + systemTransferSales + systemCheckSales + systemCreditSales);
+      const todayLocalYmd = getLocalYmd(new Date());
+      if (closingDateStr > todayLocalYmd) {
+        toast({
+          variant: 'destructive',
+          title: 'Fecha futura bloqueada',
+          description: `No se puede cerrar la jornada del ${closingDateStr} porque aún no ha iniciado (hoy es ${todayLocalYmd}).`,
+        });
+        setIsProcessing(false);
+        return;
+      }
+
+      const currentStationKey = activeStation?.id || activeStation?.name || 'Caja Principal';
+      const duplicateTodayClosing = pastDailyClosings.find((c: any) => {
+        if (c.date !== closingDateStr) return false;
+        const cBranch = c.branch_id || c.denominations?._meta?.branch_id || null;
+        const cStation = c.denominations?._meta?.station_key || null;
+        if (activeBranchId && cBranch && cBranch !== activeBranchId) return false;
+        if (cStation && cStation !== currentStationKey) return false;
+        return true;
+      });
+      if (duplicateTodayClosing) {
+        toast({
+          variant: 'destructive',
+          title: 'Jornada ya cerrada',
+          description: `La caja "${activeStation?.name || 'Principal'}" ya registró cierre para el ${closingDateStr}. No se permite doble cierre.`,
+        });
+        setIsProcessing(false);
+        return;
+      }
 
       const outgoingUser = getSafeOperatorLabel(outgoingCashierEmail || user?.email, 'Administración');
       const incomingUser = !incomingCashierEmail || incomingCashierEmail === 'SIN_RELEVO' ? 'Cierre de Día' : incomingCashierEmail;
@@ -6735,10 +7594,83 @@ export default function BillingPage() {
           ? `Sobrante (+$${cashDifference.toFixed(2)})`
           : `Faltante (-$${Math.abs(cashDifference).toFixed(2)})`;
 
-      // Guardar únicamente columnas válidas en daily_closings (sin 'incoming_cashier' que no existe en la tabla)
+      const noteText = closingDifferenceNote.trim() ? ` | Nota: ${closingDifferenceNote.trim()}` : '';
+
+      // 1. Contabilizar PRIMERO gastos de caja chica, sobrantes/faltantes y remesa (valida período contable cerrado y nunca duplica ventas 4101)
+      if (totalExpenses > 0) {
+        const expAmt = Number(totalExpenses.toFixed(2));
+        const expRes = await postDoubleEntryJournal({
+          description: `EGRESOS Y GASTOS LIQUIDADOS DE CAJA CHICA [${closingDateStr}] (${activeStation?.name || 'Caja'})`,
+          type: 'Avanzado',
+          amount: expAmt,
+          branchId: activeBranchId || null,
+          lines: [
+            { account_code: '6101', account_name: 'Gastos de Administración / Caja Chica', debit: expAmt, credit: 0 },
+            { account_code: '1101', account_name: 'Efectivo y Equivalentes de Efectivo', debit: 0, credit: expAmt },
+          ],
+        });
+        if (!expRes.success) {
+          toast({
+            variant: 'destructive',
+            title: 'Cierre bloqueado por Contabilidad',
+            description: expRes.error?.message || 'El período contable está cerrado.',
+          });
+          setIsProcessing(false);
+          return;
+        }
+      }
+
+      if (Math.abs(cashDifference) >= 0.01) {
+        const diffAbs = Number(Math.abs(cashDifference).toFixed(2));
+        const diffLines =
+          cashDifference > 0
+            ? [
+                { account_code: '1101', account_name: 'Efectivo y Equivalentes de Efectivo', debit: diffAbs, credit: 0 },
+                { account_code: '4201', account_name: 'Otros Ingresos — Sobrantes de Caja', debit: 0, credit: diffAbs },
+              ]
+            : [
+                { account_code: '6205', account_name: 'Faltantes de Caja por Liquidar', debit: diffAbs, credit: 0 },
+                { account_code: '1101', account_name: 'Efectivo y Equivalentes de Efectivo', debit: 0, credit: diffAbs },
+              ];
+        const diffRes = await postDoubleEntryJournal({
+          description: `AJUSTE DE ARQUEO (${diffLabel}) [${closingDateStr}] (${activeStation?.name || 'Caja'})${noteText}`,
+          type: 'Avanzado',
+          amount: diffAbs,
+          branchId: activeBranchId || null,
+          lines: diffLines,
+        });
+        if (!diffRes.success) {
+          toast({
+            variant: 'destructive',
+            title: 'Cierre bloqueado por Contabilidad',
+            description: diffRes.error?.message || 'No se pudo contabilizar la diferencia de arqueo.',
+          });
+          setIsProcessing(false);
+          return;
+        }
+      }
+
+      if (countedDeliveryCash > 0) {
+        const remAmt = Number(countedDeliveryCash.toFixed(2));
+        await postDoubleEntryJournal({
+          description: `REMESA / ENTREGA DE EFECTIVO EN CIERRE [${closingDateStr}] (${activeStation?.name || 'Caja'}) | Por: ${outgoingUser}`,
+          type: 'Avanzado',
+          amount: remAmt,
+          branchId: activeBranchId || null,
+          lines: [
+            { account_code: '1101-REM', account_name: 'Remesas en Tránsito / Tesorería', debit: remAmt, credit: 0 },
+            { account_code: '1101', account_name: 'Efectivo en Caja POS', debit: 0, credit: remAmt },
+          ],
+        });
+      }
+
+      // 2. Persistir registro de cierre aislando sucursal/estación (evita sobrescribir el cierre de otra sucursal el mismo día)
       const denominationsPayload: Record<string, any> = {
         ...cashDenominations,
         _meta: {
+          branch_id: activeBranchId || null,
+          station_key: currentStationKey,
+          station_name: activeStation?.name || 'Caja Principal',
           base_float_counted: countedBaseFloat,
           base_float_expected: cashConfig?.cashFloat || 0,
           base_float_denominations: baseFloatDenominations,
@@ -6752,73 +7684,61 @@ export default function BillingPage() {
         }
       };
 
-      const { error } = await supabase
-        .from('daily_closings')
-        .upsert({
-          date: closingDateStr,
-          cash_float: configuredBaseFloat > 0 ? configuredBaseFloat : (countedBaseFloat || 0),
-          system_cash_sales: systemCashSales,
-          physical_cash_found: totalPhysicalCash,
-          expenses: totalExpenses,
-          difference: cashDifference,
-          denominations: denominationsPayload,
-          system_card_sales: systemCardSales,
-          physical_card_found: physicalCard,
-          card_difference: cardDifference,
-          system_check_sales: systemCheckSales,
-          physical_check_found: physicalCheck,
-          check_difference: checkDifference,
-          system_transfer_sales: systemTransferSales,
-          physical_transfer_found: physicalTransfer,
-          transfer_difference: transferDifference,
-          system_credit_sales: systemCreditSales,
-          physical_credit_found: physicalCredit,
-          credit_difference: creditDifference,
-          closed_by: outgoingUser
-        }, { onConflict: 'date' });
+      const closingRowPayload: Record<string, any> = {
+        date: closingDateStr,
+        cash_float: configuredBaseFloat > 0 ? configuredBaseFloat : (countedBaseFloat || 0),
+        system_cash_sales: systemCashSales,
+        physical_cash_found: totalPhysicalCash,
+        expenses: totalExpenses,
+        difference: cashDifference,
+        denominations: denominationsPayload,
+        system_card_sales: systemCardSales,
+        physical_card_found: physicalCard,
+        card_difference: cardDifference,
+        system_check_sales: systemCheckSales,
+        physical_check_found: physicalCheck,
+        check_difference: checkDifference,
+        system_transfer_sales: systemTransferSales,
+        physical_transfer_found: physicalTransfer,
+        transfer_difference: transferDifference,
+        system_credit_sales: systemCreditSales,
+        physical_credit_found: physicalCredit,
+        credit_difference: creditDifference,
+        closed_by: outgoingUser,
+      };
 
-      if (error) throw error;
-
-      // 1. Asiento Contable Automático e Idempotente de Cierre de Caja vía RPC atómico
-      const noteText = closingDifferenceNote.trim() ? ` | Nota: ${closingDifferenceNote.trim()}` : '';
-      const closingAmount = Number((countedDeliveryCash > 0 ? countedDeliveryCash : salesReportedAmt).toFixed(2));
-      try {
-        const { error: closeRpcErr } = await supabase.rpc('fn_close_cash_register_atomic', {
-          p_date: closingDateStr,
-          p_cash_total: totalPhysicalCash,
-          p_expenses_total: totalExpenses,
-          p_denominations: denominationsPayload,
-          p_branch_id: activeBranchId || null,
-        });
-        if (closeRpcErr && /could not find the function|does not exist/i.test(closeRpcErr.message || '')) {
-          if (closingAmount > 0) {
-            await postDoubleEntryJournal({
-              description: `CIERRE DIARIO DE CAJA [${closingDateStr}] - Fondo Base: $${countedBaseFloat.toFixed(2)} | Entrega Efectivo: $${countedDeliveryCash.toFixed(2)} | ${diffLabel}${noteText} | Por: ${outgoingUser}`,
-              type: 'Avanzado',
-              amount: closingAmount,
-              branchId: activeBranchId || null,
-              lines: [
-                { account_code: '1101', account_name: 'Efectivo Arqueado para Remesa', debit: closingAmount, credit: 0 },
-                { account_code: '1101', account_name: 'Caja General / Turno POS', debit: 0, credit: closingAmount },
-              ],
-            });
-          }
-          if (totalExpenses > 0) {
-            const expAmt = Number(totalExpenses.toFixed(2));
-            await postDoubleEntryJournal({
-              description: `EGRESOS Y GASTOS LIQUIDADOS DE CAJA CHICA [${closingDateStr}]`,
-              type: 'Avanzado',
-              amount: expAmt,
-              branchId: activeBranchId || null,
-              lines: [
-                { account_code: '6101', account_name: 'Gastos de Administración / Caja Chica', debit: expAmt, credit: 0 },
-                { account_code: '1101', account_name: 'Efectivo y Equivalentes de Efectivo', debit: 0, credit: expAmt },
-              ],
-            });
-          }
-        }
-      } catch (closeErr) {
-        console.warn('Error en asiento de cierre diario de caja:', closeErr);
+      // Si existe un cierre de OTRA sucursal en esa misma fecha, guardar copia en registro multi-caja y usar insert/upsert seguro
+      const otherBranchSameDate = pastDailyClosings.find(
+        (c: any) =>
+          c.date === closingDateStr &&
+          activeBranchId &&
+          (c.branch_id || c.denominations?._meta?.branch_id) &&
+          (c.branch_id || c.denominations?._meta?.branch_id) !== activeBranchId
+      );
+      if (otherBranchSameDate) {
+        // Respaldar en system_config.multi_branch_closings para no perder el cierre de ninguna sucursal si date es PK única
+        try {
+          const { data: mbRow } = await supabase
+            .from('system_config')
+            .select('value')
+            .eq('key', 'multi_branch_closings')
+            .maybeSingle();
+          const prevList: any[] = Array.isArray(mbRow?.value) ? mbRow.value : [];
+          await supabase
+            .from('system_config')
+            .upsert(
+              {
+                key: 'multi_branch_closings',
+                value: [{ ...closingRowPayload, id: `mbc-${Date.now()}`, created_at: new Date().toISOString() }, ...prevList.slice(0, 199)],
+              },
+              { onConflict: 'key' }
+            );
+        } catch {}
+      } else {
+        const { error } = await supabase
+          .from('daily_closings')
+          .upsert(closingRowPayload, { onConflict: 'date' });
+        if (error) throw error;
       }
 
       logNexbotEvent(
@@ -7062,8 +7982,10 @@ export default function BillingPage() {
       });
     }
 
-    // 3. Notas de Crédito emitidas en el rango (tabla credit_notes)
+    // 3. Notas de Crédito emitidas en el rango (tabla credit_notes, excluyendo anuladas)
     for (const nc of ncSource) {
+      const ncSt = String(nc.status || '').toUpperCase();
+      if (ncSt === 'ANULADA' || ncSt === 'CANCELADA') continue;
       const rawTs = nc.created_at || nc.timestamp;
       if (!rawTs) continue;
       const t = new Date(rawTs).getTime();
@@ -7132,9 +8054,9 @@ export default function BillingPage() {
         .limit(500),
     ]);
 
-    // Si el filtro por sucursal devolvió 0 ventas pero existen ventas globales en el rango, mostrarlas también
+    // Solo permitir fallback global si el usuario tiene permiso multi-sucursal (nunca romper aislamiento de sucursal)
     let finalSales = salesLiveRes.data || [];
-    if (finalSales.length === 0 && activeBranchId) {
+    if (finalSales.length === 0 && activeBranchId && canSeeAllBranches) {
       const { data: allBranchSales } = await supabase
         .from('sales')
         .select('*')
@@ -7265,15 +8187,15 @@ export default function BillingPage() {
 
   const handlePrintReport = async () => {
     const branding = await loadPrintBranding('billing');
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getLocalTodayIso();
     const todayDisplay = todayIso.split('-').reverse().join('/');
 
-    // Calcular recuperaciones (abonos) del día por método de pago
+    // Calcular recuperaciones (abonos) del día local por método de pago
     const todayAbonos = (journalPayments || []).filter((j) => {
       const desc = String(j.description || '').toUpperCase();
       if (desc.includes('CIERRE DIARIO DE CAJA') || desc.includes('ARQUEO')) return false;
       if (!desc.includes('ABONO') && !desc.includes('COBRO') && !desc.includes('RECUPERAC')) return false;
-      return j.created_at && String(j.created_at).slice(0, 10) === todayIso;
+      return j.created_at && getLocalYmd(new Date(j.created_at)) === todayIso;
     });
 
     let recoveryCash = 0;
@@ -7317,27 +8239,31 @@ export default function BillingPage() {
       });
     }
 
-    // 2. Detalle de Transferencias y Tarjetas de ventas activas del turno
+    // 2. Detalle de Transferencias y Tarjetas de ventas activas del turno (incluyendo Mixto)
     for (const s of activeShiftSales || []) {
-      const pm = String(s.payment_method || '').toLowerCase();
-      const amt = Number(s.total || 0);
-      if (!(amt > 0)) continue;
-      if (pm.includes('transfer') || pm.includes('depósito') || pm.includes('deposito')) {
+      if (s.status === 'CANCELADA' || s.status === 'PENDIENTE DE IMPRESION') continue;
+      const pm = String(s.paymentMethod || s.payment_method || '').toLowerCase();
+      const totalAmt = Number(s.total || 0);
+      if (!(totalAmt > 0)) continue;
+      const transferAmt = pm === 'mixto' ? Number(s.paymentDetails?.transfer || 0) : (pm.includes('transfer') || pm.includes('depósito') || pm.includes('deposito') ? totalAmt : 0);
+      const cardAmt = pm === 'mixto' ? Number(s.paymentDetails?.card || 0) : (pm.includes('tarjeta') || pm.includes('pos') ? totalAmt : 0);
+      if (transferAmt > 0) {
         deliveriesAndVouchers.push({
           concept: String(s.customer || 'Cliente').slice(0, 28),
           document: `Transferencia · ${s.correlative || ''}`.trim(),
-          bankOrExpense: amt,
+          bankOrExpense: transferAmt,
           income: 0,
-          distribution: amt,
+          distribution: transferAmt,
           date: todayDisplay,
         });
-      } else if (pm.includes('tarjeta') || pm.includes('pos')) {
+      }
+      if (cardAmt > 0) {
         deliveriesAndVouchers.push({
           concept: `doc ${s.correlative || ''} - ${String(s.customer || 'Cliente').slice(0, 16)}`,
           document: `POS Tarjeta`,
           bankOrExpense: 0,
           income: 0,
-          distribution: amt,
+          distribution: cardAmt,
           date: todayDisplay,
         });
       }
@@ -7493,7 +8419,7 @@ export default function BillingPage() {
                 <SelectValue placeholder="Seleccionar..." />
               </SelectTrigger>
               <SelectContent className="rounded-xl dark:bg-[#0a0a14] dark:border-white/10">
-                {availableStations.map((station: any) => (
+                {filteredAvailableStations.map((station: any) => (
                   <SelectItem key={station.id} value={station.id} className="text-xs">
                     {station.name} ({station.warehouse_name})
                   </SelectItem>
@@ -8040,11 +8966,13 @@ export default function BillingPage() {
                     customer={selectedCustomer}
                     customerId={selectedCustomer?.id || null}
                     customerName={selectedCustomer?.name || customerName || ''}
+                    branchId={!canSeeAllBranches ? (userAssignedBranchId || activeBranchId) : null}
                     onAddToCart={handleAddToCartFromHistory}
                   />
                   <CustomerHistoryDialog
                     customerId={selectedCustomer?.id || null}
                     customerName={selectedCustomer?.name || customerName || ''}
+                    branchId={!canSeeAllBranches ? (userAssignedBranchId || activeBranchId) : null}
                     onAddToCart={handleAddToCartFromHistory}
                     onAddMultipleToCart={handleAddMultipleToCartFromHistory}
                   />
@@ -9646,6 +10574,7 @@ export default function BillingPage() {
                                  <CustomerQuickDrawer
                                     customerId={adjustmentForm.customerId}
                                     customerName={adjustmentForm.customerName}
+                                    branchId={!canSeeAllBranches ? (userAssignedBranchId || activeBranchId) : null}
                                     compact
                                     buttonLabel="Ficha"
                                     onAddToCart={handleAddToCartFromHistory}
@@ -9653,6 +10582,7 @@ export default function BillingPage() {
                   <CustomerHistoryDialog 
                                    customerId={adjustmentForm.customerId} 
                                    customerName={adjustmentForm.customerName} 
+                                   branchId={!canSeeAllBranches ? (userAssignedBranchId || activeBranchId) : null}
                                    onAddToCart={handleAddToCartFromHistory}
                                    onAddMultipleToCart={handleAddMultipleToCartFromHistory}
                                  />
@@ -10705,11 +11635,15 @@ export default function BillingPage() {
                         if (!selectedSaleDetails) return;
                         try {
                           const branding = await loadPrintBranding('billing');
+                          const isVoidedDoc = String(selectedSaleDetails.status || '').toUpperCase() === 'CANCELADA';
                           const html = buildInvoiceDocumentHtml({
                             branding,
                             paperSize: 'letter',
-                            correlative: selectedSaleDetails.correlative || 'N/A',
+                            correlative: isVoidedDoc
+                              ? `${selectedSaleDetails.correlative || 'N/A'} [ANULADA]`
+                              : selectedSaleDetails.correlative || 'N/A',
                             docType: selectedSaleDetails.docType || 'CF',
+                            codigoGeneracion: selectedSaleDetails.codigoGeneracion || undefined,
                             customerName: selectedSaleDetails.customer || 'Consumidor Final',
                             customerNit: selectedSaleDetails.customerNit,
                             customerNrc: selectedSaleDetails.customerNrc,
@@ -11825,7 +12759,11 @@ export default function BillingPage() {
                           <FileText size={12} /> Auxiliar Detallado
                         </Button>
                         <Badge variant="outline" className="border-indigo-500/30 text-indigo-400 bg-indigo-500/10 font-bold text-xs px-3 py-1">
-                          Pendientes: {salesAll?.filter(s => s.paymentMethod === 'Credito' && s.status === 'PENDIENTE').length || 0}
+                          Pendientes: {salesAll?.filter(s => {
+                            if (s.status !== 'PENDIENTE') return false;
+                            const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                            return pm.includes('credito') || (pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0);
+                          }).length || 0}
                         </Badge>
                       </div>
                     </div>
@@ -11877,18 +12815,24 @@ export default function BillingPage() {
 
                       {/* Resumen rápido de clientes con saldo (ordenados de deuda más antigua a más nueva) */}
                       {!creditSearchTerm.trim() && (() => {
-                        const creditOpen = (salesAll || []).filter((s: any) => s.paymentMethod === 'Credito' && s.status === 'PENDIENTE');
+                        const creditOpen = (salesAll || []).filter((s: any) => {
+                          if (s.status !== 'PENDIENTE') return false;
+                          const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                          return pm.includes('credito') || (pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0);
+                        });
                         const byClient = new Map<string, { name: string; balance: number; count: number; oldestMs: number; hasOverdue: boolean; maxDaysOverdue: number }>();
                         creditOpen.forEach((s: any) => {
                           const name = String(s.customer || 'Cliente').trim();
                           const key = name.toLowerCase();
+                          const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                          const principal = pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0 ? Number(s.paymentDetails.credit) : Number(s.total || 0);
                           const ab = (journalPayments || [])
                             .filter((j: any) => {
                               const d = String(j.description || '');
                               return !d.toUpperCase().includes('CIERRE DIARIO DE CAJA') && d.includes(`[${s.correlative}]`);
                             })
                             .reduce((sum: number, j: any) => sum + (parseFloat(j.amount) || 0), 0);
-                          const bal = Math.max(0, Number(s.total || 0) - ab);
+                          const bal = Math.max(0, principal - ab);
                           if (bal <= 0.01) return;
                           const custObj = (customers || []).find((c: any) => String(c.name || '').trim().toLowerCase() === key);
                           const saleMs = new Date(s.timestamp || Date.now()).getTime();
@@ -11961,21 +12905,26 @@ export default function BillingPage() {
                         return (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                             {matchedClients.map((c: any) => {
-                              const clientCreditSales = (salesAll || []).filter(
-                                (s: any) =>
-                                  s.paymentMethod === 'Credito' &&
-                                  s.status === 'PENDIENTE' &&
+                              const clientCreditSales = (salesAll || []).filter((s: any) => {
+                                if (s.status !== 'PENDIENTE') return false;
+                                const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                                const isCred = pm.includes('credito') || (pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0);
+                                return (
+                                  isCred &&
                                   (s.customerId === c.id ||
                                     String(s.customer || '').trim().toLowerCase() === String(c.name || '').trim().toLowerCase())
-                              );
+                                );
+                              });
                               const usedBalance = clientCreditSales.reduce((acc: number, s: any) => {
+                                const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                                const principal = pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0 ? Number(s.paymentDetails.credit) : Number(s.total || 0);
                                 const ab = (journalPayments || [])
                                   .filter((j: any) => {
                                     const d = String(j.description || '');
                                     return !d.toUpperCase().includes('CIERRE DIARIO DE CAJA') && d.includes(`[${s.correlative}]`);
                                   })
                                   .reduce((sum: number, j: any) => sum + (parseFloat(j.amount) || 0), 0);
-                                return acc + Math.max(0, Number(s.total || 0) - ab);
+                                return acc + Math.max(0, principal - ab);
                               }, 0);
                               const limit = Number(c.credit_limit || 0);
                               const pct = limit > 0 ? Math.min(100, Math.round((usedBalance / limit) * 100)) : usedBalance > 0 ? 100 : 0;
@@ -12078,7 +13027,9 @@ export default function BillingPage() {
                         <TableBody>
                           {(() => {
                             const filteredCredits = (salesAll || []).filter(s => {
-                              if (s.paymentMethod !== 'Credito' || s.status !== 'PENDIENTE') return false;
+                              if (s.status !== 'PENDIENTE') return false;
+                              const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                              if (!pm.includes('credito') && !(pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0)) return false;
                               const custObj = (customers || []).find(
                                 (c: any) =>
                                   c.id === s.customerId ||
@@ -12114,6 +13065,8 @@ export default function BillingPage() {
                             }
 
                             return filteredCredits.map(s => {
+                              const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                              const creditPrincipal = pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0 ? Number(s.paymentDetails.credit) : Number(s.total || 0);
                               const totalAbonado = (journalPayments || [])
                                 .filter(j => {
                                   const d = String(j.description || '');
@@ -12121,7 +13074,7 @@ export default function BillingPage() {
                                 })
                                 .reduce((sum, j) => sum + (parseFloat(j.amount) || 0), 0);
 
-                              const saldoPendiente = s.total - totalAbonado;
+                              const saldoPendiente = Math.max(0, Number((creditPrincipal - totalAbonado).toFixed(2)));
 
                               return (
                                 <TableRow key={s.id} className="hover:bg-accent border-b border-border">
@@ -12494,15 +13447,25 @@ export default function BillingPage() {
           </DialogHeader>
           <div className="space-y-5 py-3 min-w-0 w-full">
             <div className="bg-slate-900 rounded-2xl p-5 sm:p-6 text-white flex justify-between items-center gap-3 min-w-0">
-               <div className="min-w-0"><p className="text-[10px] font-black uppercase opacity-60">Monto Total</p><p className="text-2xl sm:text-3xl font-black text-blue-400 truncate">${totalCart.toFixed(2)}</p></div>
+               <div className="min-w-0">
+                 <p className="text-[10px] font-black uppercase opacity-60">
+                   {ivaRetention1 > 0 ? 'Neto a Cobrar (Menos Ret. 1% IVA)' : 'Monto Total'}
+                 </p>
+                 <p className="text-2xl sm:text-3xl font-black text-blue-400 truncate">${netPayableTotal.toFixed(2)}</p>
+                 {ivaRetention1 > 0 && (
+                   <p className="text-[10px] text-slate-300 font-mono mt-0.5">
+                     Bruto: ${totalCart.toFixed(2)} · Ret. 1%: -${ivaRetention1.toFixed(2)}
+                   </p>
+                 )}
+               </div>
                <div className="h-11 w-11 sm:h-12 sm:w-12 bg-white/10 rounded-2xl flex items-center justify-center shrink-0"><Calculator size={22} /></div>
             </div>
 
             {paymentMethod === 'Efectivo' ? (
               <div className="space-y-3 min-w-0">
                 <div className="grid grid-cols-3 gap-1.5">
-                  <Button type="button" variant="outline" size="sm" onClick={() => setCashReceived(totalCart.toFixed(2))} className="text-[11px] font-black bg-emerald-500/10 text-emerald-600 border-emerald-500/30 truncate">
-                    Exacto (${totalCart.toFixed(2)})
+                  <Button type="button" variant="outline" size="sm" onClick={() => setCashReceived(netPayableTotal.toFixed(2))} className="text-[11px] font-black bg-emerald-500/10 text-emerald-600 border-emerald-500/30 truncate">
+                    Exacto (${netPayableTotal.toFixed(2)})
                   </Button>
                   <Button type="button" variant="outline" size="sm" onClick={() => setCashReceived('5.00')} className="text-[11px] font-bold">$5.00</Button>
                   <Button type="button" variant="outline" size="sm" onClick={() => setCashReceived('10.00')} className="text-[11px] font-bold">$10.00</Button>
@@ -12527,19 +13490,19 @@ export default function BillingPage() {
                 <div className="p-3 bg-muted/50 dark:bg-muted/20 rounded-2xl border flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <div className="min-w-0">
                     <p className="text-[10px] uppercase font-black text-muted-foreground">Total Asignado</p>
-                    <p className="text-lg font-black text-foreground font-mono">${splitTotal.toFixed(2)} <span className="text-xs text-muted-foreground font-normal">/ ${totalCart.toFixed(2)}</span></p>
+                    <p className="text-lg font-black text-foreground font-mono">${splitTotal.toFixed(2)} <span className="text-xs text-muted-foreground font-normal">/ ${netPayableTotal.toFixed(2)}</span></p>
                   </div>
-                  {Math.abs(splitTotal - totalCart) < 0.01 ? (
+                  {Math.abs(splitTotal - netPayableTotal) < 0.01 ? (
                     <Badge className="bg-emerald-500/20 text-emerald-500 border-0 text-[10px] font-black py-1 px-2.5 rounded-full shrink-0">
                       <CheckCircle2 size={12} className="mr-1 inline" /> Cuadre Exacto
                     </Badge>
-                  ) : splitTotal < totalCart ? (
+                  ) : splitTotal < netPayableTotal ? (
                     <Badge className="bg-amber-500/20 text-amber-500 border-0 text-[10px] font-black py-1 px-2.5 rounded-full shrink-0">
-                      Faltan ${(totalCart - splitTotal).toFixed(2)}
+                      Faltan ${(netPayableTotal - splitTotal).toFixed(2)}
                     </Badge>
                   ) : (
                     <Badge className="bg-rose-500/20 text-rose-500 border-0 text-[10px] font-black py-1 px-2.5 rounded-full shrink-0">
-                      Excede ${(splitTotal - totalCart).toFixed(2)}
+                      Excede ${(splitTotal - netPayableTotal).toFixed(2)}
                     </Badge>
                   )}
                 </div>
@@ -13362,9 +14325,11 @@ export default function BillingPage() {
       {/* DIALOG EJECUTIVO DE PAGOS Y ABONOS (MULTI-FACTURA POR CLIENTE) */}
       <Dialog open={selectedSaleForAbono !== null} onOpenChange={(open) => !open && setSelectedSaleForAbono(null)}>
         {selectedSaleForAbono && (() => {
-          const allPendingCreditSales = (salesAll || []).filter(
-            s => s.paymentMethod === 'Credito' && s.status === 'PENDIENTE'
-          );
+          const allPendingCreditSales = (salesAll || []).filter(s => {
+            if (s.status !== 'PENDIENTE') return false;
+            const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+            return pm.includes('credito') || (pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0);
+          });
           const uniqueCreditCustomers = Array.from(
             new Set(allPendingCreditSales.map(s => s.customer || 'Cliente'))
           ).sort();
@@ -13373,13 +14338,15 @@ export default function BillingPage() {
           const customerInvoices = allPendingCreditSales
             .filter(s => (s.customer || '') === activeCustomerName)
             .map(s => {
+              const pm = String(s.paymentMethod || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+              const principal = pm === 'mixto' && Number(s.paymentDetails?.credit || 0) > 0 ? Number(s.paymentDetails.credit) : Number(s.total || 0);
               const paid = (journalPayments || [])
                 .filter(j => {
                   const d = String(j.description || '');
                   return !d.toUpperCase().includes('CIERRE DIARIO DE CAJA') && d.includes(`[${s.correlative}]`);
                 })
                 .reduce((sum, j) => sum + (parseFloat(j.amount) || 0), 0);
-              const balance = Math.max(0, Number((s.total - paid).toFixed(2)));
+              const balance = Math.max(0, Number((principal - paid).toFixed(2)));
               const daysOld = s.timestamp
                 ? Math.max(0, Math.floor((Date.now() - new Date(s.timestamp).getTime()) / 86400000))
                 : 0;

@@ -43,6 +43,7 @@ interface CustomerQuickDrawerProps {
   customer?: any | null;
   customerId?: string | null;
   customerName?: string;
+  branchId?: string | null;
   onAddToCart?: (item: { sku: string; name: string; price: number; quantity: number }) => void;
   buttonLabel?: string;
   compact?: boolean;
@@ -52,6 +53,7 @@ export function CustomerQuickDrawer({
   customer,
   customerId,
   customerName,
+  branchId,
   onAddToCart,
   buttonLabel = 'Ficha Cliente',
   compact = false,
@@ -96,15 +98,16 @@ export function CustomerQuickDrawer({
       const targetId = custObj?.id || effectiveId;
       const targetName = String(custObj?.name || effectiveName || '').trim();
 
-      // 2. Consultar en paralelo ventas, cotizaciones, deuda CXC y promesas de pago
+      // 2. Consultar en paralelo ventas, cotizaciones, deuda CXC y promesas de pago (sin interpolar comas en .or())
       let salesQuery = supabase
         .from('sales')
-        .select('id, correlative, total, status, payment_method, created_at')
+        .select('id, correlative, total, status, payment_method, created_at, branch_id')
         .order('created_at', { ascending: false })
-        .limit(40);
-      if (targetId && targetName) {
-        salesQuery = salesQuery.or(`customer_id.eq.${targetId},customer_name.ilike.%${targetName}%`);
-      } else if (targetId) {
+        .limit(200);
+      if (branchId) {
+        salesQuery = salesQuery.eq('branch_id', branchId);
+      }
+      if (targetId) {
         salesQuery = salesQuery.eq('customer_id', targetId);
       } else if (targetName) {
         salesQuery = salesQuery.ilike('customer_name', `%${targetName}%`);
@@ -114,16 +117,14 @@ export function CustomerQuickDrawer({
         .from('quotations')
         .select('*')
         .order('created_at', { ascending: false })
-        .limit(20);
-      if (targetId && targetName) {
-        quotesQuery = quotesQuery.or(`customer_id.eq.${targetId},customer_name.ilike.%${targetName}%`);
-      } else if (targetId) {
+        .limit(40);
+      if (targetId) {
         quotesQuery = quotesQuery.eq('customer_id', targetId);
       } else if (targetName) {
         quotesQuery = quotesQuery.ilike('customer_name', `%${targetName}%`);
       }
 
-      const [salesRes, quotesRes, debtRes, followRes] = await Promise.all([
+      const [salesResInit, quotesResInit, debtRes, followRes] = await Promise.all([
         salesQuery.then((r) => r.data || [], () => []),
         quotesQuery.then((r) => r.data || [], () => []),
         targetName || targetId
@@ -140,19 +141,42 @@ export function CustomerQuickDrawer({
           .then((r) => r.data?.value, () => null),
       ]);
 
-      // Filtrar ventas activas (no anuladas)
-      const validSales = (salesRes || []).filter(
-        (s: any) => !String(s.status || '').toUpperCase().includes('ANUL')
-      );
+      let salesRes = salesResInit;
+      if (salesRes.length === 0 && targetId && targetName) {
+        let fbSales = supabase
+          .from('sales')
+          .select('id, correlative, total, status, payment_method, created_at, branch_id')
+          .ilike('customer_name', targetName)
+          .order('created_at', { ascending: false })
+          .limit(200);
+        if (branchId) fbSales = fbSales.eq('branch_id', branchId);
+        salesRes = await fbSales.then((r) => r.data || [], () => []);
+      }
+
+      let quotesRes = quotesResInit;
+      if (quotesRes.length === 0 && targetId && targetName) {
+        quotesRes = await supabase
+          .from('quotations')
+          .select('*')
+          .ilike('customer_name', targetName)
+          .order('created_at', { ascending: false })
+          .limit(40)
+          .then((r) => r.data || [], () => []);
+      }
+
+      // Filtrar ventas activas (excluir anuladas, canceladas y pre-facturas sin cobrar)
+      const validSales = (salesRes || []).filter((s: any) => {
+        const st = String(s.status || '').toUpperCase();
+        return st !== 'CANCELADA' && !st.includes('ANUL') && st !== 'PENDIENTE_COBRO';
+      });
       setOrderCount(validSales.length);
       setLastSaleDate(validSales[0]?.created_at || null);
       setTotalLifetime(validSales.reduce((acc: number, s: any) => acc + Number(s.total || 0), 0));
 
-      const openCredit = validSales.filter(
-        (s: any) =>
-          String(s.status || '').toUpperCase() === 'PENDIENTE' &&
-          String(s.payment_method || '').toLowerCase().includes('cred')
-      );
+      const openCredit = validSales.filter((s: any) => {
+        const pm = String(s.payment_method || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        return String(s.status || '').toUpperCase() === 'PENDIENTE' && (pm.includes('cred') || pm === 'mixto');
+      });
       setPendingSales(openCredit);
 
       // Cotizaciones abiertas
