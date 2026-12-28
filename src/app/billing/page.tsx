@@ -278,10 +278,16 @@ export default function BillingPage() {
 
   const { activeTab, setActiveTab } = useTabs(config, billingTabs, 'facturacion');
 
+  const [pendingUrlAddSku, setPendingUrlAddSku] = useState<string | null>(null);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const rawTab = (params.get('tab') || '').toLowerCase().trim();
+    const rawAddSku = (params.get('addSku') || '').trim();
+    if (rawAddSku) {
+      setPendingUrlAddSku(rawAddSku);
+    }
     if (!rawTab) return;
     const normalized =
       rawTab === 'cotizaciones'
@@ -440,10 +446,15 @@ export default function BillingPage() {
       const combinedSellerMeta = { ...localSellerMeta, ...remoteSellerMeta };
 
       // Cola exclusiva de Caja POS: solo LISTA_PARA_CAJA (o registros legados PENDIENTE/EN_ESPERA sin estado_comercial)
+      // Excluye SIEMPRE cotizaciones ya facturadas, convertidas, canceladas, perdidas o vencidas
+      const closedStates = new Set(['FACTURADA', 'CONVERTIDA', 'CANCELADA', 'PERDIDA', 'VENCIDA', 'COMPLETADA']);
       const normalizedQuotes = (quotesData || [])
         .filter((q: any) => {
-          const estadoCom = String(q.estado_comercial || '').toUpperCase();
-          const st = String(q.status || '').toUpperCase();
+          const estadoCom = String(q.estado_comercial || '').toUpperCase().trim();
+          const st = String(q.status || '').toUpperCase().trim();
+          if (closedStates.has(st) || closedStates.has(estadoCom)) {
+            return false;
+          }
           if (estadoCom) {
             return estadoCom === 'LISTA_PARA_CAJA';
           }
@@ -1255,7 +1266,12 @@ export default function BillingPage() {
         },
       };
       setAdjustmentDteMetaMap(nextMeta);
-      await supabase.from('system_config').upsert({ key: ADJUSTMENT_DTE_META_KEY, value: nextMeta });
+      const { error: metaUpsertErr } = await supabase
+        .from('system_config')
+        .upsert({ key: ADJUSTMENT_DTE_META_KEY, value: nextMeta }, { onConflict: 'key' });
+      if (metaUpsertErr) {
+        console.warn('No se pudo guardar metadata de correo de nota:', metaUpsertErr.message);
+      }
       await loadAdjustmentsHistory();
 
       toast({
@@ -1337,14 +1353,14 @@ export default function BillingPage() {
           const currPays: any[] = Array.isArray(cxcCfg?.value) ? cxcCfg.value : [];
           const filtered = currPays.filter((p: any) => p.reference !== annullingAdjustmentNote.docCode && p.id !== `${annullingAdjustmentNote.docCode}-CXC`);
           if (filtered.length !== currPays.length) {
-            await supabase.from('system_config').upsert({ key: 'cxc_payments_registry', value: filtered });
+            await supabase.from('system_config').upsert({ key: 'cxc_payments_registry', value: filtered }, { onConflict: 'key' });
           }
         } else {
           const { data: manCfg } = await supabase.from('system_config').select('value').eq('key', 'cxc_manual_records').maybeSingle();
           const currMan: any[] = Array.isArray(manCfg?.value) ? manCfg.value : [];
           const filtered = currMan.filter((r: any) => r.correlative !== annullingAdjustmentNote.docCode && r.id !== `ND-${annullingAdjustmentNote.id}`);
           if (filtered.length !== currMan.length) {
-            await supabase.from('system_config').upsert({ key: 'cxc_manual_records', value: filtered });
+            await supabase.from('system_config').upsert({ key: 'cxc_manual_records', value: filtered }, { onConflict: 'key' });
           }
         }
       } catch (cxcErr) {
@@ -1363,7 +1379,7 @@ export default function BillingPage() {
         },
       };
       setAdjustmentDteMetaMap(nextMeta);
-      await supabase.from('system_config').upsert({ key: ADJUSTMENT_DTE_META_KEY, value: nextMeta });
+      await supabase.from('system_config').upsert({ key: ADJUSTMENT_DTE_META_KEY, value: nextMeta }, { onConflict: 'key' });
 
       await logAuditEvent({
         module: 'FACTURACION',
@@ -1590,8 +1606,8 @@ export default function BillingPage() {
           origen_nombre: originName,
           destino_id: qtDestWh,
           destino_nombre: destName,
-          tipo: 'SOLICITUD_TIENDA',
-          estado: 'PENDIENTE',
+          tipo: 'INTERNO',
+          estado: 'SOLICITADO',
           solicitado_por: user?.email || 'Caja POS',
           observaciones: cleanNote,
           total_items: qtyNum,
@@ -3135,34 +3151,40 @@ export default function BillingPage() {
   };
 
   const handleOpenEmailSimulatorForSale = async (sale: any) => {
+    if (!sale) return;
     try {
       const activeCatalog = masterCatalog.length > 0 ? masterCatalog : inventory;
-      let saleItems = sale.items || [];
-      if (!saleItems || saleItems.length === 0) {
-        const { data: itemsData } = await supabase
-          .from('sales_items')
-          .select('*')
-          .eq('sale_id', sale.id);
-        const rawItems = itemsData || [];
-        const catalogLookup = await resolveCatalogItemNames(rawItems, activeCatalog);
-        saleItems = rawItems.map((item: any) => {
-          const skuKey = String(item.sku || '').trim().toUpperCase();
-          const resolvedName =
-            catalogLookup.get(skuKey) ||
-            item.product_name ||
-            item.description ||
-            (item.name && item.name !== 'Producto Facturado' && item.name !== 'Producto General' ? item.name : '') ||
-            item.sku ||
-            'Ítem facturado';
-          return {
-            sku: item.sku || 'ITEM',
-            name: resolvedName,
-            quantity: Number(item.quantity) || 1,
-            price: parseFloat(item.price) || 0
-          };
-        });
-      } else {
-        const catalogLookup = await resolveCatalogItemNames(saleItems, activeCatalog);
+      let saleItems = Array.isArray(sale.items) ? sale.items : [];
+      if (saleItems.length === 0 && sale.id) {
+        try {
+          const { data: itemsData } = await supabase
+            .from('sales_items')
+            .select('*')
+            .eq('sale_id', sale.id);
+          const rawItems = itemsData || [];
+          const catalogLookup = await resolveCatalogItemNames(rawItems, activeCatalog).catch(() => new Map<string, string>());
+          saleItems = rawItems.map((item: any) => {
+            const skuKey = String(item.sku || '').trim().toUpperCase();
+            const resolvedName =
+              catalogLookup.get(skuKey) ||
+              item.product_name ||
+              item.description ||
+              (item.name && item.name !== 'Producto Facturado' && item.name !== 'Producto General' ? item.name : '') ||
+              item.sku ||
+              'Ítem facturado';
+            return {
+              sku: item.sku || 'ITEM',
+              name: resolvedName,
+              quantity: Number(item.quantity) || 1,
+              price: parseFloat(item.price) || 0
+            };
+          });
+        } catch (itemsErr) {
+          console.warn('No se pudieron cargar líneas de sales_items para correo DTE:', itemsErr);
+          saleItems = [];
+        }
+      } else if (saleItems.length > 0) {
+        const catalogLookup = await resolveCatalogItemNames(saleItems, activeCatalog).catch(() => new Map<string, string>());
         saleItems = saleItems.map((item: any) => {
           const skuKey = String(item.sku || '').trim().toUpperCase();
           return {
@@ -3202,8 +3224,13 @@ export default function BillingPage() {
         items: saleItems
       });
       setIsEmailSimOpen(true);
-    } catch (e) {
+    } catch (e: any) {
       console.error('Error preparando correo DTE:', e);
+      toast({
+        variant: 'destructive',
+        title: 'No se pudo abrir el envío DTE',
+        description: e?.message || 'Ocurrió un error preparando el documento para correo.',
+      });
     }
   };
 
@@ -4587,6 +4614,29 @@ export default function BillingPage() {
     });
   };
 
+  // Autocompletar producto en carrito POS cuando se llega desde Dashboard (/billing?addSku=SKU)
+  useEffect(() => {
+    if (!pendingUrlAddSku || activeTab !== 'facturacion') return;
+    const skuTarget = pendingUrlAddSku.trim().toUpperCase();
+    const pool = inventory.length > 0 ? inventory : masterCatalog;
+    if (!pool || pool.length === 0) return;
+
+    const matched = pool.find((p: any) => String(p.sku || '').trim().toUpperCase() === skuTarget);
+    if (matched) {
+      addToCart(matched);
+      toast({
+        title: 'Producto agregado a Facturación',
+        description: `[${matched.sku}] ${matched.name} listo en el carrito.`,
+      });
+      setPendingUrlAddSku(null);
+      if (typeof window !== 'undefined') {
+        const u = new URL(window.location.href);
+        u.searchParams.delete('addSku');
+        window.history.replaceState({}, '', u.pathname + u.search);
+      }
+    }
+  }, [pendingUrlAddSku, activeTab, inventory, masterCatalog]);
+
   const updateCartFraction = (id: string, fractionValue: string) => {
     setCart(prev => prev.map(item => {
       if (item.id !== id) return item;
@@ -5515,22 +5565,41 @@ export default function BillingPage() {
         }
       }
 
-      // Marcar cotización / pre-factura como FACTURADA con traza CRM unificada
+      // Marcar cotización / pre-factura como FACTURADA con traza CRM unificada (actualizando status y estado_comercial)
       if (selectedQuoteId) {
+        const invoicedQuoteId = selectedQuoteId;
+        let markedByApi = false;
         try {
-          await callQuoteActionApi({
+          const apiRes = await callQuoteActionApi({
             action: 'MARK_INVOICED',
-            quoteId: selectedQuoteId,
+            quoteId: invoicedQuoteId,
             converted_invoice_id: correlative,
           });
+          markedByApi = Boolean((apiRes as any)?.ok !== false);
+        } catch {
+          markedByApi = false;
+        }
+        // Asegurar persistencia real en ambos campos (status + estado_comercial) incluso si el endpoint CRM falló o no actualizó estado_comercial
+        try {
+          const { error: updBothErr } = await supabase
+            .from('quotations')
+            .update({ status: 'FACTURADA', estado_comercial: 'FACTURADA' })
+            .eq('id', invoicedQuoteId);
+          if (updBothErr && !markedByApi) {
+            await supabase
+              .from('quotations')
+              .update({ status: 'FACTURADA' })
+              .eq('id', invoicedQuoteId);
+          }
         } catch {
           await supabase
             .from('quotations')
             .update({ status: 'FACTURADA' })
-            .eq('id', selectedQuoteId);
+            .eq('id', invoicedQuoteId);
         }
+        setQuotationsList((prev) => prev.filter((q) => q.id !== invoicedQuoteId));
         setSelectedQuoteId(null);
-        fetchQuotations();
+        await fetchQuotations();
       }
 
       // Envío DTE unificado (PDF + JSON) — ahorra cuota omitiendo CF sin correo del cliente
@@ -6073,7 +6142,7 @@ export default function BillingPage() {
             await supabase.from('system_config').upsert({
               key: 'cxc_payments_registry',
               value: [...currPays, ncAbono],
-            });
+            }, { onConflict: 'key' });
           } catch (cxcErr) {
             console.warn('Error aplicando Nota de Crédito a CXC:', cxcErr);
           }
@@ -6121,7 +6190,7 @@ export default function BillingPage() {
             await supabase.from('system_config').upsert({
               key: 'cxc_manual_records',
               value: [ndCharge, ...currMan],
-            });
+            }, { onConflict: 'key' });
           } catch (ndErr) {
             console.warn('Error registrando cargo de Nota de Débito en CXC:', ndErr);
           }
@@ -6223,7 +6292,7 @@ export default function BillingPage() {
           },
         };
         setAdjustmentDteMetaMap(nextMeta);
-        await supabase.from('system_config').upsert({ key: ADJUSTMENT_DTE_META_KEY, value: nextMeta });
+        await supabase.from('system_config').upsert({ key: ADJUSTMENT_DTE_META_KEY, value: nextMeta }, { onConflict: 'key' });
       } catch (metaErr) {
         console.warn('No se pudo guardar metadata DTE de nota:', metaErr);
       }
@@ -8016,7 +8085,7 @@ export default function BillingPage() {
                       <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-wider block">
                         Método de Pago
                       </Label>
-                      <div className="grid grid-cols-3 gap-1.5">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                         {['Efectivo', 'Tarjeta', 'Transferencia', 'Cheque', 'Mixto'].map(method => (
                           <button
                             key={method}
@@ -11816,6 +11885,15 @@ export default function BillingPage() {
 
           <TabsContent value="cotizacion" className="space-y-6 outline-none">
             <QuotationsTab
+              initialAddSku={activeTab === 'cotizacion' ? pendingUrlAddSku : null}
+              onConsumedInitialAddSku={() => {
+                setPendingUrlAddSku(null);
+                if (typeof window !== 'undefined') {
+                  const u = new URL(window.location.href);
+                  u.searchParams.delete('addSku');
+                  window.history.replaceState({}, '', u.pathname + u.search);
+                }
+              }}
               onQuotationSaved={fetchQuotations}
               onLoadQuoteToCart={async (quote) => {
                 const ok = await loadQuotationToCart(quote);
@@ -12016,21 +12094,21 @@ export default function BillingPage() {
 
       {/* CHECKOUT DIALOG */}
       <Dialog open={isCheckoutOpen} onOpenChange={setIsCheckoutOpen}>
-        <DialogContent className="rounded-2xl max-w-md p-6 bg-card border shadow-2xl">
-          <DialogHeader>
-            <DialogTitle className="text-2xl font-black">Confirmar Venta</DialogTitle>
-            <DialogDescription>El DTE será notificado al cliente vía correo.</DialogDescription>
+        <DialogContent className="rounded-2xl w-[calc(100vw-1.5rem)] max-w-md p-5 sm:p-6 bg-card border shadow-2xl overflow-hidden">
+          <DialogHeader className="min-w-0">
+            <DialogTitle className="text-xl sm:text-2xl font-black">Confirmar Venta</DialogTitle>
+            <DialogDescription className="text-xs sm:text-sm">El DTE será notificado al cliente vía correo.</DialogDescription>
           </DialogHeader>
-          <div className="space-y-6 py-4">
-            <div className="bg-slate-900 rounded-2xl p-6 text-white flex justify-between items-center">
-               <div><p className="text-[10px] font-black uppercase opacity-60">Monto Total</p><p className="text-3xl font-black text-blue-400">${totalCart.toFixed(2)}</p></div>
-               <div className="h-12 w-12 bg-white/10 rounded-2xl flex items-center justify-center"><Calculator size={24} /></div>
+          <div className="space-y-5 py-3 min-w-0 w-full">
+            <div className="bg-slate-900 rounded-2xl p-5 sm:p-6 text-white flex justify-between items-center gap-3 min-w-0">
+               <div className="min-w-0"><p className="text-[10px] font-black uppercase opacity-60">Monto Total</p><p className="text-2xl sm:text-3xl font-black text-blue-400 truncate">${totalCart.toFixed(2)}</p></div>
+               <div className="h-11 w-11 sm:h-12 sm:w-12 bg-white/10 rounded-2xl flex items-center justify-center shrink-0"><Calculator size={22} /></div>
             </div>
 
             {paymentMethod === 'Efectivo' ? (
-              <div className="space-y-3">
+              <div className="space-y-3 min-w-0">
                 <div className="grid grid-cols-3 gap-1.5">
-                  <Button type="button" variant="outline" size="sm" onClick={() => setCashReceived(totalCart.toFixed(2))} className="text-[11px] font-black bg-emerald-500/10 text-emerald-600 border-emerald-500/30">
+                  <Button type="button" variant="outline" size="sm" onClick={() => setCashReceived(totalCart.toFixed(2))} className="text-[11px] font-black bg-emerald-500/10 text-emerald-600 border-emerald-500/30 truncate">
                     Exacto (${totalCart.toFixed(2)})
                   </Button>
                   <Button type="button" variant="outline" size="sm" onClick={() => setCashReceived('5.00')} className="text-[11px] font-bold">$5.00</Button>
@@ -12040,42 +12118,42 @@ export default function BillingPage() {
                   <Button type="button" variant="outline" size="sm" onClick={() => setCashReceived('100.00')} className="text-[11px] font-bold">$100.00</Button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+                  <div className="space-y-2 min-w-0">
                     <Label className="text-[10px] font-black uppercase text-muted-foreground">Efectivo Recibido</Label>
-                    <Input type="number" placeholder="0.00" value={cashReceived} onChange={e => setCashReceived(e.target.value)} className="h-12 text-lg font-bold rounded-xl" />
+                    <Input type="number" placeholder="0.00" value={cashReceived} onChange={e => setCashReceived(e.target.value)} className="h-12 text-lg font-bold rounded-xl w-full" />
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-2 min-w-0">
                     <Label className="text-[10px] font-black uppercase text-muted-foreground">Cambio</Label>
                     <div className="h-12 flex items-center px-4 bg-emerald-500/10 text-emerald-600 rounded-xl font-black text-lg">${changeDue.toFixed(2)}</div>
                   </div>
                 </div>
               </div>
             ) : paymentMethod === 'Mixto' ? (
-              <div className="space-y-3">
-                <div className="p-3 bg-muted/50 dark:bg-muted/20 rounded-2xl border flex items-center justify-between">
-                  <div>
+              <div className="space-y-3 min-w-0">
+                <div className="p-3 bg-muted/50 dark:bg-muted/20 rounded-2xl border flex flex-wrap items-center justify-between gap-2 min-w-0">
+                  <div className="min-w-0">
                     <p className="text-[10px] uppercase font-black text-muted-foreground">Total Asignado</p>
                     <p className="text-lg font-black text-foreground font-mono">${splitTotal.toFixed(2)} <span className="text-xs text-muted-foreground font-normal">/ ${totalCart.toFixed(2)}</span></p>
                   </div>
                   {Math.abs(splitTotal - totalCart) < 0.01 ? (
-                    <Badge className="bg-emerald-500/20 text-emerald-500 border-0 text-[10px] font-black py-1 px-2.5 rounded-full">
+                    <Badge className="bg-emerald-500/20 text-emerald-500 border-0 text-[10px] font-black py-1 px-2.5 rounded-full shrink-0">
                       <CheckCircle2 size={12} className="mr-1 inline" /> Cuadre Exacto
                     </Badge>
                   ) : splitTotal < totalCart ? (
-                    <Badge className="bg-amber-500/20 text-amber-500 border-0 text-[10px] font-black py-1 px-2.5 rounded-full">
+                    <Badge className="bg-amber-500/20 text-amber-500 border-0 text-[10px] font-black py-1 px-2.5 rounded-full shrink-0">
                       Faltan ${(totalCart - splitTotal).toFixed(2)}
                     </Badge>
                   ) : (
-                    <Badge className="bg-rose-500/20 text-rose-500 border-0 text-[10px] font-black py-1 px-2.5 rounded-full">
+                    <Badge className="bg-rose-500/20 text-rose-500 border-0 text-[10px] font-black py-1 px-2.5 rounded-full shrink-0">
                       Excede ${(splitTotal - totalCart).toFixed(2)}
                     </Badge>
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
-                  <div className="space-y-1">
-                    <div className="flex justify-between items-center">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1 min-w-0">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex justify-between items-center gap-1">
                       <Label className="text-[10px] font-black uppercase flex items-center gap-1">
                         <Wallet size={11} className="text-emerald-500" /> Efectivo ($)
                       </Label>
@@ -12083,7 +12161,7 @@ export default function BillingPage() {
                         <button
                           type="button"
                           onClick={() => setSplitAmounts(prev => ({ ...prev, cash: (splitCashVal + splitRemaining).toFixed(2) }))}
-                          className="text-[9px] font-bold text-indigo-500 hover:underline cursor-pointer"
+                          className="text-[9px] font-bold text-indigo-500 hover:underline cursor-pointer shrink-0"
                         >
                           Restante
                         </button>
@@ -12094,12 +12172,12 @@ export default function BillingPage() {
                       placeholder="0.00" 
                       value={splitAmounts.cash} 
                       onChange={e => setSplitAmounts(prev => ({ ...prev, cash: e.target.value }))}
-                      className="h-10 text-sm font-bold rounded-xl"
+                      className="h-10 text-sm font-bold rounded-xl w-full"
                     />
                   </div>
 
-                  <div className="space-y-1">
-                    <div className="flex justify-between items-center">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex justify-between items-center gap-1">
                       <Label className="text-[10px] font-black uppercase flex items-center gap-1">
                         <CardIcon size={11} className="text-blue-500" /> Tarjeta ($)
                       </Label>
@@ -12107,7 +12185,7 @@ export default function BillingPage() {
                         <button
                           type="button"
                           onClick={() => setSplitAmounts(prev => ({ ...prev, card: (splitCardVal + splitRemaining).toFixed(2) }))}
-                          className="text-[9px] font-bold text-indigo-500 hover:underline cursor-pointer"
+                          className="text-[9px] font-bold text-indigo-500 hover:underline cursor-pointer shrink-0"
                         >
                           Restante
                         </button>
@@ -12118,10 +12196,10 @@ export default function BillingPage() {
                       placeholder="0.00" 
                       value={splitAmounts.card} 
                       onChange={e => setSplitAmounts(prev => ({ ...prev, card: e.target.value }))}
-                      className="h-10 text-sm font-bold rounded-xl"
+                      className="h-10 text-sm font-bold rounded-xl w-full"
                     />
                     {splitCardVal > 0 && (
-                      <div className="pt-1 flex items-center gap-1.5">
+                      <div className="pt-1 flex items-center gap-1.5 min-w-0">
                         <Input
                           type="text"
                           inputMode="numeric"
@@ -12129,10 +12207,10 @@ export default function BillingPage() {
                           placeholder="Últimos 4 *"
                           value={cardLast4}
                           onChange={e => setCardLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                          className="h-8 text-xs font-mono font-black tracking-widest rounded-lg border-blue-500/40"
+                          className="h-8 text-xs font-mono font-black tracking-widest rounded-lg border-blue-500/40 min-w-0 flex-1"
                         />
                         <Select value={cardBrand} onValueChange={setCardBrand}>
-                          <SelectTrigger className="h-8 w-28 text-[11px] font-bold rounded-lg">
+                          <SelectTrigger className="h-8 w-24 shrink-0 text-[11px] font-bold rounded-lg">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -12146,8 +12224,8 @@ export default function BillingPage() {
                     )}
                   </div>
 
-                  <div className="space-y-1">
-                    <div className="flex justify-between items-center">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex justify-between items-center gap-1">
                       <Label className="text-[10px] font-black uppercase flex items-center gap-1">
                         <Landmark size={11} className="text-indigo-500" /> Transferencia ($)
                       </Label>
@@ -12155,7 +12233,7 @@ export default function BillingPage() {
                         <button
                           type="button"
                           onClick={() => setSplitAmounts(prev => ({ ...prev, transfer: (splitTransferVal + splitRemaining).toFixed(2) }))}
-                          className="text-[9px] font-bold text-indigo-500 hover:underline cursor-pointer"
+                          className="text-[9px] font-bold text-indigo-500 hover:underline cursor-pointer shrink-0"
                         >
                           Restante
                         </button>
@@ -12166,12 +12244,12 @@ export default function BillingPage() {
                       placeholder="0.00" 
                       value={splitAmounts.transfer} 
                       onChange={e => setSplitAmounts(prev => ({ ...prev, transfer: e.target.value }))}
-                      className="h-10 text-sm font-bold rounded-xl"
+                      className="h-10 text-sm font-bold rounded-xl w-full"
                     />
                     {splitTransferVal > 0 && (
-                      <div className="pt-1">
+                      <div className="pt-1 min-w-0">
                         <Select value={selectedTransferBankId} onValueChange={setSelectedTransferBankId}>
-                          <SelectTrigger className="h-8 text-[11px] font-bold rounded-lg border-indigo-500/40">
+                          <SelectTrigger className="h-8 w-full min-w-0 text-[11px] font-bold rounded-lg border-indigo-500/40">
                             <SelectValue placeholder="Banco destino..." />
                           </SelectTrigger>
                           <SelectContent>
@@ -12186,8 +12264,8 @@ export default function BillingPage() {
                     )}
                   </div>
 
-                  <div className="space-y-1">
-                    <div className="flex justify-between items-center">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex justify-between items-center gap-1">
                       <Label className="text-[10px] font-black uppercase flex items-center gap-1">
                         <Receipt size={11} className="text-purple-500" /> Crédito ($)
                       </Label>
@@ -12195,7 +12273,7 @@ export default function BillingPage() {
                         <button
                           type="button"
                           onClick={() => setSplitAmounts(prev => ({ ...prev, credit: (splitCreditVal + splitRemaining).toFixed(2) }))}
-                          className="text-[9px] font-bold text-indigo-500 hover:underline cursor-pointer"
+                          className="text-[9px] font-bold text-indigo-500 hover:underline cursor-pointer shrink-0"
                         >
                           Restante
                         </button>
@@ -12207,12 +12285,12 @@ export default function BillingPage() {
                       value={splitAmounts.credit} 
                       disabled={creditValidation.disabled}
                       onChange={e => setSplitAmounts(prev => ({ ...prev, credit: e.target.value }))}
-                      className="h-10 text-sm font-bold rounded-xl disabled:opacity-50"
+                      className="h-10 text-sm font-bold rounded-xl disabled:opacity-50 w-full"
                     />
                   </div>
 
-                  <div className="col-span-2 space-y-1">
-                    <div className="flex justify-between items-center">
+                  <div className="sm:col-span-2 space-y-1 min-w-0">
+                    <div className="flex justify-between items-center gap-1">
                       <Label className="text-[10px] font-black uppercase flex items-center gap-1">
                         <FileText size={11} className="text-amber-500" /> Cheque ($)
                       </Label>
@@ -12220,7 +12298,7 @@ export default function BillingPage() {
                         <button
                           type="button"
                           onClick={() => setSplitAmounts(prev => ({ ...prev, cheque: (splitChequeVal + splitRemaining).toFixed(2) }))}
-                          className="text-[9px] font-bold text-indigo-500 hover:underline cursor-pointer"
+                          className="text-[9px] font-bold text-indigo-500 hover:underline cursor-pointer shrink-0"
                         >
                           Restante
                         </button>
@@ -12231,27 +12309,27 @@ export default function BillingPage() {
                       placeholder="0.00" 
                       value={splitAmounts.cheque} 
                       onChange={e => setSplitAmounts(prev => ({ ...prev, cheque: e.target.value }))}
-                      className="h-10 text-sm font-bold rounded-xl"
+                      className="h-10 text-sm font-bold rounded-xl w-full"
                     />
                   </div>
                 </div>
               </div>
             ) : paymentMethod === 'Credito' ? (
-              <div className="space-y-3">
+              <div className="space-y-3 min-w-0">
                 <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-800 dark:text-amber-200 space-y-1.5">
                   <div className="text-xs font-black uppercase flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
-                    <Receipt size={14} /> Aviso a Cajero · Factura al Crédito (CXC)
+                    <Receipt size={14} className="shrink-0" /> Aviso a Cajero · Factura al Crédito (CXC)
                   </div>
                   <p className="text-[11px] leading-snug">
                     <strong>No cobrar efectivo en ventanilla.</strong> El saldo de <strong>${totalCart.toFixed(2)}</strong> pasará a Cuentas por Cobrar de <strong>{customerName || selectedCustomer?.name || 'Cliente'}</strong>. Al imprimir, solicite firma y sello en la copia de caja.
                   </p>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5 min-w-0">
                     <Label className="text-[10px] font-black uppercase text-muted-foreground">Plazo Autorizado (Días)</Label>
                     <Select value={posCreditDays} onValueChange={setPosCreditDays}>
-                      <SelectTrigger className="h-11 rounded-xl font-bold text-sm">
+                      <SelectTrigger className="h-11 w-full min-w-0 rounded-xl font-bold text-sm">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -12263,25 +12341,25 @@ export default function BillingPage() {
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 min-w-0">
                     <Label className="text-[10px] font-black uppercase text-muted-foreground">Orden / Autorización (Opc.)</Label>
                     <Input
                       placeholder="Ej. OC-Cliente..."
                       value={paymentReference}
                       onChange={e => setPaymentReference(e.target.value)}
-                      className="h-11 rounded-xl text-xs"
+                      className="h-11 rounded-xl text-xs w-full"
                     />
                   </div>
                 </div>
               </div>
             ) : paymentMethod === 'Tarjeta' ? (
-              <div className="space-y-3">
-                <div className="p-3.5 rounded-2xl bg-blue-500/10 border border-blue-500/30 space-y-2.5">
+              <div className="space-y-3 min-w-0">
+                <div className="p-3.5 rounded-2xl bg-blue-500/10 border border-blue-500/30 space-y-2.5 min-w-0">
                   <div className="text-xs font-black uppercase flex items-center gap-1.5 text-blue-700 dark:text-blue-300">
-                    <CardIcon size={14} /> Datos de Tarjeta POS (Requerido para Cuadre)
+                    <CardIcon size={14} className="shrink-0" /> Datos de Tarjeta POS (Requerido para Cuadre)
                   </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="space-y-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1 min-w-0">
                       <Label className="text-[10px] font-black uppercase text-blue-600 dark:text-blue-400">
                         Últimos 4 Dígitos *
                       </Label>
@@ -12293,15 +12371,15 @@ export default function BillingPage() {
                         placeholder="Ej. 4821"
                         value={cardLast4}
                         onChange={e => setCardLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                        className="h-11 text-base font-mono font-black tracking-widest rounded-xl border-blue-500/40"
+                        className="h-11 w-full text-base font-mono font-black tracking-widest rounded-xl border-blue-500/40"
                       />
                     </div>
-                    <div className="space-y-1">
+                    <div className="space-y-1 min-w-0">
                       <Label className="text-[10px] font-black uppercase text-muted-foreground">
                         Red / Tipo
                       </Label>
                       <Select value={cardBrand} onValueChange={setCardBrand}>
-                        <SelectTrigger className="h-11 text-xs font-bold rounded-xl">
+                        <SelectTrigger className="h-11 w-full min-w-0 text-xs font-bold rounded-xl">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -12313,7 +12391,7 @@ export default function BillingPage() {
                       </Select>
                     </div>
                   </div>
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <Label className="text-[10px] font-bold uppercase text-muted-foreground">
                       N° Voucher / Autorización (Opcional)
                     </Label>
@@ -12321,19 +12399,19 @@ export default function BillingPage() {
                       placeholder="Ej. AUT-984512..."
                       value={paymentReference}
                       onChange={e => setPaymentReference(e.target.value)}
-                      className="h-10 rounded-xl text-xs"
+                      className="h-10 w-full rounded-xl text-xs"
                     />
                   </div>
                 </div>
               </div>
             ) : paymentMethod === 'Transferencia' ? (
-              <div className="space-y-3">
-                <div className="p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 space-y-2.5">
+              <div className="space-y-3 min-w-0 w-full">
+                <div className="p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 space-y-2.5 min-w-0 w-full">
                   <div className="text-xs font-black uppercase flex items-center gap-1.5 text-indigo-700 dark:text-indigo-300">
-                    <Landmark size={14} /> Banco Destino de Transferencia *
+                    <Landmark size={14} className="shrink-0" /> Banco Destino de Transferencia *
                   </div>
                   <Select value={selectedTransferBankId} onValueChange={setSelectedTransferBankId}>
-                    <SelectTrigger className="h-11 text-xs font-bold rounded-xl border-indigo-500/40">
+                    <SelectTrigger className="h-11 w-full min-w-0 text-xs font-bold rounded-xl border-indigo-500/40">
                       <SelectValue placeholder="Seleccionar banco destino..." />
                     </SelectTrigger>
                     <SelectContent>
@@ -12344,7 +12422,7 @@ export default function BillingPage() {
                       ))}
                     </SelectContent>
                   </Select>
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <Label className="text-[10px] font-bold uppercase text-muted-foreground">
                       N° Comprobante / Referencia (Opcional)
                     </Label>
@@ -12352,36 +12430,36 @@ export default function BillingPage() {
                       placeholder="ID Transacción o comprobante..."
                       value={paymentReference}
                       onChange={e => setPaymentReference(e.target.value)}
-                      className="h-10 rounded-xl text-xs"
+                      className="h-10 w-full rounded-xl text-xs"
                     />
                   </div>
                 </div>
               </div>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-2 min-w-0">
                 <Label className="text-[10px] font-black uppercase text-muted-foreground">Referencia ({paymentMethod})</Label>
-                <Input placeholder="ID Transacción..." value={paymentReference} onChange={e => setPaymentReference(e.target.value)} className="h-12 rounded-xl" />
+                <Input placeholder="ID Transacción..." value={paymentReference} onChange={e => setPaymentReference(e.target.value)} className="h-12 w-full rounded-xl" />
               </div>
             )}
 
             {/* Despacho opcional a Ruta de Motociclista (CRM) para clientes registrados */}
             {selectedCustomer && activeStation?.station_role !== 'PREFACTURACION_ONLY' && (
-              <div className="p-3 rounded-2xl border border-red-500/25 bg-red-500/[0.04] space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-black text-foreground flex items-center gap-1.5">
-                      🏍️ Enviar a Ruta de Motociclista
+              <div className="p-3 rounded-2xl border border-red-500/25 bg-red-500/[0.04] space-y-2.5 min-w-0 w-full">
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-black text-foreground flex flex-wrap items-center gap-1.5">
+                      <span>🏍️ Enviar a Ruta de Motociclista</span>
                       {(typeof selectedCustomer.lat === 'number' && typeof selectedCustomer.lng === 'number') || selectedCustomer.maps_url ? (
                         <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
                           GPS ✓
                         </span>
                       ) : null}
                     </div>
-                    <p className="text-[10px] text-muted-foreground truncate">
+                    <p className="text-[10px] text-muted-foreground line-clamp-2">
                       Genera la línea sugerida por carretera desde la tienda en CRM → Rutas
                     </p>
                   </div>
-                  <Switch checked={sendToMotoRoute} onCheckedChange={setSendToMotoRoute} />
+                  <Switch className="shrink-0" checked={sendToMotoRoute} onCheckedChange={setSendToMotoRoute} />
                 </div>
 
                 {sendToMotoRoute && (
@@ -12840,27 +12918,29 @@ export default function BillingPage() {
 
               <Button
                 onClick={() => {
+                  const snapshot = completedSaleData;
+                  setCompletedSaleData(null);
                   setEmailSimSaleData({
-                    correlative: completedSaleData.correlative,
-                    docType: completedSaleData.docType,
-                    customerName: completedSaleData.customerName,
-                    customerEmail: completedSaleData.customerEmail || 'cliente@empresa.com.sv',
-                    customerNit: completedSaleData.customerNit,
-                    customerNrc: completedSaleData.customerNrc,
-                    customerGiro: completedSaleData.customerGiro,
-                    customerAddress: completedSaleData.customerAddress,
-                    customerPhone: completedSaleData.customerPhone,
-                    codigoGeneracion: completedSaleData.codigoGeneracion,
-                    numeroControl: completedSaleData.numeroControl,
-                    selloRecibido: completedSaleData.selloRecibido,
-                    fecEmi: completedSaleData.fecEmi,
-                    horEmi: completedSaleData.horEmi,
-                    ambiente: completedSaleData.ambiente || '00',
-                    dteJson: completedSaleData.dteJson,
-                    total: completedSaleData.total,
-                    paymentMethod: completedSaleData.paymentMethod || paymentMethod,
+                    correlative: snapshot.correlative,
+                    docType: snapshot.docType,
+                    customerName: snapshot.customerName,
+                    customerEmail: sanitizeVisibleEmail(snapshot.customerEmail) || '',
+                    customerNit: snapshot.customerNit,
+                    customerNrc: snapshot.customerNrc,
+                    customerGiro: snapshot.customerGiro,
+                    customerAddress: snapshot.customerAddress,
+                    customerPhone: snapshot.customerPhone,
+                    codigoGeneracion: snapshot.codigoGeneracion,
+                    numeroControl: snapshot.numeroControl,
+                    selloRecibido: snapshot.selloRecibido,
+                    fecEmi: snapshot.fecEmi,
+                    horEmi: snapshot.horEmi,
+                    ambiente: snapshot.ambiente || '00',
+                    dteJson: snapshot.dteJson,
+                    total: snapshot.total,
+                    paymentMethod: snapshot.paymentMethod || paymentMethod,
                     timestamp: new Date().toISOString(),
-                    items: completedSaleData.items.map((i: any) => ({
+                    items: snapshot.items.map((i: any) => ({
                       sku: i.sku || 'ITEM',
                       name: i.name,
                       quantity: Number(i.quantity) || 1,

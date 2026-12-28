@@ -66,6 +66,23 @@ export interface MotoDriverActivity {
   completedAt?: string;
 }
 
+export interface MotoCashSettlementRecord {
+  id: string;
+  receiptCode: string;
+  motoId: string;
+  motoName: string;
+  motoPlate?: string;
+  expectedAmount: number;
+  amountReceived: number;
+  difference: number;
+  cashierLabel: string;
+  cashierEmail?: string;
+  receivedAt: string;
+  notes?: string;
+  stopsCount: number;
+  invoiceCorrelatives: string[];
+}
+
 export interface MotoUnit {
   id: string;
   name: string;
@@ -77,6 +94,9 @@ export interface MotoUnit {
   currentActivity?: string;
   statusUpdatedAt?: string;
   statusUpdatedBy?: string;
+  lastArrivalAt?: string;
+  lastCashReceivedAmount?: number;
+  lastCashReceivedBy?: string;
 }
 
 export interface MotoRouteStop {
@@ -106,6 +126,10 @@ export interface MotoRouteStop {
   deliveredAt?: string;
   /** Persona que recibió o constancia de factura firmada */
   receivedBy?: string;
+  /** Constancia de liquidación de dinero recibida en Caja */
+  cashSettledAt?: string;
+  cashSettledBy?: string;
+  cashSettlementReceipt?: string;
   createdAt: string;
 }
 
@@ -150,6 +174,7 @@ export interface MotoRoutesPersistedState {
   units: MotoUnit[];
   stops: MotoRouteStop[];
   activities?: MotoDriverActivity[];
+  settlements?: MotoCashSettlementRecord[];
 }
 
 export function resolveStopPriority(stop: Pick<MotoRouteStop, 'priority' | 'urgent'>): MotoPriorityLevel {
@@ -169,7 +194,7 @@ export function priorityRank(level: MotoPriorityLevel): number {
  * Carga el estado actual de unidades y paradas de motociclistas desde Supabase (con respaldo localStorage).
  */
 export async function loadMotoRoutesState(): Promise<MotoRoutesPersistedState> {
-  let localState: MotoRoutesPersistedState = { units: [], stops: [], activities: [] };
+  let localState: MotoRoutesPersistedState = { units: [], stops: [], activities: [], settlements: [] };
   if (typeof window !== 'undefined') {
     try {
       const raw = localStorage.getItem(MOTO_ROUTES_CONFIG_KEY);
@@ -179,6 +204,7 @@ export async function loadMotoRoutesState(): Promise<MotoRoutesPersistedState> {
           units: Array.isArray(parsed?.units) ? parsed.units : [],
           stops: Array.isArray(parsed?.stops) ? parsed.stops : [],
           activities: Array.isArray(parsed?.activities) ? parsed.activities : [],
+          settlements: Array.isArray(parsed?.settlements) ? parsed.settlements : [],
         };
       }
     } catch {}
@@ -197,6 +223,7 @@ export async function loadMotoRoutesState(): Promise<MotoRoutesPersistedState> {
         units: Array.isArray(val.units) ? val.units : localState.units,
         stops: Array.isArray(val.stops) ? val.stops : localState.stops,
         activities: Array.isArray(val.activities) ? val.activities : localState.activities || [],
+        settlements: Array.isArray(val.settlements) ? val.settlements : localState.settlements || [],
       };
     }
   } catch {}
@@ -233,6 +260,7 @@ export function subscribeMotoRoutesRealtime(
             units: Array.isArray(val.units) ? val.units : [],
             stops: Array.isArray(val.stops) ? val.stops : [],
             activities: Array.isArray(val.activities) ? val.activities : [],
+            settlements: Array.isArray(val.settlements) ? val.settlements : [],
           };
           try {
             localStorage.setItem(MOTO_ROUTES_CONFIG_KEY, JSON.stringify(normalized));

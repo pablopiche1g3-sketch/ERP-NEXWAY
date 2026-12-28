@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '@/supabase/client';
 import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -48,6 +48,7 @@ import {
   Search,
   ShieldCheck,
   UserCheck,
+  X,
 } from 'lucide-react';
 
 interface CustomerRow {
@@ -85,6 +86,28 @@ export default function CustomerCreditRegistryTab({
   // Buscador-selector unificado de cliente para autorrelleno
   const [pickerSearch, setPickerSearch] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
+  const pickerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPickerOpen(false);
+      }
+    };
+    const handleClickOutside = (e: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setPickerOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [pickerOpen]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [creditListSearch, setCreditListSearch] = useState('');
 
@@ -499,8 +522,8 @@ export default function CustomerCreditRegistryTab({
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* COLUMNA PRINCIPAL (7/12): Selector de cliente + Formulario completo de solicitud y requisitos */}
-        <Card className="xl:col-span-7 exec-glass-shell border-0 rounded-3xl overflow-hidden">
-          <CardHeader className="p-5 pb-3 border-b border-slate-200/70 dark:border-white/10 bg-white/40 dark:bg-slate-900/35">
+        <Card className="xl:col-span-7 exec-glass-shell border-0 rounded-3xl overflow-visible">
+          <CardHeader className="p-5 pb-3 border-b border-slate-200/70 dark:border-white/10 bg-white/40 dark:bg-slate-900/35 rounded-t-3xl">
             <CardTitle className="text-sm font-black flex items-center gap-2">
               <FileCheck2 size={16} className="text-indigo-500" />
               Solicitud y Expediente de Crédito de Cliente
@@ -533,68 +556,99 @@ export default function CustomerCreditRegistryTab({
                 )}
               </div>
 
-              <div className="relative">
+              <div ref={pickerRef} className="relative z-30">
                 <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
                 <Input
                   value={pickerSearch}
                   onFocus={() => setPickerOpen(true)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setPickerOpen(false);
+                      (e.currentTarget as HTMLInputElement).blur();
+                    }
+                  }}
                   onChange={(e) => {
                     setPickerSearch(e.target.value);
                     setPickerOpen(true);
                   }}
                   placeholder="Escribe nombre, DUI/NIT, NRC o teléfono del cliente y selecciónalo..."
-                  className="h-10 pl-9 pr-24 text-xs font-semibold rounded-xl bg-background"
+                  className="h-10 pl-9 pr-28 text-xs font-semibold rounded-xl bg-background"
                 />
-                {pickerSearch && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPickerSearch('');
-                      setSelectedCustomerId('');
-                      setPickerOpen(true);
-                    }}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-muted hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
-                  >
-                    Cambiar
-                  </button>
-                )}
+                <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                  {pickerSearch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPickerSearch('');
+                        setSelectedCustomerId('');
+                        setPickerOpen(true);
+                      }}
+                      className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-muted hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      Cambiar
+                    </button>
+                  )}
+                  {pickerOpen && (
+                    <button
+                      type="button"
+                      onClick={() => setPickerOpen(false)}
+                      title="Cerrar lista (Esc)"
+                      className="h-6 w-6 rounded-full flex items-center justify-center bg-muted/80 hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
 
                 {pickerOpen && (
-                  <div className="mt-1.5 rounded-xl border border-border bg-popover text-popover-foreground shadow-xl max-h-60 overflow-y-auto divide-y divide-border/50">
-                    {pickerMatches.length === 0 ? (
-                      <div className="p-4 text-center text-xs text-muted-foreground">
-                        {customers.length === 0
-                          ? 'No hay clientes registrados aún en el Directorio.'
-                          : `No se encontraron clientes con "${pickerSearch}".`}
-                      </div>
-                    ) : (
-                      pickerMatches.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => populateFromCustomer(c, extendedMeta)}
-                          className={`w-full text-left px-3.5 py-2.5 hover:bg-accent transition-colors flex items-center justify-between gap-2 ${
-                            c.id === selectedCustomerId ? 'bg-indigo-500/10' : ''
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold text-foreground truncate">{c.name}</p>
-                            <p className="text-[10.5px] text-muted-foreground truncate">
-                              {[c.commercial_name, c.nit ? `DUI/NIT: ${c.nit}` : null, c.nrc ? `NRC: ${c.nrc}` : null, c.phone]
-                                .filter(Boolean)
-                                .join(' · ') || 'Sin datos fiscales adicionales'}
-                            </p>
-                          </div>
-                          {c.is_authorized_credit ? (
-                            <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[9.5px] font-bold shrink-0">
-                              ${Number(c.credit_limit || 0).toFixed(0)}
-                            </Badge>
-                          ) : (
-                            <span className="text-[10px] text-muted-foreground shrink-0">Contado</span>
-                          )}
-                        </button>
-                      ))
-                    )}
+                  <div className="absolute left-0 right-0 top-full mt-1.5 z-50 rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl overflow-hidden">
+                    <div className="flex items-center justify-between px-3 py-1.5 bg-muted/60 border-b border-border text-[10px] font-bold text-muted-foreground">
+                      <span>{pickerMatches.length} cliente(s) encontrados</span>
+                      <button
+                        type="button"
+                        onClick={() => setPickerOpen(false)}
+                        className="inline-flex items-center gap-1 text-foreground hover:text-indigo-500 transition-colors"
+                      >
+                        Cerrar (Esc) <X size={11} />
+                      </button>
+                    </div>
+                    <div className="max-h-60 overflow-y-auto divide-y divide-border/50 bg-popover">
+                      {pickerMatches.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-muted-foreground">
+                          {customers.length === 0
+                            ? 'No hay clientes registrados aún en el Directorio.'
+                            : `No se encontraron clientes con "${pickerSearch}".`}
+                        </div>
+                      ) : (
+                        pickerMatches.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => populateFromCustomer(c, extendedMeta)}
+                            className={`w-full text-left px-3.5 py-2.5 hover:bg-accent transition-colors flex items-center justify-between gap-2 ${
+                              c.id === selectedCustomerId ? 'bg-indigo-500/10' : ''
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-foreground truncate">{c.name}</p>
+                              <p className="text-[10.5px] text-muted-foreground truncate">
+                                {[c.commercial_name, c.nit ? `DUI/NIT: ${c.nit}` : null, c.nrc ? `NRC: ${c.nrc}` : null, c.phone]
+                                  .filter(Boolean)
+                                  .join(' · ') || 'Sin datos fiscales adicionales'}
+                              </p>
+                            </div>
+                            {c.is_authorized_credit ? (
+                              <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[9.5px] font-bold shrink-0">
+                                ${Number(c.credit_limit || 0).toFixed(0)}
+                              </Badge>
+                            ) : (
+                              <span className="text-[10px] text-muted-foreground shrink-0">Contado</span>
+                            )}
+                          </button>
+                        ))
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

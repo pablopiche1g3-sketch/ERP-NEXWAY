@@ -93,9 +93,16 @@ interface QuoteItem {
 interface QuotationsTabProps {
   onQuotationSaved?: () => void;
   onLoadQuoteToCart?: (quote: any) => void;
+  initialAddSku?: string | null;
+  onConsumedInitialAddSku?: () => void;
 }
 
-export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: QuotationsTabProps = {}) {
+export default function QuotationsTab({
+  onQuotationSaved,
+  onLoadQuoteToCart,
+  initialAddSku,
+  onConsumedInitialAddSku,
+}: QuotationsTabProps = {}) {
   const router = useRouter();
   const { toast } = useToast();
   const { user } = useUser();
@@ -436,6 +443,46 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
         : `${product.name} añadido a la pre-factura.`,
     });
   };
+
+  // Autocompletar producto en cotización cuando se llega desde Dashboard (/billing?tab=cotizacion&addSku=SKU)
+  useEffect(() => {
+    const cleanSku = String(initialAddSku || '').trim();
+    if (!cleanSku) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await supabase
+          .from('inventory')
+          .select('*')
+          .ilike('sku', cleanSku)
+          .limit(1);
+        const prod = data?.[0];
+        if (!cancelled && prod) {
+          const { data: stockRows } = await supabase
+            .from('inventory_stock')
+            .select('quantity')
+            .eq('sku', prod.sku);
+          const totalStock = (stockRows || []).reduce((acc: number, r: any) => acc + (Number(r.quantity) || 0), 0);
+          addToQuote({
+            id: prod.sku,
+            sku: prod.sku,
+            name: prod.name,
+            category: prod.category,
+            price: parseFloat(prod.price) || 0,
+            stock: Number(totalStock.toFixed(2)),
+            isStandby: false,
+          });
+        }
+      } catch (err) {
+        console.warn('No se pudo cargar producto por URL en Cotizaciones:', err);
+      } finally {
+        if (!cancelled) onConsumedInitialAddSku?.();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialAddSku]);
 
   const handleAddStandbyItemsToQuote = (items: StandbyCatalogItem[]) => {
     if (!items.length) return;

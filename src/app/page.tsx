@@ -89,7 +89,7 @@ export default function Home() {
   const { toast } = useToast();
   const { user, role, isAdmin, permissions, assignedWarehouseId } = useUser();
   const restrictedWarehouseId = !isAdmin && assignedWarehouseId ? assignedWarehouseId : null;
-  const { isModuleAllowed } = useTenantPlan();
+  const { isModuleAllowed, isTabVisible } = useTenantPlan();
   const { uiStyle } = useUiStyle();
   const isEnterprise = uiStyle === 'empresarial' || uiStyle === 'coral';
   const { tasks: bmsTasks, operatingDateLabel, isOperatingDateAdvanced } = useBms();
@@ -411,6 +411,9 @@ export default function Home() {
       }),
     [role, isAdmin, permissions, isModuleAllowed]
   );
+
+  const canBillFromStock = workspace.canQuickBillFromSearch && isTabVisible('facturacion');
+  const canQuoteFromStock = workspace.canQuickQuoteFromSearch && isTabVisible('cotizacion');
 
   const displayName = useMemo(() => {
     const metaName =
@@ -790,20 +793,36 @@ export default function Home() {
                               {isAvailable ? 'Disponible' : isLow ? 'Stock Bajo' : 'Agotado'}
                             </Badge>
                           </div>
-                          {workspace.canQuickBillFromSearch && (
-                            <Button 
-                              size="sm" 
-                              variant="ghost" 
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                router.push(`/billing?addSku=${p.sku}`);
-                              }}
-                              className="h-8 w-8 p-0 rounded-lg text-indigo-500 hover:bg-indigo-500/10"
-                              title="Facturar en POS"
-                            >
-                              <ShoppingCart size={15} />
-                            </Button>
-                          )}
+                          <div className="flex items-center gap-1">
+                            {canBillFromStock && (
+                              <Button 
+                                size="sm" 
+                                variant="ghost" 
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  router.push(`/billing?addSku=${encodeURIComponent(p.sku)}`);
+                                }}
+                                className="h-8 w-8 p-0 rounded-lg text-indigo-500 hover:bg-indigo-500/10"
+                                title="Facturar en POS"
+                              >
+                                <ShoppingCart size={15} />
+                              </Button>
+                            )}
+                            {canQuoteFromStock && (
+                              <Button 
+                                size="sm" 
+                                variant="ghost" 
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  router.push(`/billing?tab=cotizacion&addSku=${encodeURIComponent(p.sku)}`);
+                                }}
+                                className="h-8 w-8 p-0 rounded-lg text-orange-500 hover:bg-orange-500/10"
+                                title="Agregar a Cotización"
+                              >
+                                <FileText size={15} />
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -1319,20 +1338,34 @@ export default function Home() {
                         </Badge>
                       </td>
                       <td className="p-3 text-right">
-                        <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
-                          {workspace.canQuickBillFromSearch ? (
+                        <div className="flex flex-wrap items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                          {canBillFromStock && (
                             <Button 
                               size="sm" 
                               variant="outline" 
                               onClick={() => {
                                 setIsStockSearchOpen(false);
-                                router.push(`/billing?addSku=${prod.sku}`);
+                                router.push(`/billing?addSku=${encodeURIComponent(prod.sku)}`);
                               }}
                               className="h-8 text-[11px] font-bold rounded-xl text-indigo-600 dark:text-indigo-400"
                             >
                               <ShoppingCart size={13} className="mr-1" /> Facturar
                             </Button>
-                          ) : (
+                          )}
+                          {canQuoteFromStock && (
+                            <Button 
+                              size="sm" 
+                              variant="outline" 
+                              onClick={() => {
+                                setIsStockSearchOpen(false);
+                                router.push(`/billing?tab=cotizacion&addSku=${encodeURIComponent(prod.sku)}`);
+                              }}
+                              className="h-8 text-[11px] font-bold rounded-xl text-orange-600 dark:text-orange-400 border-orange-500/30 hover:bg-orange-500/10"
+                            >
+                              <FileText size={13} className="mr-1" /> Cotizar
+                            </Button>
+                          )}
+                          {!canBillFromStock && !canQuoteFromStock && (
                             <Button 
                               size="sm" 
                               variant="outline" 
@@ -1407,19 +1440,33 @@ export default function Home() {
               </div>
 
               <div className="flex flex-wrap gap-2 pt-2 border-t">
-                {workspace.canQuickBillFromSearch ? (
+                {canBillFromStock && (
                   <Button 
                     onClick={() => {
                       const sku = selectedProductStock.sku;
                       setSelectedProductStock(null);
                       setIsStockSearchOpen(false);
-                      router.push(`/billing?addSku=${sku}`);
+                      router.push(`/billing?addSku=${encodeURIComponent(sku)}`);
                     }}
-                    className="flex-1 h-10 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black"
+                    className="flex-1 min-w-[140px] h-10 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black"
                   >
-                    <ShoppingCart size={14} className="mr-1.5" /> Facturar Producto en POS
+                    <ShoppingCart size={14} className="mr-1.5" /> Facturar en POS
                   </Button>
-                ) : (
+                )}
+                {canQuoteFromStock && (
+                  <Button 
+                    onClick={() => {
+                      const sku = selectedProductStock.sku;
+                      setSelectedProductStock(null);
+                      setIsStockSearchOpen(false);
+                      router.push(`/billing?tab=cotizacion&addSku=${encodeURIComponent(sku)}`);
+                    }}
+                    className="flex-1 min-w-[140px] h-10 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-black"
+                  >
+                    <FileText size={14} className="mr-1.5" /> Cotizar Producto
+                  </Button>
+                )}
+                {!canBillFromStock && !canQuoteFromStock && (
                   <Button
                     type="button"
                     onClick={() => {

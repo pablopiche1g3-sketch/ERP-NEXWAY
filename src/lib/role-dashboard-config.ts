@@ -69,6 +69,7 @@ export interface ResolvedRoleWorkspace {
   searchPlaceholder: string;
   hidePricesInQuickSearch: boolean;
   canQuickBillFromSearch: boolean;
+  canQuickQuoteFromSearch: boolean;
   primaryActions: RoleActionItem[];
   extraActions: RoleActionItem[];
 }
@@ -565,6 +566,7 @@ export function resolveUserWorkspace(params: {
       searchPlaceholder: 'Búsqueda rápida de existencia (Nombre, SKU, Código de Barras)...',
       hidePricesInQuickSearch: false,
       canQuickBillFromSearch: true,
+      canQuickQuoteFromSearch: true,
       primaryActions: [],
       extraActions: [],
     };
@@ -600,10 +602,24 @@ export function resolveUserWorkspace(params: {
 
   const canSeeLogisticsCosts = hasTabPermission(role, 'logistica', 'ver_costos_precios', permissions);
   const hidePricesInQuickSearch = profile.hidePricesByDefault && !canSeeLogisticsCosts;
-  const canQuickBillFromSearch =
+  const hasBillingAccess =
     !hidePricesInQuickSearch &&
     isModuleAllowed('billing') &&
     hasPermission(role, 'billing', permissions);
+  const customTabsNormalized = Array.isArray(permissions?.tabs)
+    ? permissions.tabs.map((t) => String(t || '').toLowerCase().trim())
+    : [];
+  const hasExplicitBillingTabs = customTabsNormalized.some((t) => t.startsWith('billing_'));
+  const canQuickBillFromSearch =
+    hasBillingAccess &&
+    (hasExplicitBillingTabs
+      ? hasTabPermission(role, 'billing', 'facturacion', permissions)
+      : profileKey !== 'vendedor' && hasTabPermission(role, 'billing', 'facturacion', permissions));
+  const canQuickQuoteFromSearch =
+    !hidePricesInQuickSearch &&
+    isModuleAllowed('billing') &&
+    (hasPermission(role, 'billing', permissions) || hasPermission(role, 'quotations', permissions)) &&
+    hasTabPermission(role, 'billing', 'cotizacion', permissions);
 
   return {
     mode: 'role_workspace',
@@ -616,6 +632,7 @@ export function resolveUserWorkspace(params: {
     searchPlaceholder: profile.searchPlaceholder,
     hidePricesInQuickSearch,
     canQuickBillFromSearch,
+    canQuickQuoteFromSearch,
     primaryActions,
     extraActions,
   };

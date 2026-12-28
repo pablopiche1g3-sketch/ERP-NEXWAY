@@ -553,6 +553,24 @@ export function GlobalInboxDrawer() {
         messageType: 'QUICK_STATUS',
         actionCode: code,
       });
+
+      // Sincronizar con Circuito de Traslados (Logística -> Traslados -> 2. Despacho / Picking)
+      if (thread.entity_type === 'TRASLADO' && thread.entity_id) {
+        try {
+          if (nextStatus === 'EN_PREPARACION') {
+            await supabase
+              .from('traslados_circuito')
+              .update({ estado: 'EN_PICKING' })
+              .eq('id', thread.entity_id)
+              .in('estado', ['PENDIENTE', 'SOLICITADO']);
+          }
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('nexway:transfers-updated'));
+          }
+        } catch (syncErr) {
+          console.warn('No se pudo sincronizar estado de traslado desde Mi Buzón:', syncErr);
+        }
+      }
     } finally {
       setSendingReply(false);
     }

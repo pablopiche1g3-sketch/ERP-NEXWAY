@@ -90,8 +90,8 @@ export interface TransferCircuitRecord {
   destino_id: string;
   destino_nombre: string;
   pending_shortages?: Array<{ sku: string; name: string; quantity: number; cost?: number }>;
-  tipo: 'INTERNO' | 'INTERTIENDA';
-  estado: 'SOLICITADO' | 'EN_PICKING' | 'DESPACHADO' | 'RECIBIDO' | 'CANCELADO';
+  tipo: 'INTERNO' | 'INTERTIENDA' | 'SOLICITUD_TIENDA';
+  estado: 'PENDIENTE' | 'SOLICITADO' | 'EN_PICKING' | 'DESPACHADO' | 'RECIBIDO' | 'CANCELADO';
   solicitado_por: string;
   despachado_por?: string;
   recibido_por?: string;
@@ -431,6 +431,15 @@ export default function TransfersTab() {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onTransfersUpdated = () => {
+      void loadData();
+    };
+    window.addEventListener('nexway:transfers-updated', onTransfersUpdated);
+    return () => window.removeEventListener('nexway:transfers-updated', onTransfersUpdated);
+  }, []);
 
   const getStockInWarehouse = (sku: string, whId: string): number => {
     if (!sku || !whId) return 0;
@@ -967,7 +976,7 @@ export default function TransfersTab() {
 
   // Cancelar solicitud pendiente (antes de descontar stock)
   const handleCancelTransfer = async (transfer: TransferCircuitRecord) => {
-    if (transfer.estado !== 'SOLICITADO' && transfer.estado !== 'EN_PICKING') return;
+    if (transfer.estado !== 'SOLICITADO' && transfer.estado !== 'PENDIENTE' && transfer.estado !== 'EN_PICKING') return;
     const confirmed = typeof window !== 'undefined'
       ? window.confirm(`¿Cancelar la solicitud ${transfer.correlativo} (${transfer.origen_nombre} → ${transfer.destino_nombre})? No afectará el inventario.`)
       : true;
@@ -1652,7 +1661,10 @@ export default function TransfersTab() {
   // Filtrado de historial
   const filteredHistory = useMemo(() => {
     return transfers.filter(t => {
-      const matchState = historyFilterState === 'ALL' || t.estado === historyFilterState;
+      const matchState =
+        historyFilterState === 'ALL' ||
+        t.estado === historyFilterState ||
+        (historyFilterState === 'SOLICITADO' && t.estado === 'PENDIENTE');
       const search = historySearchTerm.toLowerCase();
       const matchSearch = !search ||
         t.correlativo.toLowerCase().includes(search) ||
@@ -1664,9 +1676,9 @@ export default function TransfersTab() {
     });
   }, [transfers, historyFilterState, historySearchTerm]);
 
-  // Solicitudes pendientes de despacho
+  // Solicitudes pendientes de despacho (incluye SOLICITADO, EN_PICKING y solicitudes POS legadas en PENDIENTE)
   const pendingDispatchTransfers = useMemo(() => {
-    return transfers.filter(t => t.estado === 'SOLICITADO' || t.estado === 'EN_PICKING');
+    return transfers.filter(t => t.estado === 'SOLICITADO' || t.estado === 'PENDIENTE' || t.estado === 'EN_PICKING');
   }, [transfers]);
 
   // Traslados en tránsito pendientes de recepción

@@ -742,7 +742,16 @@ export async function sendUnifiedMailServer(
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const errMsg = data?.message || data?.code || `Error HTTP ${res.status} en Brevo`;
+        const rawMsg = String(data?.message || data?.code || `Error HTTP ${res.status} en Brevo`);
+        const lowerMsg = rawMsg.toLowerCase();
+        const errMsg =
+          res.status === 401 ||
+          lowerMsg.includes('key not found') ||
+          lowerMsg.includes('api-key') ||
+          lowerMsg.includes('api key') ||
+          lowerMsg.includes('unauthorized')
+            ? 'La clave de correo (Brevo) no está configurada o expiró. Revisa la configuración en Gerencia → Correo DTE.'
+            : rawMsg;
         await recordMailLogServer({
           tenant_id: tid,
           doc_category: params.docCategory,
@@ -874,7 +883,16 @@ export async function sendUnifiedMailServer(
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const errMsg = data?.message || data?.error || `Error HTTP ${res.status} en Resend`;
+      const rawMsg = String(data?.message || data?.error || `Error HTTP ${res.status} en Resend`);
+      const lowerMsg = rawMsg.toLowerCase();
+      const errMsg =
+        res.status === 401 ||
+        lowerMsg.includes('key not found') ||
+        lowerMsg.includes('api_key') ||
+        lowerMsg.includes('api key') ||
+        lowerMsg.includes('unauthorized')
+          ? 'La clave de correo (Resend) no está configurada o expiró. Revisa la configuración en Gerencia → Correo DTE.'
+          : rawMsg;
       await recordMailLogServer({
         tenant_id: tid,
         doc_category: params.docCategory,
