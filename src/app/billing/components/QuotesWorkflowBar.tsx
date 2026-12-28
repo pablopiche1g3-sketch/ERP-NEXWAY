@@ -262,15 +262,15 @@ export function QuotesWorkflowBar({
   return (
     <div className="space-y-3">
       {/* Barra de 4 filtros simples (sin jerga CRM) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl border border-border bg-card shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl exec-glass-card">
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => onFilterChange('recordar_hoy')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all ${
+            className={`px-3.5 py-1.5 rounded-full text-xs font-black flex items-center gap-1.5 transition-all ${
               activeFilter === 'recordar_hoy'
                 ? 'bg-amber-500 text-slate-950 shadow-sm'
-                : 'bg-muted/50 text-foreground hover:bg-muted'
+                : 'bg-white/60 dark:bg-white/[0.06] text-foreground hover:bg-white dark:hover:bg-white/12'
             }`}
           >
             <Bell size={13} /> Por recordar hoy
@@ -281,10 +281,10 @@ export function QuotesWorkflowBar({
           <button
             type="button"
             onClick={() => onFilterChange('mis_abiertas')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all ${
               activeFilter === 'mis_abiertas'
                 ? 'bg-indigo-600 text-white shadow-sm'
-                : 'bg-muted/50 text-foreground hover:bg-muted'
+                : 'bg-white/60 dark:bg-white/[0.06] text-foreground hover:bg-white dark:hover:bg-white/12'
             }`}
           >
             Mis cotizaciones abiertas ({counts.misAbiertas})
@@ -292,10 +292,10 @@ export function QuotesWorkflowBar({
           <button
             type="button"
             onClick={() => onFilterChange('listas_caja')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 transition-all ${
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold flex items-center gap-1 transition-all ${
               activeFilter === 'listas_caja'
                 ? 'bg-emerald-600 text-white shadow-sm'
-                : 'bg-muted/50 text-foreground hover:bg-muted'
+                : 'bg-white/60 dark:bg-white/[0.06] text-foreground hover:bg-white dark:hover:bg-white/12'
             }`}
           >
             <ShoppingCart size={12} /> Listas para caja ({counts.listasCaja})
@@ -303,10 +303,10 @@ export function QuotesWorkflowBar({
           <button
             type="button"
             onClick={() => onFilterChange('cerradas')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all ${
               activeFilter === 'cerradas'
                 ? 'bg-slate-700 text-white shadow-sm'
-                : 'bg-muted/50 text-foreground hover:bg-muted'
+                : 'bg-white/60 dark:bg-white/[0.06] text-foreground hover:bg-white dark:hover:bg-white/12'
             }`}
           >
             Cerradas / Perdidas ({counts.cerradas})

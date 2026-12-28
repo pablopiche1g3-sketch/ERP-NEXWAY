@@ -309,8 +309,8 @@ export function CustomerQuickDrawer({
             className="fixed inset-0 bg-black/50 backdrop-blur-[1px] animate-in fade-in duration-150"
             onClick={() => setOpen(false)}
           />
-          <aside className="relative z-10 h-full w-[92vw] sm:max-w-[440px] flex flex-col bg-card border-r border-border shadow-2xl animate-in slide-in-from-left duration-200">
-            <div className="p-4 border-b border-border bg-muted/25 text-left flex items-start justify-between gap-2">
+          <aside className="relative z-10 h-full w-[92vw] sm:max-w-[440px] flex flex-col exec-surface-dialog border-r rounded-r-3xl shadow-2xl animate-in slide-in-from-left duration-200">
+            <div className="p-4 border-b border-slate-200/70 dark:border-white/10 bg-white/45 dark:bg-slate-900/35 text-left flex items-start justify-between gap-2 rounded-tr-3xl">
               <div className="min-w-0 flex-1">
                 <h2 className="text-base font-black text-foreground truncate">
                   {displayName}

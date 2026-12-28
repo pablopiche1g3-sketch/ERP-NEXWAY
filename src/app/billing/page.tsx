@@ -7054,9 +7054,10 @@ export default function BillingPage() {
   }
 
   return (
-    <div className="min-h-screen bg-transparent">
-      {/* Header Estilo Terminal */}
-      <div className="w-full max-w-[1920px] mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between mb-6 gap-4 print:hidden relative z-10 bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 p-4 px-6 rounded-2xl">
+    <div className="min-h-screen bg-transparent pt-2 sm:pt-3 pb-8">
+      {/* Header Estilo Terminal Glass */}
+      <div className="w-full max-w-[1920px] mx-auto px-2 sm:px-4 md:px-6 mb-5 print:hidden relative z-10">
+      <div className="w-full flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 exec-glass-shell p-4 px-5 sm:px-6 rounded-3xl">
         <div className="flex items-center gap-4">
           <Button variant="ghost" size="icon" className="w-8 h-8 rounded-lg bg-white/50 dark:bg-white/5 border border-slate-200 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-white/10" onClick={() => router.push('/')}>
             <ArrowLeft className="text-slate-600 dark:text-white/50" size={16} />
@@ -7224,10 +7225,11 @@ export default function BillingPage() {
           <ModeToggle />
         </div>
       </div>
+      </div>
 
       <div className="w-full max-w-[1920px] mx-auto px-2 sm:px-4 md:px-6 print:hidden relative z-10">
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6 w-full">
-          <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-auto rounded-[22px] flex flex-wrap w-fit max-w-full justify-start gap-1">
+          <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap w-fit max-w-full justify-start gap-1">
             {config?.['billing_facturacion'] !== false && isTabVisible('billing_facturacion') && (
               <TabsTrigger data-tour-id="tab-pos" value="facturacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
                 <ShoppingCart size={14} /> Venta
@@ -7292,18 +7294,18 @@ export default function BillingPage() {
           {/* TAB VENTA (Responsive optimizado para Tablet y Desktop) */}
           <TabsContent value="facturacion" className="outline-none animate-in fade-in duration-300">
             {/* SUPERFICIE ÚNICA UNIFICADA — FACTURACIÓN POS (SIN BLOQUES SEPARADOS) */}
-            <div className="rounded-2xl border border-border bg-card shadow-sm overflow-visible">
+            <div className="exec-glass-shell rounded-3xl overflow-visible">
               {/* FRANJA 1: TIPO DE DOCUMENTO, TURNO Y ACCIONES RÁPIDAS */}
-              <div className="px-4 py-2.5 border-b border-border bg-muted/20 flex flex-wrap items-center justify-between gap-2 rounded-t-2xl">
+              <div className="px-5 py-3 border-b border-slate-200/70 dark:border-white/10 bg-white/45 dark:bg-slate-900/35 flex flex-wrap items-center justify-between gap-2 rounded-t-3xl">
                 <div className="flex flex-wrap items-center gap-2.5">
                   {/* Selector segmentado CF / CCF */}
-                  <div className="inline-flex items-center p-0.5 rounded-xl bg-muted/80 border border-border">
+                  <div className="inline-flex items-center p-1 rounded-full bg-white/75 dark:bg-slate-900/60 border border-slate-200/80 dark:border-white/10 shadow-sm">
                     <button
                       type="button"
                       onClick={() => setDocType('CF')}
-                      className={`px-3 py-1 rounded-lg text-[11px] font-black transition-all ${
+                      className={`px-3.5 py-1 rounded-full text-[11px] font-black transition-all ${
                         docType === 'CF'
-                          ? 'bg-indigo-600 text-white shadow-xs'
+                          ? 'bg-indigo-600 text-white shadow-sm'
                           : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
@@ -7312,9 +7314,9 @@ export default function BillingPage() {
                     <button
                       type="button"
                       onClick={() => setDocType('CCF')}
-                      className={`px-3 py-1 rounded-lg text-[11px] font-black transition-all ${
+                      className={`px-3.5 py-1 rounded-full text-[11px] font-black transition-all ${
                         docType === 'CCF'
-                          ? 'bg-indigo-600 text-white shadow-xs'
+                          ? 'bg-indigo-600 text-white shadow-sm'
                           : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
@@ -8835,7 +8837,7 @@ export default function BillingPage() {
           {/* TAB AJUSTES Y DEVOLUCIONES (Rediseñado estilo POS con control por unidad y descuento unitario) */}
           <TabsContent value="ajustes_devoluciones" className="grid grid-cols-1 xl:grid-cols-12 gap-6 outline-none">
              <div className="xl:col-span-5 space-y-3.5">
-                <div className="bg-card border border-border rounded-[13px] p-5 flex flex-col gap-3 shadow-sm">
+                <div className="exec-glass-shell rounded-3xl p-5 flex flex-col gap-3">
                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-white/40">
                         Resumen de Nota Fiscal
@@ -9075,7 +9077,7 @@ export default function BillingPage() {
                 </div>
              </div>
              <div className="xl:col-span-7 space-y-4">
-                <div className="p-5 bg-white dark:bg-[#0a0a14] border border-slate-200 dark:border-white/10 rounded-[13px] shadow-md space-y-4 relative z-40">
+                <div className="p-5 exec-glass-shell rounded-3xl space-y-4 relative z-40">
                    <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-1.5 relative z-50">
                          <Label className="text-[10px] font-medium uppercase text-slate-500 dark:text-white/30 tracking-wider">Buscar Factura / Cliente</Label>
@@ -9331,8 +9333,8 @@ export default function BillingPage() {
              </div>
 
              {/* HISTORIAL COMPLETO DE NOTAS DE CRÉDITO (DTE-05) Y DÉBITO (DTE-06) */}
-             <div className="xl:col-span-12 bg-card border border-border rounded-[13px] shadow-sm overflow-hidden">
-               <div className="p-4 border-b border-border flex flex-wrap items-center justify-between gap-3 bg-muted/20">
+             <div className="xl:col-span-12 exec-glass-shell rounded-3xl overflow-hidden">
+               <div className="p-5 border-b border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-3 bg-white/45 dark:bg-slate-900/35">
                  <div>
                    <h3 className="text-sm font-black flex items-center gap-2 text-foreground">
                      <History size={16} className="text-rose-500" /> Historial de Notas Emitidas (NC y ND)
@@ -9548,10 +9550,10 @@ export default function BillingPage() {
 
            {/* TAB HISTORIAL */}
           <TabsContent value="historial" className="outline-none">
-            <div className="bg-card border border-border rounded-[13px] overflow-hidden shadow-sm">
+            <div className="exec-glass-shell rounded-3xl overflow-hidden">
               
               {/* Barra de Filtros de Historial */}
-              <div className="p-4 border-b border-slate-200 dark:border-white/5 bg-slate-50/50 dark:bg-black/20 flex flex-wrap items-center justify-between gap-3">
+              <div className="p-5 border-b border-slate-200/70 dark:border-white/10 bg-white/45 dark:bg-slate-900/35 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p className="text-[10px] font-bold text-slate-500 dark:text-white/30 uppercase tracking-wider mb-0.5">Historial de Ventas por Jornada</p>
                   <p className="text-[11px] text-slate-600 dark:text-white/60">
@@ -10298,7 +10300,7 @@ export default function BillingPage() {
           {/* TAB ARQUEO — Flujo Simple en 4 Pasos */}
           <TabsContent value="arqueo" className="space-y-5 outline-none">
             {/* Barra Superior: Fecha, Cierres Anteriores y Herramientas */}
-            <div className="p-4 bg-card border border-border rounded-2xl flex flex-wrap justify-between items-center gap-3 shadow-sm">
+            <div className="p-4 sm:p-5 exec-glass-shell rounded-3xl flex flex-wrap justify-between items-center gap-3">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-indigo-500/15 rounded-xl text-indigo-500">
                   <Clock size={18} />
@@ -10323,7 +10325,7 @@ export default function BillingPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex items-center p-1 rounded-full bg-muted border border-border">
+                <div className="inline-flex items-center p-1 rounded-full bg-white/75 dark:bg-slate-900/60 border border-slate-200/80 dark:border-white/10 shadow-sm">
                   <button
                     type="button"
                     onClick={() => setArqueoSubTab('corte')}
@@ -10422,7 +10424,7 @@ export default function BillingPage() {
               <div className="lg:col-span-6 space-y-5">
 
                 {/* PASO 1: CONTAR DINERO EN CAJA PARA EL FONDO BASE */}
-                <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
+                <div className="exec-glass-card rounded-3xl overflow-hidden">
                   <div className="p-4 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <span className="w-7 h-7 rounded-full bg-indigo-600 text-white text-xs font-black flex items-center justify-center shrink-0">1</span>
@@ -10602,7 +10604,7 @@ export default function BillingPage() {
                 </div>
 
                 {/* PASO 3: VERIFICAR TARJETAS Y DEMÁS FORMAS DE PAGO */}
-                <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
+                <div className="exec-glass-card rounded-3xl overflow-hidden">
                   <div className="p-4 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <span className="w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-black flex items-center justify-center shrink-0">3</span>
@@ -10897,7 +10899,7 @@ export default function BillingPage() {
               <div className="lg:col-span-6 space-y-5">
 
                 {/* PASO 2: DINERO PARA ENTREGA DE EFECTIVO (MODO RÁPIDO + DESGLOSE OPCIONAL) */}
-                <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
+                <div className="exec-glass-card rounded-3xl overflow-hidden">
                   <div className="p-4 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <span className="w-7 h-7 rounded-full bg-emerald-600 text-white text-xs font-black flex items-center justify-center shrink-0">2</span>
@@ -11049,7 +11051,7 @@ export default function BillingPage() {
                 </div>
 
                 {/* PASO 4: VALIDAR CUADRE Y CERRAR EL DÍA */}
-                <div className="bg-card border-2 border-indigo-500/30 rounded-2xl overflow-hidden shadow-md">
+                <div className="exec-glass-shell rounded-3xl overflow-hidden ring-1 ring-indigo-500/25">
                   <div className="p-4 border-b border-border bg-indigo-500/5 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <span className="w-7 h-7 rounded-full bg-amber-500 text-slate-950 text-xs font-black flex items-center justify-center shrink-0">4</span>
@@ -11151,7 +11153,7 @@ export default function BillingPage() {
 
             {/* HISTORIAL DE CIERRES DE DÍAS ANTERIORES (SUBPESTAÑA DEDICADA A ANCHO COMPLETO) */}
             {arqueoSubTab === 'historial' && (
-                <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
+                <div className="exec-glass-card rounded-3xl overflow-hidden">
                   <div className="p-4 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
                       <h4 className="text-xs font-black uppercase tracking-wider text-foreground flex items-center gap-1.5">
@@ -11328,8 +11330,8 @@ export default function BillingPage() {
               
               {/* Cuentas por Cobrar / Ventas al Crédito */}
               <div className="lg:col-span-8 space-y-4">
-                <div className="bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 rounded-[13px] overflow-hidden shadow-sm dark:shadow-none">
-                  <div className="bg-card text-foreground p-5 flex flex-col gap-3 border-b border-border">
+                <div className="exec-glass-shell rounded-3xl overflow-hidden">
+                  <div className="bg-white/45 dark:bg-slate-900/35 text-foreground p-5 flex flex-col gap-3 border-b border-slate-200/70 dark:border-white/10">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="text-sm font-bold flex items-center gap-2">
@@ -11743,8 +11745,8 @@ export default function BillingPage() {
 
               {/* Historial de Abonos Recientes (Filtrado: oculta cierres de caja al cajero) */}
               <div className="lg:col-span-4 space-y-4">
-                <div className="bg-white/40 dark:bg-white/5 backdrop-blur-md border border-white/50 dark:border-white/10 rounded-[13px] overflow-hidden shadow-sm dark:shadow-none">
-                  <div className="bg-card text-foreground p-4 border-b border-border flex flex-row items-center justify-between">
+                <div className="exec-glass-shell rounded-3xl overflow-hidden">
+                  <div className="bg-white/45 dark:bg-slate-900/35 text-foreground p-4 border-b border-slate-200/70 dark:border-white/10 flex flex-row items-center justify-between">
                     <div>
                       <h3 className="text-sm font-bold flex items-center gap-2">
                         <History size={16} className="text-emerald-400" /> Abonos Recientes de Clientes
@@ -11799,7 +11801,7 @@ export default function BillingPage() {
 
           {isUserAdmin && (
             <TabsContent value="foco_venta" className="space-y-6 outline-none">
-              <Card className="bg-card border-border rounded-2xl p-6 shadow-sm">
+              <Card className="exec-glass-shell border-0 rounded-3xl p-6">
                 <div className="mb-4">
                   <h3 className="text-sm font-black text-foreground uppercase tracking-wider flex items-center gap-1.5">
                     <Sparkles className="text-[#a5a8ff] drop-shadow-[0_0_6px_rgba(165,168,255,0.8)]" size={16} />

@@ -999,16 +999,16 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
     <>
       {/* VISTA EN PANTALLA — SUPERFICIE ÚNICA UNIFICADA (MISMO LENGUAJE VISUAL QUE FACTURACIÓN POS) */}
       <div className="print:hidden animate-in fade-in duration-300">
-        <div className="rounded-2xl border border-border bg-card shadow-sm overflow-visible">
+        <div className="exec-glass-shell rounded-3xl overflow-visible">
 
           {/* FRANJA 1: MODO COTIZADOR / CATÁLOGO STANDBY + FOLIO + ACCIONES RÁPIDAS */}
-          <div className="px-4 py-2.5 border-b border-border bg-muted/20 flex flex-wrap items-center justify-between gap-2.5 rounded-t-2xl">
+          <div className="px-5 py-3 border-b border-slate-200/70 dark:border-white/10 bg-white/45 dark:bg-slate-900/35 flex flex-wrap items-center justify-between gap-2.5 rounded-t-3xl">
             <div className="flex flex-wrap items-center gap-2.5">
-              <div className="inline-flex items-center p-0.5 rounded-lg bg-muted/80 border border-border">
+              <div className="inline-flex items-center p-1 rounded-full bg-white/75 dark:bg-slate-900/60 border border-slate-200/80 dark:border-white/10 shadow-sm">
                 <button
                   type="button"
                   onClick={() => setQuoteSubTab('cotizador')}
-                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center gap-1.5 ${
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 ${
                     quoteSubTab === 'cotizador'
                       ? 'bg-primary text-primary-foreground shadow-sm'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1019,7 +1019,7 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
                 <button
                   type="button"
                   onClick={() => setQuoteSubTab('catalogo')}
-                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center gap-1.5 ${
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 ${
                     quoteSubTab === 'catalogo'
                       ? 'bg-primary text-primary-foreground shadow-sm'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1180,7 +1180,7 @@ export default function QuotationsTab({ onQuotationSaved, onLoadQuoteToCart }: Q
               </div>
 
               {/* FRANJA 2: CLIENTE, NIT/NRC Y ASESOR EN LÍNEA (SIN TARJETAS SEPARADAS) */}
-              <div className="px-4 py-3 border-b border-border bg-card space-y-2.5">
+              <div className="px-4 py-3 border-b border-slate-200/70 dark:border-white/10 bg-transparent space-y-2.5">
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
                   {/* Cliente Receptor con búsqueda escrita instantánea */}
                   <div className="md:col-span-5 space-y-1">
