@@ -261,6 +261,7 @@ export default function BillingPage() {
     setSearchTerm('');
     setInventory([]);
     setCart([]);
+    setSelectedQuoteId(null);
   };
 
   const handleClearEstablishedStation = clearEstablishedStation;
@@ -365,17 +366,23 @@ export default function BillingPage() {
   }, [user]);
 
   // --- PERSISTENCIA Y DESCUENTOS ---
+  const [selectedQuoteId, setSelectedQuoteId] = useState<string | null>(null);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       try {
         const savedCart = localStorage.getItem('billing_draft_cart');
         const savedCustomer = localStorage.getItem('billing_draft_customer');
+        const savedQuoteId = localStorage.getItem('billing_draft_quote_id');
         if (savedCart) setCart(JSON.parse(savedCart));
         if (savedCustomer) {
           const c = JSON.parse(savedCustomer);
           if (c.name) setCustomerName(c.name);
           if (c.email) setCustomerEmail(c.email);
           if (c.selected) setSelectedCustomer(c.selected);
+        }
+        if (savedQuoteId && savedQuoteId.trim()) {
+          setSelectedQuoteId(savedQuoteId.trim());
         }
       } catch (e) {
         console.error('Error loading draft', e);
@@ -391,11 +398,20 @@ export default function BillingPage() {
         email: customerEmail,
         selected: selectedCustomer
       }));
+      if (selectedQuoteId) {
+        localStorage.setItem('billing_draft_quote_id', selectedQuoteId);
+      } else {
+        localStorage.removeItem('billing_draft_quote_id');
+      }
     }
-  }, [cart, customerName, customerEmail, selectedCustomer]);
+  }, [cart, customerName, customerEmail, selectedCustomer, selectedQuoteId]);
 
   useEffect(() => {
+    // Si el cliente tiene Lista de Precios Especial, prevalece su tarifa especial (no acumular descuento VIP/perfil encima)
+    if (selectedCustomer?.price_list_id) return;
     setCart(prev => prev.map(item => {
+      // Respetar precios exactos ya negociados/cotizados en una Pre-Factura cargada
+      if ((item as any).fromQuotation) return item;
       let discount = 0;
       const profile = selectedCustomer?.benefit_profile?.toLowerCase() || '';
       if (profile.includes('constructor')) discount = 0.15;
@@ -414,7 +430,6 @@ export default function BillingPage() {
   const [quotationsList, setQuotationsList] = useState<any[]>([]);
   const [pendingDraftsList, setPendingDraftsList] = useState<any[]>([]);
   const [loadingQuotes, setLoadingQuotes] = useState(false);
-  const [selectedQuoteId, setSelectedQuoteId] = useState<string | null>(null);
   const [selectedPendingSaleId, setSelectedPendingSaleId] = useState<string | null>(null);
 
   const [quoteSearchTerm, setQuoteSearchTerm] = useState('');
@@ -770,7 +785,7 @@ export default function BillingPage() {
       }
     } catch {}
 
-    setCart(finalItemsForCart);
+    setCart(finalItemsForCart.map((it: any) => ({ ...it, fromQuotation: true })));
     const qCustName = (quote.customer_name || '').trim();
     setCustomerName(qCustName);
     if (qCustName && customers?.length > 0) {
@@ -4054,8 +4069,9 @@ export default function BillingPage() {
             });
             setClientPricesMap(map);
             
-            // Re-evaluar precios de ítems actuales en el carrito
+            // Re-evaluar precios de ítems actuales en el carrito (respetando ítems ya cargados desde una cotización cerrada)
             setCart(prev => prev.map(item => {
+              if ((item as any).fromQuotation) return item;
               const skuUp = String(item.sku || '').trim().toUpperCase();
               const matchedPrice = map[item.sku] !== undefined ? map[item.sku] : map[skuUp];
               if (matchedPrice !== undefined) {
@@ -5585,6 +5601,7 @@ export default function BillingPage() {
         setCustomerEmail('');
         setSelectedCustomer(null);
         setSelectedPendingSaleId(null);
+        setSelectedQuoteId(null);
         setCashReceived('');
         setIsCheckoutOpen(false);
         setIsProcessing(false);
@@ -5841,8 +5858,32 @@ export default function BillingPage() {
       }
 
       // Marcar cotización / pre-factura como FACTURADA con traza CRM unificada (actualizando status y estado_comercial)
-      if (selectedQuoteId) {
-        const invoicedQuoteId = selectedQuoteId;
+      // Si selectedQuoteId se perdió en un reinicio anterior, también intenta detectar coincidencia exacta por cliente + SKUs/cantidades
+      let invoicedQuoteId: string | null = selectedQuoteId;
+      if (!invoicedQuoteId && quotationsList.length > 0 && cart.length > 0) {
+        const activeCustLower = String(customerName || selectedCustomer?.name || '').trim().toLowerCase();
+        const cartSig = [...cart]
+          .map((it) => `${String(it.sku || '').trim().toUpperCase()}:${Number(it.quantity || 0)}`)
+          .sort()
+          .join('|');
+        const matchedPending = quotationsList.find((q) => {
+          if (q.isPreFacturaSale) return false;
+          const qCust = String(q.customer_name || '').trim().toLowerCase();
+          if (!activeCustLower || qCust !== activeCustLower) return false;
+          const qItems = Array.isArray(q.items) ? q.items : [];
+          if (qItems.length !== cart.length) return false;
+          const qSig = [...qItems]
+            .map((it: any) => `${String(it.sku || '').trim().toUpperCase()}:${Number(it.quantity || 0)}`)
+            .sort()
+            .join('|');
+          return qSig === cartSig;
+        });
+        if (matchedPending?.id) {
+          invoicedQuoteId = matchedPending.id;
+        }
+      }
+
+      if (invoicedQuoteId) {
         let markedByApi = false;
         try {
           const apiRes = await callQuoteActionApi({
@@ -5850,30 +5891,35 @@ export default function BillingPage() {
             quoteId: invoicedQuoteId,
             converted_invoice_id: correlative,
           });
-          markedByApi = Boolean((apiRes as any)?.ok !== false);
+          markedByApi = Boolean((apiRes as any)?.ok === true);
         } catch {
           markedByApi = false;
         }
-        // Asegurar persistencia real en ambos campos (status + estado_comercial) incluso si el endpoint CRM falló o no actualizó estado_comercial
-        try {
-          const { error: updBothErr } = await supabase
-            .from('quotations')
-            .update({ status: 'FACTURADA', estado_comercial: 'FACTURADA' })
-            .eq('id', invoicedQuoteId);
-          if (updBothErr && !markedByApi) {
+        // Si el endpoint API falló o no devolvió ok: true, ejecutar fallback directo progresivo en Supabase
+        if (!markedByApi) {
+          try {
+            const { error: updBothErr } = await supabase
+              .from('quotations')
+              .update({ status: 'FACTURADA', estado_comercial: 'FACTURADA' })
+              .eq('id', invoicedQuoteId);
+            if (updBothErr) {
+              await supabase
+                .from('quotations')
+                .update({ status: 'FACTURADA' })
+                .eq('id', invoicedQuoteId);
+            }
+          } catch {
             await supabase
               .from('quotations')
               .update({ status: 'FACTURADA' })
               .eq('id', invoicedQuoteId);
           }
-        } catch {
-          await supabase
-            .from('quotations')
-            .update({ status: 'FACTURADA' })
-            .eq('id', invoicedQuoteId);
         }
         setQuotationsList((prev) => prev.filter((q) => q.id !== invoicedQuoteId));
         setSelectedQuoteId(null);
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem('billing_draft_quote_id');
+        }
         await fetchQuotations();
       }
 
@@ -8531,7 +8577,10 @@ export default function BillingPage() {
                         type="button"
                         variant="ghost"
                         size="sm"
-                        onClick={() => setCart([])}
+                        onClick={() => {
+                          setCart([]);
+                          setSelectedQuoteId(null);
+                        }}
                         className="w-full h-7 text-[10.5px] font-bold text-muted-foreground hover:text-rose-500"
                       >
                         Limpiar líneas ({cart.length})

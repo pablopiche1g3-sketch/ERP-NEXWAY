@@ -665,7 +665,9 @@ export async function POST(req: NextRequest) {
     if (!quoteId) return NextResponse.json({ error: 'quoteId requerido' }, { status: 400 });
 
     const { data: prev } = await admin.from('quotations').select('*').eq('id', quoteId).maybeSingle();
-    await admin
+
+    // Actualización progresiva verificando error real (evita falsos { ok: true } si falta alguna columna opcional)
+    let { error: updErr } = await admin
       .from('quotations')
       .update({
         status: 'FACTURADA',
@@ -675,6 +677,32 @@ export async function POST(req: NextRequest) {
         updated_at: nowIso,
       })
       .eq('id', quoteId);
+
+    if (updErr) {
+      const retryBoth = await admin
+        .from('quotations')
+        .update({
+          status: 'FACTURADA',
+          estado_comercial: 'FACTURADA',
+        })
+        .eq('id', quoteId);
+      updErr = retryBoth.error;
+    }
+
+    if (updErr) {
+      const retryStatus = await admin
+        .from('quotations')
+        .update({ status: 'FACTURADA' })
+        .eq('id', quoteId);
+      updErr = retryStatus.error;
+    }
+
+    if (updErr) {
+      return NextResponse.json(
+        { ok: false, error: updErr.message || 'No se pudo marcar la cotización como FACTURADA.' },
+        { status: 500 }
+      );
+    }
 
     try {
       await admin.from('cotizacion_seguimientos').insert({
