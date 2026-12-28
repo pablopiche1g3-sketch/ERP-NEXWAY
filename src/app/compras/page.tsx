@@ -7,7 +7,7 @@ import PurchasesTab from './components/PurchasesTab';
 import type { PurchaseOrderRecord } from './components/OrdersTab';
 import type { FormalPurchaseOrder } from '@/lib/procurement-flow';
 import { Truck, Loader2 } from 'lucide-react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { ModeToggle } from '@/components/mode-toggle';
 import { ModuleManualButton } from '@/components/ModuleManualButton';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
@@ -39,15 +39,6 @@ const UnifiedMailHub = dynamic(() => import('@/components/shared/UnifiedMailHub'
   ),
 });
 
-const FiscalSpecialDocsTab = dynamic(() => import('./components/FiscalSpecialDocsTab'), {
-  ssr: false,
-  loading: () => (
-    <div className="py-16 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-      <Loader2 className="h-4 w-4 animate-spin text-amber-500" /> Cargando DTE Especiales...
-    </div>
-  ),
-});
-
 const SupplierEvaluationPanel = dynamic(() => import('./components/SupplierEvaluationPanel'), {
   ssr: false,
   loading: () => (
@@ -58,6 +49,7 @@ const SupplierEvaluationPanel = dynamic(() => import('./components/SupplierEvalu
 });
 
 function ComprasContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const { isTabVisible } = useTenantPlan();
   const showOrdenes = isTabVisible('compras_ordenes');
@@ -71,24 +63,29 @@ function ComprasContent() {
     ? 'registro'
     : showBandeja
     ? 'gmail'
-    : 'especiales';
-  const [activeTab, setActiveTab] = useState(queryTab || firstAllowedTab);
+    : 'evaluacion';
+  const [activeTab, setActiveTab] = useState(
+    queryTab && queryTab !== 'especiales' ? (queryTab === 'ordenes' ? 'circuito' : queryTab) : firstAllowedTab
+  );
   const [pendingImportedDte, setPendingImportedDte] = useState<any | null>(null);
   const [pendingPurchaseOrder, setPendingPurchaseOrder] = useState<PurchaseOrderRecord | null>(null);
   const [pendingFormalPo, setPendingFormalPo] = useState<FormalPurchaseOrder | null>(null);
 
   useEffect(() => {
+    if (queryTab === 'especiales') {
+      router.replace('/accounting?tab=otros_dte');
+      return;
+    }
     if (queryTab) {
       setActiveTab(queryTab === 'ordenes' ? 'circuito' : queryTab);
     }
-  }, [queryTab]);
+  }, [queryTab, router]);
 
   useEffect(() => {
     const allowedMap: Record<string, boolean> = {
       circuito: showOrdenes,
       registro: showRegistro,
       gmail: showBandeja,
-      especiales: true,
       evaluacion: true,
     };
     if (!allowedMap[activeTab]) {
@@ -154,12 +151,6 @@ function ComprasContent() {
                 </TabsTrigger>
               )}
               <TabsTrigger
-                value="especiales"
-                className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-amber-600 data-[state=active]:text-white transition-all"
-              >
-                Otros DTE (FSE / Ret.)
-              </TabsTrigger>
-              <TabsTrigger
                 value="evaluacion"
                 className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
               >
@@ -204,9 +195,6 @@ function ComprasContent() {
             <UnifiedMailHub context="compras" onImportDteToPurchase={handleImportDteFromGmail} />
           </TabsContent>
         )}
-        <TabsContent value="especiales" className="m-0 outline-none w-full">
-          <FiscalSpecialDocsTab />
-        </TabsContent>
         <TabsContent value="evaluacion" className="m-0 outline-none w-full">
           <SupplierEvaluationPanel />
         </TabsContent>

@@ -56,6 +56,7 @@ import ManualAuditTab from './components/ManualAuditTab';
 import FixedAssetsAndAnnualCloseTab from './components/FixedAssetsAndAnnualCloseTab';
 import FiscalMonitorDteTab from './components/FiscalMonitorDteTab';
 import InventoryReconciliationAndNiifTab from './components/InventoryReconciliationAndNiifTab';
+import FiscalSpecialDocsTab from '@/app/compras/components/FiscalSpecialDocsTab';
 import { verifySecurityPin } from '@/lib/credit-authorization';
 import { logAuditEvent } from '@/lib/audit-trail';
 import { reverseDoubleEntryJournal } from '@/lib/accounting-journal';
@@ -396,6 +397,12 @@ export default function AccountingPage() {
       const ch = (params.get('channel') || '').toLowerCase();
       if (ch === 'institucional' || ch === 'estandar' || ch === 'consolidado') {
         setSelectedChannel(ch);
+      }
+      const qTab = (params.get('tab') || '').toLowerCase();
+      if (qTab === 'otros_dte' || qTab === 'especiales') {
+        setActiveTab('otros_dte');
+      } else if (qTab === 'monitor_dte' || qTab === 'sandbox_mh' || qTab === 'libros_iva' || qTab === 'mh_forms' || qTab === 'tributario') {
+        setActiveTab(qTab);
       }
     }
     const onRefresh = () => {
@@ -1330,8 +1337,8 @@ export default function AccountingPage() {
     if (activeTab === 'auditoria') {
       return { badge: 'Paso 3 · Semanal / Cierre', text: 'Revisa el detalle manual y verifica que cada partida tenga respaldo documental antes del cierre fiscal.' };
     }
-    if (['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh'].includes(activeTab)) {
-      return { badge: 'Paso 4 · Mensual (MH)', text: 'Exporta los 3 Libros de IVA (CSV), valida tu declaración F-07 / F-14 y verifica los sellos DTE antes de los primeros 10 días hábiles.' };
+    if (['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh', 'monitor_dte', 'otros_dte'].includes(activeTab)) {
+      return { badge: 'Paso 4 · Mensual (MH)', text: 'Exporta los 3 Libros de IVA (CSV), valida tu declaración F-07 / F-14, emite Otros DTE (FSE / Ret. / Exp.) y verifica sellos DTE.' };
     }
     if (activeTab === 'balance-comprobacion') {
       return { badge: 'Paso 5 · Cierre de Mes', text: 'Confirma que el total del Debe sea igual al total del Haber antes de emitir los reportes financieros.' };
@@ -2155,12 +2162,12 @@ export default function AccountingPage() {
               <button
                 type="button"
                 onClick={() => {
-                  if (!['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh', 'monitor_dte'].includes(activeTab)) {
+                  if (!['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh', 'monitor_dte', 'otros_dte'].includes(activeTab)) {
                     setActiveTab(isTabVisible('contab_libros_iva') ? 'libros_iva' : 'sandbox_mh');
                   }
                 }}
                 className={`inline-flex items-center justify-center whitespace-nowrap rounded-xl px-4 py-2 font-bold text-xs md:text-sm transition-all ${
-                  ['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh', 'monitor_dte'].includes(activeTab)
+                  ['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh', 'monitor_dte', 'otros_dte'].includes(activeTab)
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-foreground'
                 }`}
@@ -2256,7 +2263,7 @@ export default function AccountingPage() {
           )}
 
           {/* Sub-barra unificada para Hacienda e IVA (MH) */}
-          {['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh', 'monitor_dte'].includes(activeTab) && (
+          {['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh', 'monitor_dte', 'otros_dte'].includes(activeTab) && (
             <div className="exec-glass-card flex flex-wrap items-center gap-1.5 p-1.5 rounded-full w-fit">
               {isTabVisible('contab_libros_iva') && (
                 <>
@@ -2311,8 +2318,21 @@ export default function AccountingPage() {
                   </Button>
                 </>
               )}
+              <Button
+                type="button"
+                size="sm"
+                variant={activeTab === 'otros_dte' ? 'default' : 'ghost'}
+                onClick={() => setActiveTab('otros_dte')}
+                className="rounded-xl h-8 text-xs font-bold gap-1.5"
+              >
+                <FileText size={13} /> 6. Otros DTE (FSE / Ret. / Exp.)
+              </Button>
             </div>
           )}
+
+          <TabsContent value="otros_dte" className="space-y-6 outline-none">
+            <FiscalSpecialDocsTab />
+          </TabsContent>
 
           {isTabVisible('contab_centro_mh') && (
             <>
@@ -3148,7 +3168,7 @@ export default function AccountingPage() {
                         {filteredFseDocs.length === 0 ? (
                           <TableRow>
                             <TableCell colSpan={7} className="text-center py-12 text-slate-400 dark:text-muted-foreground text-xs italic">
-                              No hay Facturas de Sujeto Excluido (DTE-14) emitidas en {filterMonth}/{filterYear}. Emítelas desde Compras → Documentos Fiscales Especiales.
+                              No hay Facturas de Sujeto Excluido (DTE-14) emitidas en {filterMonth}/{filterYear}. Emítelas desde Contabilidad → 4. Hacienda e IVA (MH) → 6. Otros DTE (FSE / Ret. / Exp.).
                             </TableCell>
                           </TableRow>
                         ) : (
