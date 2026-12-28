@@ -327,11 +327,11 @@ export function OperationalRemindersPanel({
             <Bell size={13} className="text-indigo-500" />
             Recordatorios y Entregas Pendientes
           </span>
-          <div className="inline-flex items-center bg-muted/60 border border-border p-0.5 rounded-lg">
+          <div className="inline-flex items-center bg-white/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-white/10 p-1 rounded-full shadow-sm">
             <button
               type="button"
               onClick={() => setFilterTab('pendientes')}
-              className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-all ${
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold transition-all ${
                 filterTab === 'pendientes'
                   ? 'bg-indigo-600 text-white shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
@@ -342,7 +342,7 @@ export function OperationalRemindersPanel({
             <button
               type="button"
               onClick={() => setFilterTab('hoy')}
-              className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-all ${
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold transition-all ${
                 filterTab === 'hoy'
                   ? 'bg-amber-500 text-slate-950 shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
@@ -353,7 +353,7 @@ export function OperationalRemindersPanel({
             <button
               type="button"
               onClick={() => setFilterTab('completados')}
-              className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-all ${
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold transition-all ${
                 filterTab === 'completados'
                   ? 'bg-emerald-600 text-white shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
@@ -364,7 +364,7 @@ export function OperationalRemindersPanel({
             <button
               type="button"
               onClick={() => setFilterTab('calendario')}
-              className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-all ${
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold transition-all ${
                 filterTab === 'calendario'
                   ? 'bg-sky-600 text-white shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
@@ -380,7 +380,7 @@ export function OperationalRemindersPanel({
             type="button"
             size="sm"
             onClick={() => setShowComposer((v) => !v)}
-            className="h-7 px-2.5 rounded-lg text-[11px] font-black bg-indigo-600 hover:bg-indigo-700 text-white gap-1"
+            className="h-7 px-3 rounded-full text-[11px] font-black bg-indigo-600 hover:bg-indigo-700 text-white gap-1 shadow-sm"
           >
             {showComposer ? <ChevronUp size={12} /> : <Plus size={12} />}
             {showComposer ? 'Cerrar' : 'Nuevo Recordatorio'}
@@ -394,7 +394,7 @@ export function OperationalRemindersPanel({
       {filterTab !== 'calendario' && showComposer && (
         <form
           onSubmit={handleAddReminder}
-          className="p-3 rounded-xl bg-muted/35 border border-indigo-500/30 space-y-2.5 animate-in fade-in duration-150"
+          className="exec-glass-card p-3.5 rounded-2xl space-y-2.5 animate-in fade-in duration-150"
         >
           {/* Chips de categoría rápida */}
           <div className="flex flex-wrap items-center gap-1.5">
@@ -518,10 +518,10 @@ export function OperationalRemindersPanel({
             <div
               key={autoItem.id}
               onClick={() => router.push(autoItem.path)}
-              className={`p-2.5 rounded-xl border cursor-pointer transition-all flex items-center justify-between gap-2.5 ${
+              className={`exec-glass-card p-3 rounded-2xl cursor-pointer transition-all hover:-translate-y-0.5 flex items-center justify-between gap-2.5 border-l-2 ${
                 autoItem.urgent
-                  ? 'bg-rose-500/[0.06] border-rose-500/35 hover:border-rose-500/70'
-                  : 'bg-sky-500/[0.05] border-sky-500/30 hover:border-sky-500/60'
+                  ? 'border-l-rose-500'
+                  : 'border-l-sky-500'
               }`}
             >
               <div className="flex items-start gap-2 min-w-0">
@@ -557,12 +557,12 @@ export function OperationalRemindersPanel({
           return (
             <div
               key={rem.id}
-              className={`p-2.5 rounded-xl border transition-all flex items-start justify-between gap-2.5 ${
+              className={`exec-glass-card p-3 rounded-2xl transition-all hover:-translate-y-0.5 flex items-start justify-between gap-2.5 ${
                 rem.status === 'completed'
-                  ? 'bg-muted/25 border-border/60 opacity-75'
+                  ? 'opacity-65'
                   : isOverdue || rem.priority === 'URGENTE'
-                  ? 'bg-rose-500/[0.05] border-rose-500/35'
-                  : 'bg-card border-border hover:border-indigo-500/40'
+                  ? 'border-l-2 border-l-rose-500'
+                  : 'border-l-2 border-l-indigo-500/50'
               }`}
             >
               <div className="flex items-start gap-2.5 min-w-0 flex-1">

@@ -617,7 +617,7 @@ export function AsistenteGuiaERP() {
     return (
       <div
         key={task.id}
-        className="p-3 rounded-xl border border-border bg-card/80 dark:bg-white/[0.03] transition-all hover:border-indigo-500/30"
+        className="exec-glass-card p-3.5 rounded-2xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md"
       >
         <div className="flex gap-2.5 items-start">
           {isCompleted ? (
@@ -652,7 +652,7 @@ export function AsistenteGuiaERP() {
 
             {/* Resumen compacto (máx 2 líneas) para no saturar la vista */}
             {task.itemsPreview && task.itemsPreview.length > 0 && (
-              <div className="px-2.5 py-1.5 rounded-lg bg-muted/40 dark:bg-black/25 border border-border/60 space-y-0.5">
+              <div className="px-3 py-2 rounded-xl bg-slate-100/80 dark:bg-slate-950/45 border border-slate-200/70 dark:border-white/10 space-y-0.5">
                 {task.itemsPreview.slice(0, 2).map((line, idx) => (
                   <div key={idx} className="text-[10px] font-mono text-foreground/85 truncate">
                     • {line}
@@ -677,7 +677,7 @@ export function AsistenteGuiaERP() {
                   size="sm"
                   disabled={restockingKey !== null}
                   onClick={() => handleDirectRestock(stats.criticalProductsList || [], 'card-all')}
-                  className="h-7 px-2.5 text-[10px] font-black uppercase tracking-wider rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1"
+                  className="h-7 px-3 text-[10px] font-black uppercase tracking-wider rounded-full bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1"
                 >
                   {restockingKey === 'card-all' ? (
                     <Loader2 size={12} className="animate-spin" />
@@ -692,7 +692,7 @@ export function AsistenteGuiaERP() {
                 <Button
                   size="sm"
                   onClick={() => router.push(task.actionPath!)}
-                  className="h-7 px-2.5 text-[10px] font-black uppercase tracking-wider rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm flex items-center gap-1"
+                  className="h-7 px-3 text-[10px] font-black uppercase tracking-wider rounded-full bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm flex items-center gap-1"
                 >
                   {task.actionLabel}
                   <ArrowUpRight size={12} />
@@ -703,7 +703,7 @@ export function AsistenteGuiaERP() {
                   size="sm"
                   variant="outline"
                   onClick={() => router.push(task.secondaryActionPath!)}
-                  className="h-7 px-2.5 text-[10px] font-bold rounded-lg border-border bg-background/80 hover:bg-accent text-foreground flex items-center gap-1"
+                  className="h-7 px-3 text-[10px] font-bold rounded-full border-slate-300/80 dark:border-white/15 bg-white/70 dark:bg-white/[0.06] hover:bg-white dark:hover:bg-white/15 text-foreground flex items-center gap-1"
                 >
                   {task.secondaryActionLabel}
                   <ArrowUpRight size={11} />
@@ -811,13 +811,13 @@ export function AsistenteGuiaERP() {
 
   return (
     <>
-      <Card className="bg-card rounded-2xl mb-4 overflow-hidden relative z-10 border-border shadow-sm">
+      <Card className="exec-glass-shell rounded-3xl mb-6 overflow-hidden relative z-10 border-0">
         <CardHeader
-          className="px-4 py-2.5 bg-card dark:bg-slate-950/80 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 cursor-pointer select-none"
+          className="px-5 py-3.5 bg-white/45 dark:bg-slate-900/35 flex flex-col lg:flex-row lg:items-center justify-between gap-3 cursor-pointer select-none"
           onClick={() => setIsOpen(!isOpen)}
         >
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-indigo-500/10 border border-indigo-500/25 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-2xl bg-indigo-500/15 border border-indigo-400/30 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0 shadow-sm">
               <Award size={16} />
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -844,10 +844,10 @@ export function AsistenteGuiaERP() {
                 setOnlyZeroStockFilter(true);
                 setPriorityModalTab('criticos');
               }}
-              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                 outOfStockCount > 0
                   ? 'bg-red-600 hover:bg-red-700 border-red-500 text-white shadow-sm shadow-red-600/25'
-                  : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
+                  : 'bg-white/60 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-muted-foreground hover:text-foreground'
               }`}
               title="Ver productos agotados con 0 existencias (global o en bodega)"
             >
@@ -862,10 +862,10 @@ export function AsistenteGuiaERP() {
                 setOnlyZeroStockFilter(false);
                 setPriorityModalTab('criticos');
               }}
-              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                 criticalCount > 0
-                  ? 'bg-rose-500/10 border-rose-500/30 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400'
-                  : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
+                  ? 'bg-rose-500/12 border-rose-500/30 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300'
+                  : 'bg-white/60 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-muted-foreground hover:text-foreground'
               }`}
               title="Ver todos los productos por pedir (agotados + bajo mínimo)"
             >
@@ -880,10 +880,10 @@ export function AsistenteGuiaERP() {
                 setPanelView('agenda');
                 setIsOpen(true);
               }}
-              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                 remindersCount > 0
-                  ? 'bg-indigo-500/15 border-indigo-500/35 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300'
-                  : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
+                  ? 'bg-indigo-500/15 border-indigo-400/35 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300'
+                  : 'bg-white/60 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-muted-foreground hover:text-foreground'
               }`}
               title="Abrir Recordatorios y Entregas Pendientes"
             >
@@ -895,10 +895,10 @@ export function AsistenteGuiaERP() {
             <button
               type="button"
               onClick={() => router.push('/compras?tab=ordenes')}
-              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                 stats.pendingOrdersCount > 0
-                  ? 'bg-amber-500/10 border-amber-500/30 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400'
-                  : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
+                  ? 'bg-amber-500/12 border-amber-500/30 hover:bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                  : 'bg-white/60 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-muted-foreground hover:text-foreground'
               }`}
               title="Ir a Órdenes de Compra"
             >
@@ -917,10 +917,10 @@ export function AsistenteGuiaERP() {
                     router.push('/logistica?tab=traslados');
                   }
                 }}
-                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+                className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                   totalTransfersActiveCount > 0
-                    ? 'bg-sky-500/10 border-sky-500/35 hover:bg-sky-500/20 text-sky-600 dark:text-sky-400'
-                    : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
+                    ? 'bg-sky-500/12 border-sky-500/35 hover:bg-sky-500/20 text-sky-600 dark:text-sky-300'
+                    : 'bg-white/60 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-muted-foreground hover:text-foreground'
                 }`}
                 title="Solicitudes de traslado y envíos en tránsito entre tiendas"
               >
@@ -933,10 +933,10 @@ export function AsistenteGuiaERP() {
             <button
               type="button"
               onClick={() => setPriorityModalTab('estancados')}
-              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                 stagnantCount > 0
-                  ? 'bg-indigo-500/10 border-indigo-500/30 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400'
-                  : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
+                  ? 'bg-indigo-500/12 border-indigo-400/30 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300'
+                  : 'bg-white/60 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-muted-foreground hover:text-foreground'
               }`}
               title="Ver productos sin rotación en 30 días"
             >
@@ -949,7 +949,7 @@ export function AsistenteGuiaERP() {
               <button
                 type="button"
                 onClick={() => setIsOpen(true)}
-                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+                className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                   pendingNcAlerts.length > 0
                     ? 'bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300'
                     : 'bg-emerald-500/15 border-emerald-500/40 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300'
@@ -968,7 +968,7 @@ export function AsistenteGuiaERP() {
               <button
                 type="button"
                 onClick={() => setIsOpen(true)}
-                className="px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 bg-rose-500/10 border-rose-500/35 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400"
+                className="px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 bg-rose-500/12 border-rose-500/35 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300"
                 title="Facturas al crédito vencidas o por vencer (Clientes y Proveedores)"
               >
                 <DollarSign size={12} />
@@ -981,7 +981,7 @@ export function AsistenteGuiaERP() {
               type="button"
               size="sm"
               onClick={() => window.dispatchEvent(new CustomEvent('nexway:open-nexbot'))}
-              className="h-7 px-2.5 text-[11px] font-bold rounded-lg gap-1 bg-indigo-600 hover:bg-indigo-700 text-white"
+              className="h-7 px-3 text-[11px] font-bold rounded-full gap-1 bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm"
               title="Hablar con NexBot IA sobre las alertas del BMS"
             >
               <Sparkles size={12} /> NexBot
@@ -992,7 +992,7 @@ export function AsistenteGuiaERP() {
               variant="outline"
               size="sm"
               onClick={() => setIsOpen(!isOpen)}
-              className="h-7 px-2.5 text-[11px] font-bold rounded-lg gap-1"
+              className="h-7 px-3 text-[11px] font-bold rounded-full gap-1 bg-white/70 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/15"
             >
               {isOpen ? 'Ocultar' : 'Ver Panel'}
               {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
@@ -1001,7 +1001,7 @@ export function AsistenteGuiaERP() {
         </CardHeader>
 
         {isOpen && (
-          <CardContent className="p-4 border-t border-border bg-background/50 space-y-4">
+          <CardContent className="p-5 border-t border-slate-200/70 dark:border-white/10 bg-transparent space-y-4">
             {activeTransfersList.length > 0 && (
               <div className="rounded-xl border border-sky-300/60 dark:border-sky-800/60 bg-sky-50/50 dark:bg-sky-950/20 p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1113,7 +1113,7 @@ export function AsistenteGuiaERP() {
             )}
 
             {totalCreditDueCount > 0 && (
-              <div className="rounded-xl border border-rose-300/60 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/15 p-3 space-y-2">
+              <div className="exec-glass-card rounded-2xl border-l-2 border-l-rose-500 p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-black text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
                     <DollarSign size={14} /> Créditos Vencidos o Por Vencer (≤ 5 días)
@@ -1125,7 +1125,7 @@ export function AsistenteGuiaERP() {
                         size="sm"
                         variant="outline"
                         onClick={() => router.push('/finanzas?tab=cxc')}
-                        className="h-7 text-[11px] font-bold rounded-lg gap-1"
+                        className="h-7 px-3 text-[11px] font-bold rounded-full gap-1 bg-white/70 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/15"
                       >
                         Ir a CXC ({creditDueAlerts.clientAlerts.length}) <ArrowUpRight size={12} />
                       </Button>
@@ -1136,7 +1136,7 @@ export function AsistenteGuiaERP() {
                         size="sm"
                         variant="outline"
                         onClick={() => router.push('/finanzas?tab=cxp')}
-                        className="h-7 text-[11px] font-bold rounded-lg gap-1"
+                        className="h-7 px-3 text-[11px] font-bold rounded-full gap-1 bg-white/70 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/15"
                       >
                         Ir a CXP ({creditDueAlerts.supplierAlerts.length}) <ArrowUpRight size={12} />
                       </Button>
@@ -1147,7 +1147,7 @@ export function AsistenteGuiaERP() {
                   {[...creditDueAlerts.clientAlerts.slice(0, 3), ...creditDueAlerts.supplierAlerts.slice(0, 3)].map(al => (
                     <div
                       key={`${al.side}_${al.id}`}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-card border border-border/70 text-[11px]"
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/65 dark:bg-slate-950/45 border border-slate-200/70 dark:border-white/10 text-[11px]"
                     >
                       <div className="min-w-0">
                         <Badge
@@ -1173,11 +1173,11 @@ export function AsistenteGuiaERP() {
 
             {/* SUB-BARRA COMPACTA: RESUMEN OPERATIVO VS AGENDA TÁCTICA (Evita mostrar todo apilado) */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex items-center bg-muted/60 border border-border p-0.5 rounded-xl">
+              <div className="inline-flex items-center bg-white/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-white/10 p-1 rounded-full shadow-sm">
                 <button
                   type="button"
                   onClick={() => setPanelView('resumen')}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                  className={`px-3.5 py-1 rounded-full text-xs font-bold transition-all ${
                     panelView === 'resumen'
                       ? 'bg-indigo-600 text-white shadow-sm'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1188,7 +1188,7 @@ export function AsistenteGuiaERP() {
                 <button
                   type="button"
                   onClick={() => setPanelView('agenda')}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                  className={`px-3.5 py-1 rounded-full text-xs font-bold transition-all ${
                     panelView === 'agenda'
                       ? 'bg-indigo-600 text-white shadow-sm'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1241,7 +1241,7 @@ export function AsistenteGuiaERP() {
                   <div className="space-y-2">
                     {visibleTasks.filter(t => t.category === 'setup').map(task => renderGuideTaskCard(task))}
                     {visibleTasks.filter(t => t.category === 'setup').length === 0 && (
-                      <div className="p-3 rounded-xl border border-border bg-card/60 flex items-center justify-between gap-2">
+                      <div className="exec-glass-card p-3.5 rounded-2xl flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <CheckCircle size={14} className="text-emerald-500 shrink-0" />
                           <span className="text-xs font-bold text-foreground">Inventario sin quiebres ({stats.productsCount} SKUs)</span>
@@ -1272,7 +1272,7 @@ export function AsistenteGuiaERP() {
                   <div className="space-y-2">
                     {visibleTasks.filter(t => t.category === 'operations').map(task => renderGuideTaskCard(task))}
                     {visibleTasks.filter(t => t.category === 'operations').length === 0 && (
-                      <div className="p-3 rounded-xl border border-border bg-card/60 flex items-center gap-2">
+                      <div className="exec-glass-card p-3.5 rounded-2xl flex items-center gap-2">
                         <CheckCircle size={14} className="text-emerald-500 shrink-0" />
                         <span className="text-xs font-bold text-foreground">Caja y pedidos al día</span>
                       </div>
@@ -1300,7 +1300,7 @@ export function AsistenteGuiaERP() {
                   <div className="space-y-2">
                     {visibleTasks.filter(t => t.category === 'opportunities').map(task => renderGuideTaskCard(task))}
                     {visibleTasks.filter(t => t.category === 'opportunities').length === 0 && (
-                      <div className="p-3 rounded-xl border border-border bg-card/60 flex items-center gap-2">
+                      <div className="exec-glass-card p-3.5 rounded-2xl flex items-center gap-2">
                         <CheckCircle size={14} className="text-emerald-500 shrink-0" />
                         <span className="text-xs font-bold text-foreground">Rotación saludable (30 días)</span>
                       </div>
