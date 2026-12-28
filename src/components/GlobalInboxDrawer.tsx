@@ -18,6 +18,7 @@ import {
   MessageSquare,
   MessageSquarePlus,
   Package,
+  PackageCheck,
   RefreshCw,
   RotateCcw,
   Search,
@@ -34,6 +35,8 @@ import {
 import { useInbox, type InboxDirectoryUser, type InboxDrawerTab } from '@/contexts/InboxContext';
 import { useUser } from '@/supabase/use-user';
 import { supabase } from '@/supabase/client';
+import { useToast } from '@/hooks/use-toast';
+import { receiveTransferInStore } from '@/lib/transfer-reception';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -150,7 +153,8 @@ function applyMentionReplacement(text: string, userName: string): string {
 
 export function GlobalInboxDrawer() {
   const router = useRouter();
-  const { role, isAdmin } = useUser();
+  const { role, isAdmin, assignedWarehouseId } = useUser();
+  const { toast } = useToast();
   const {
     visibleThreads,
     directoryUsers,
@@ -206,6 +210,7 @@ export function GlobalInboxDrawer() {
   // Estado de respuesta dentro del hilo abierto
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
+  const [receivingTransfer, setReceivingTransfer] = useState(false);
   const [showReplyMentionPicker, setShowReplyMentionPicker] = useState(false);
   const [showDraftMentionPicker, setShowDraftMentionPicker] = useState(false);
 
@@ -573,6 +578,57 @@ export function GlobalInboxDrawer() {
       }
     } finally {
       setSendingReply(false);
+    }
+  };
+
+  const handleQuickReceiveTransfer = async (thread: InboxThreadRecord) => {
+    if (!thread.entity_id || receivingTransfer) return;
+    setReceivingTransfer(true);
+    try {
+      const res = await receiveTransferInStore({
+        transferId: thread.entity_id,
+        receivedByEmail: currentUserEmail,
+        receivedByLabel: currentUserEmail || 'Caja POS',
+        restrictedWarehouseId: !isAdmin ? assignedWarehouseId : null,
+      });
+
+      if (res.ok) {
+        await replyToThread(
+          thread,
+          `✅ Recepcionado en ${res.destinationName || 'Sala de Venta'} (${res.totalUnits || 0} uds) — stock cargado y listo para facturar.`,
+          {
+            nextStatus: 'RESUELTO',
+            messageType: 'QUICK_STATUS',
+            actionCode: 'RECEPCIONADO',
+          }
+        );
+        toast({
+          title: `Producto recepcionado (${res.correlative || 'Traslado'})`,
+          description: `Se cargaron ${res.totalUnits || 0} uds en ${res.destinationName || 'Sala de Venta'} y ya están disponibles en POS.`,
+        });
+      } else if (res.alreadyReceived) {
+        await replyToThread(
+          thread,
+          `Traslado ${res.correlative || ''} ya había sido recepcionado en ${res.destinationName || 'destino'}. Hilo cerrado.`,
+          {
+            nextStatus: 'RESUELTO',
+            messageType: 'QUICK_STATUS',
+            actionCode: 'RECEPCIONADO',
+          }
+        );
+        toast({
+          title: 'Traslado ya recepcionado',
+          description: res.error || 'El stock ya fue acreditado anteriormente.',
+        });
+      } else {
+        toast({
+          variant: 'destructive',
+          title: 'No se pudo recepcionar',
+          description: res.error || 'Verifica el estado del traslado en Logística → Traslados.',
+        });
+      }
+    } finally {
+      setReceivingTransfer(false);
     }
   };
 
@@ -1327,6 +1383,36 @@ export function GlobalInboxDrawer() {
                       </div>
                     </div>
                   )}
+
+                  {/* RECEPCIÓN RÁPIDA EN 1 CLIC PARA TRASLADOS HACIA SALA DE VENTA */}
+                  {selectedThread.entity_type === 'TRASLADO' &&
+                    selectedThread.entity_id &&
+                    !isThreadClosed(selectedThread.status) && (
+                      <div className="p-2.5 rounded-xl bg-emerald-500/[0.08] border border-emerald-500/35 flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-[9.5px] font-black uppercase text-emerald-700 dark:text-emerald-300 block">
+                            Recepción en Tienda / Sala de Venta:
+                          </span>
+                          <span className="text-[10.5px] text-muted-foreground">
+                            Al llegar el producto, recíbelo aquí para sumarlo al stock del POS al instante.
+                          </span>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={receivingTransfer || sendingReply}
+                          onClick={() => handleQuickReceiveTransfer(selectedThread)}
+                          className="h-7 px-2.5 text-[10.5px] font-black bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg gap-1 shrink-0"
+                        >
+                          {receivingTransfer ? (
+                            <Loader2 size={12} className="animate-spin" />
+                          ) : (
+                            <PackageCheck size={12} />
+                          )}
+                          Recepcionar Producto
+                        </Button>
+                      </div>
+                    )}
 
                   {/* TARJETA DE VERIFICACIÓN / APROBACIÓN CON PIN */}
                   {selectedThread.category === 'APROBACION' &&

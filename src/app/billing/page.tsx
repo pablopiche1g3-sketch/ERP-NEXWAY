@@ -7,6 +7,7 @@ import {
   Plus, 
   Trash2, 
   ArrowLeft, 
+  ArrowLeftRight, 
   ShoppingCart,
   History,
   Calculator,
@@ -147,6 +148,7 @@ import {
   type MotoUnit,
 } from '@/lib/moto-dispatch';
 import { CashierMotoSyncModal } from '@/components/CashierMotoSyncModal';
+import { receiveTransferInStore } from '@/lib/transfer-reception';
 import { FocoVentaKPI } from '@/components/FocoVentaKPI';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -1493,6 +1495,279 @@ export default function BillingPage() {
   const [qtNotes, setQtNotes] = useState('');
   const [qtPriority, setQtPriority] = useState<'URGENTE' | 'NORMAL'>('URGENTE');
   const [sendingQuickTransfer, setSendingQuickTransfer] = useState(false);
+  const [pendingIncomingTransfers, setPendingIncomingTransfers] = useState<any[]>([]);
+  const [loadingIncomingTransfers, setLoadingIncomingTransfers] = useState(false);
+  const [receivingQuickTransferId, setReceivingQuickTransferId] = useState<string | null>(null);
+  const [quoteStockByWhMap, setQuoteStockByWhMap] = useState<Record<string, Record<string, number>>>({});
+  const [requestingQuoteTransferId, setRequestingQuoteTransferId] = useState<string | null>(null);
+
+  const loadPendingIncomingTransfers = async (destWhOverride?: string) => {
+    const targetDestId = destWhOverride || activeWarehouse?.id || qtDestWh;
+    if (!targetDestId) {
+      setPendingIncomingTransfers([]);
+      return;
+    }
+    setLoadingIncomingTransfers(true);
+    try {
+      const { data } = await supabase
+        .from('traslados_circuito')
+        .select('*')
+        .eq('destino_id', targetDestId)
+        .in('estado', ['PENDIENTE', 'SOLICITADO', 'EN_PICKING', 'DESPACHADO'])
+        .order('created_at', { ascending: false })
+        .limit(12);
+      setPendingIncomingTransfers(data || []);
+    } catch {
+      setPendingIncomingTransfers([]);
+    } finally {
+      setLoadingIncomingTransfers(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isQuickTransferOpen) return;
+    void loadPendingIncomingTransfers(qtDestWh || activeWarehouse?.id);
+  }, [isQuickTransferOpen, qtDestWh, activeWarehouse?.id]);
+
+  // Cargar existencias por bodega para detectar faltantes en Sala de Venta dentro de Pre-Facturas Pendientes
+  const loadQuoteWarehousesStock = async (quotes: any[]) => {
+    const skus = Array.from(
+      new Set(
+        (quotes || [])
+          .flatMap((q: any) => (Array.isArray(q.items) ? q.items : []))
+          .map((it: any) => String(it?.sku || '').trim())
+          .filter(Boolean)
+      )
+    );
+    if (skus.length === 0) {
+      setQuoteStockByWhMap({});
+      return;
+    }
+    try {
+      const { data } = await supabase
+        .from('inventory_stock')
+        .select('sku, warehouse_id, quantity')
+        .in('sku', skus);
+      const map: Record<string, Record<string, number>> = {};
+      (data || []).forEach((row: any) => {
+        const skuKey = String(row.sku || '').trim().toUpperCase();
+        if (!skuKey || !row.warehouse_id) return;
+        if (!map[skuKey]) map[skuKey] = {};
+        map[skuKey][row.warehouse_id] = parseFloat(row.quantity) || 0;
+      });
+      setQuoteStockByWhMap(map);
+    } catch {
+      setQuoteStockByWhMap({});
+    }
+  };
+
+  useEffect(() => {
+    if (!showQuotationsDialog) return;
+    void loadQuoteWarehousesStock(quotationsList);
+  }, [showQuotationsDialog, quotationsList]);
+
+  // Refrescar inventario del POS en vivo al recepcionar un traslado desde Mi Buzón o Pedir a Bodega
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onTransfersUpdated = () => {
+      void loadBillingData();
+      if (isQuickTransferOpen) void loadPendingIncomingTransfers(qtDestWh || activeWarehouse?.id);
+      if (showQuotationsDialog) void loadQuoteWarehousesStock(quotationsList);
+    };
+    window.addEventListener('nexway:transfers-updated', onTransfersUpdated);
+    return () => window.removeEventListener('nexway:transfers-updated', onTransfersUpdated);
+  }, [isQuickTransferOpen, showQuotationsDialog, qtDestWh, activeWarehouse?.id, quotationsList]);
+
+  const handleReceiveQuickTransferInPos = async (transferId: string) => {
+    setReceivingQuickTransferId(transferId);
+    try {
+      const res = await receiveTransferInStore({
+        transferId,
+        receivedByEmail: user?.email || null,
+        receivedByLabel: getSafeOperatorLabel(user?.email, 'Caja POS'),
+        restrictedWarehouseId: !isUserAdmin ? assignedWarehouseId : null,
+      });
+      if (res.ok) {
+        toast({
+          title: `Mercadería recepcionada (${res.correlative || 'Traslado'})`,
+          description: `Se ingresaron ${res.totalUnits || 0} uds a ${res.destinationName || 'Sala de Venta'}. Ya puedes facturar.`,
+        });
+        await loadPendingIncomingTransfers(qtDestWh || activeWarehouse?.id);
+        await loadBillingData();
+      } else {
+        toast({
+          variant: res.alreadyReceived ? 'default' : 'destructive',
+          title: res.alreadyReceived ? 'Ya estaba recepcionado' : 'No se pudo recepcionar',
+          description: res.error || 'Verifica el traslado en Logística.',
+        });
+        await loadPendingIncomingTransfers(qtDestWh || activeWarehouse?.id);
+      }
+    } finally {
+      setReceivingQuickTransferId(null);
+    }
+  };
+
+  const getQuoteMissingInActiveWarehouse = (quote: any) => {
+    if (!activeWarehouse?.id) return [];
+    const itemsArr = Array.isArray(quote?.items) ? quote.items : [];
+    const missing: Array<{
+      sku: string;
+      name: string;
+      needed: number;
+      inActive: number;
+      missingQty: number;
+      cost: number;
+      bestOriginWhId: string | null;
+      bestOriginWhName: string | null;
+      bestOriginQty: number;
+    }> = [];
+
+    for (const it of itemsArr) {
+      const sku = String(it?.sku || '').trim();
+      if (!sku) continue;
+      if (it?.isService || it?.is_service || it?.isSpecialQuoteItem || it?.isStandby) continue;
+      const skuKey = sku.toUpperCase();
+      const needed = Number(it.quantity || 1) * Number(it.fractionFactor || 1);
+      const whStocks = quoteStockByWhMap[skuKey] || {};
+      const inActive = Number(whStocks[activeWarehouse.id] || 0);
+      if (inActive >= needed) continue;
+
+      let bestOriginWhId: string | null = null;
+      let bestOriginWhName: string | null = null;
+      let bestOriginQty = 0;
+      for (const wh of warehouses) {
+        if (wh.id === activeWarehouse.id) continue;
+        const avail = Number(whStocks[wh.id] || 0);
+        if (avail > bestOriginQty) {
+          bestOriginQty = avail;
+          bestOriginWhId = wh.id;
+          bestOriginWhName = wh.name;
+        }
+      }
+      const catMatch = (masterCatalog || []).find((p: any) => String(p.sku || '').trim().toUpperCase() === skuKey);
+      missing.push({
+        sku,
+        name: it.name || catMatch?.name || sku,
+        needed,
+        inActive,
+        missingQty: Number(Math.max(1, Math.ceil(needed - inActive)).toFixed(2)),
+        cost: Number(catMatch?.cost || it.cost || 0),
+        bestOriginWhId,
+        bestOriginWhName,
+        bestOriginQty,
+      });
+    }
+    return missing;
+  };
+
+  const handleRequestQuoteMissingToWarehouse = async (quote: any) => {
+    if (!activeWarehouse?.id) {
+      toast({
+        variant: 'destructive',
+        title: 'Sin Sala de Venta asignada',
+        description: 'Selecciona primero tu caja / sala de venta activa.',
+      });
+      return;
+    }
+    const missingItems = getQuoteMissingInActiveWarehouse(quote);
+    if (missingItems.length === 0) {
+      toast({ title: 'Stock completo', description: 'Todos los productos de esta pre-factura ya tienen existencia en tu sala de venta.' });
+      return;
+    }
+    const fallbackOrigin = warehouses.find((w) => w.id !== activeWarehouse.id) || null;
+    if (!fallbackOrigin) {
+      toast({
+        variant: 'destructive',
+        title: 'No hay otra bodega disponible',
+        description: 'Crea o habilita una bodega origen para poder solicitar traslados.',
+      });
+      return;
+    }
+
+    setRequestingQuoteTransferId(quote.id);
+    try {
+      // Agrupar faltantes por bodega origen que tiene existencia
+      const byOrigin = new Map<string, { originId: string; originName: string; items: typeof missingItems }>();
+      for (const m of missingItems) {
+        const oid = m.bestOriginWhId || fallbackOrigin.id;
+        const oname = m.bestOriginWhName || fallbackOrigin.name;
+        const existing = byOrigin.get(oid);
+        if (existing) existing.items.push(m);
+        else byOrigin.set(oid, { originId: oid, originName: oname, items: [m] });
+      }
+
+      const createdCodes: string[] = [];
+      for (const group of Array.from(byOrigin.values())) {
+        const transferCode = `TR-POS-${Date.now().toString().slice(-5)}${createdCodes.length > 0 ? createdCodes.length : ''}`;
+        const transferId = `TR-POS-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const totalUnits = group.items.reduce((acc, it) => acc + it.missingQty, 0);
+        const summaryNames = group.items.slice(0, 3).map((it) => `${it.missingQty}x ${it.name}`).join(', ');
+        const noteText = `Faltante en ${activeWarehouse.name} para Pre-Factura ${quote.quote_number || ''} (${quote.customer_name || 'Cliente'})`;
+
+        const { error } = await supabase.from('traslados_circuito').insert({
+          id: transferId,
+          correlativo: transferCode,
+          origen_id: group.originId,
+          origen_nombre: group.originName,
+          destino_id: activeWarehouse.id,
+          destino_nombre: activeWarehouse.name,
+          tipo: 'INTERNO',
+          estado: 'SOLICITADO',
+          solicitado_por: user?.email || 'Caja POS',
+          observaciones: noteText,
+          total_items: totalUnits,
+          items: group.items.map((it, idx) => ({
+            id: `item-${Date.now()}-${idx}`,
+            sku: it.sku,
+            name: it.name,
+            quantity: it.missingQty,
+            requestedQty: it.missingQty,
+            cost: it.cost,
+          })),
+          created_at: new Date().toISOString(),
+        });
+        if (error) throw error;
+        createdCodes.push(transferCode);
+
+        try {
+          await submitNewThread({
+            category: 'BODEGA',
+            priority: 'URGENTE',
+            entityType: 'TRASLADO',
+            entityId: transferId,
+            entityLabel: `${transferCode} (${group.originName} → ${activeWarehouse.name})`,
+            entityRoute: '/logistica?tab=traslados&step=despacho',
+            targetArea: 'BODEGA',
+            warehouseId: group.originId,
+            subject: `Traslado ${transferCode} · ${quote.quote_number || 'Pre-Factura'} (${group.items.length} prod.)`,
+            initialMessage: `Solicitud desde Pre-Factura ${quote.quote_number || ''} hacia ${activeWarehouse.name}: ${summaryNames}${group.items.length > 3 ? '...' : ''}.`,
+            summaryPayload: {
+              qty: totalUnits,
+              customer: quote.customer_name || 'Cliente',
+              notes: `${group.originName} → ${activeWarehouse.name} · ${summaryNames}`,
+            },
+          });
+        } catch {}
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('nexway:transfers-updated'));
+        window.dispatchEvent(new Event('nexway:bms-sync'));
+      }
+      toast({
+        title: `🚚 Pedido enviado a Bodega (${createdCodes.join(', ')})`,
+        description: `Se solicitaron ${missingItems.length} producto(s) faltantes hacia ${activeWarehouse.name}. Cuando lleguen, podrás recepcionarlos desde Mi Buzón o Pedir a Bodega.`,
+      });
+    } catch (err: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Error solicitando a Bodega',
+        description: err?.message || 'No se pudo generar la solicitud de traslado.',
+      });
+    } finally {
+      setRequestingQuoteTransferId(null);
+    }
+  };
 
   // Carga independiente del catálogo para el modal "Pedir a Bodega" (no depende del buscador principal del POS)
   useEffect(() => {
@@ -8542,6 +8817,75 @@ export default function BillingPage() {
                   </DialogDescription>
                 </DialogHeader>
                 <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-3 space-y-3">
+                  {/* Pedidos en curso hacia tu Sala de Venta — Recepción rápida en 1 clic */}
+                  {(loadingIncomingTransfers || pendingIncomingTransfers.length > 0) && (
+                    <div className="p-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/[0.06] space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                          <CheckCircle2 size={12} /> Pedidos por Recepcionar ({pendingIncomingTransfers.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void loadPendingIncomingTransfers(qtDestWh || activeWarehouse?.id)}
+                          className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline"
+                        >
+                          Actualizar
+                        </button>
+                      </div>
+                      {loadingIncomingTransfers && pendingIncomingTransfers.length === 0 ? (
+                        <div className="text-[11px] text-muted-foreground flex items-center gap-1.5 py-1">
+                          <Loader2 size={11} className="animate-spin" /> Consultando pedidos en curso...
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 max-h-32 overflow-y-auto pr-0.5">
+                          {pendingIncomingTransfers.map((tr) => {
+                            const trItems = Array.isArray(tr.items) ? tr.items : [];
+                            const summary = trItems
+                              .slice(0, 2)
+                              .map((it: any) => `${it.quantity}x ${it.name || it.sku}`)
+                              .join(', ');
+                            const isRecBusy = receivingQuickTransferId === tr.id;
+                            return (
+                              <div
+                                key={tr.id}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-background/90 border border-border/70 text-[11px]"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-mono font-black text-[10px] text-indigo-600 dark:text-indigo-400">
+                                      {tr.correlativo}
+                                    </span>
+                                    <span className="text-[9.5px] font-bold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                      {tr.estado === 'DESPACHADO'
+                                        ? 'En camino'
+                                        : tr.estado === 'EN_PICKING'
+                                        ? 'Preparando'
+                                        : 'Solicitado'}
+                                    </span>
+                                  </div>
+                                  <p className="text-[10.5px] text-muted-foreground truncate">
+                                    {tr.origen_nombre} → {summary}{trItems.length > 2 ? '...' : ''}
+                                  </p>
+                                </div>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={isRecBusy}
+                                  onClick={() => handleReceiveQuickTransferInPos(tr.id)}
+                                  className="h-7 px-2 text-[10px] font-black rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white gap-1 shrink-0"
+                                  title="Confirmar recepción y sumar stock a Sala de Venta"
+                                >
+                                  {isRecBusy ? <Loader2 size={11} className="animate-spin" /> : <CheckCircle2 size={11} />}
+                                  Recepcionar
+                                </Button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
                       <Label className="text-[10px] font-bold uppercase text-muted-foreground">Sale de (Bodega Origen)</Label>
@@ -13365,6 +13709,8 @@ export default function BillingPage() {
                   )
                   .map(q => {
                     const itemsArr = Array.isArray(q.items) ? q.items : [];
+                    const missingInStore = getQuoteMissingInActiveWarehouse(q);
+                    const isRequestingMissing = requestingQuoteTransferId === q.id;
                     return (
                       <div
                         key={q.id}
@@ -13421,6 +13767,22 @@ export default function BillingPage() {
                             {itemsArr.length > 0 ? `: ${itemsArr.slice(0, 2).map((i: any) => `${i.quantity}x ${i.name}`).join(', ')}${itemsArr.length > 2 ? '...' : ''}` : ''}
                           </p>
                           <p className="text-[10px] text-slate-400">{new Date(q.created_at).toLocaleString()}</p>
+
+                          {missingInStore.length > 0 && activeWarehouse && (
+                            <div className="mt-1.5 p-2 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[10.5px] text-amber-800 dark:text-amber-200 flex flex-col gap-1">
+                              <span className="font-black">
+                                ⚠️ Falta en {activeWarehouse.name} ({missingInStore.length} prod.):
+                              </span>
+                              <span className="line-clamp-2 break-words">
+                                {missingInStore
+                                  .map(
+                                    (m) =>
+                                      `${m.missingQty}x ${m.name}${m.bestOriginWhName ? ` (Disp. en ${m.bestOriginWhName}: ${m.bestOriginQty})` : ' (Sin stock en otra bodega)'}`
+                                  )
+                                  .join(' · ')}
+                              </span>
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-200/80 dark:border-zinc-800">
@@ -13431,6 +13793,27 @@ export default function BillingPage() {
                             </Badge>
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {missingInStore.length > 0 && activeWarehouse && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isRequestingMissing}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleRequestQuoteMissingToWarehouse(q);
+                                }}
+                                className="h-8 px-2.5 text-xs font-black rounded-xl gap-1.5 border-amber-500/45 bg-amber-500/15 text-amber-800 dark:text-amber-200 hover:bg-amber-500/25"
+                                title={`Solicitar faltantes hacia ${activeWarehouse.name}`}
+                              >
+                                {isRequestingMissing ? (
+                                  <Loader2 size={12} className="animate-spin" />
+                                ) : (
+                                  <ArrowLeftRight size={12} />
+                                )}
+                                Pedir a Bodega
+                              </Button>
+                            )}
                             <Button
                               type="button"
                               size="sm"
