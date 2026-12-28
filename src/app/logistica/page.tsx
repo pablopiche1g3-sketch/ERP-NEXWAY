@@ -24,34 +24,45 @@ import { ModuleManualButton } from '@/components/ModuleManualButton';
 type LogisticsTabId = 'inventario' | 'bodegas' | 'fraccionamiento' | 'produccion' | 'traslados' | 'kardex-valued' | 'hoja-pedido' | 'descargos-dte' | 'analisis-stock';
 
 const LOGISTICS_TABS: Array<{ id: LogisticsTabId; label: string }> = [
-  { id: 'inventario', label: '1. Inventario & Catálogo' },
-  { id: 'bodegas', label: '2. Bodegas, Sucursales y Cajas' },
-  { id: 'fraccionamiento', label: '3. Fraccionamiento & Envasado' },
-  { id: 'produccion', label: '4. Producción & Fórmulas' },
-  { id: 'traslados', label: '5. Traslados entre Bodegas' },
-  { id: 'kardex-valued', label: '6. Kardex' },
-  { id: 'hoja-pedido', label: '7. Hoja de Pedido (Bodega)' },
-  { id: 'descargos-dte', label: '8. Descargos DTE Externos' },
-  { id: 'analisis-stock', label: '9. Análisis y Rotación' },
+  { id: 'inventario', label: 'Inventario & Catálogo' },
+  { id: 'bodegas', label: 'Bodegas, Sucursales y Cajas' },
+  { id: 'fraccionamiento', label: 'Fraccionamiento & Envasado' },
+  { id: 'produccion', label: 'Producción & Fórmulas' },
+  { id: 'traslados', label: 'Traslados entre Bodegas' },
+  { id: 'kardex-valued', label: 'Kardex' },
+  { id: 'hoja-pedido', label: 'Hoja de Pedido (Bodega)' },
+  { id: 'descargos-dte', label: 'Descargos DTE Externos' },
+  { id: 'analisis-stock', label: 'Análisis y Rotación' },
 ];
 
 function LogisticaContent() {
   const searchParams = useSearchParams();
   const { role, isAdmin, permissions } = useUser();
-  const { isTabVisible, isSubTabVisible } = useTenantPlan();
+  const { isTabVisible, isSubTabVisible, companyVisibility } = useTenantPlan();
 
-  const canTab = (tabId: string) =>
-    tabId === 'hoja-pedido' || tabId === 'descargos-dte' || tabId === 'analisis-stock'
+  const isProductionEnabled = Boolean(companyVisibility?.tabs?.produccion === true);
+
+  const canTab = (tabId: string) => {
+    if (tabId === 'produccion') {
+      return isProductionEnabled && (isAdmin || hasTabPermission(role, 'logistica', 'produccion', permissions));
+    }
+    return tabId === 'hoja-pedido' || tabId === 'descargos-dte' || tabId === 'analisis-stock'
       ? isTabVisible(tabId) && (isAdmin || hasTabPermission(role, 'logistica', 'inventario', permissions))
       : isTabVisible(tabId) && (isAdmin || hasTabPermission(role, 'logistica', tabId, permissions));
+  };
 
   const canSeeCostsAndPrices = isAdmin || hasTabPermission(role, 'logistica', 'ver_costos_precios', permissions);
   const canApproveAdjustments = isAdmin || hasTabPermission(role, 'logistica', 'aprobar_ajustes', permissions);
 
   const allowedTabs = useMemo(
     () => LOGISTICS_TABS.filter((t) => canTab(t.id)),
-    [role, isAdmin, permissions, isTabVisible]
+    [role, isAdmin, permissions, isTabVisible, isProductionEnabled]
   );
+
+  const tabNum = (id: LogisticsTabId) => {
+    const idx = allowedTabs.findIndex((t) => t.id === id);
+    return idx >= 0 ? `${idx + 1}. ` : '';
+  };
 
   const initialTab = searchParams?.get('tab') || 'inventario';
   const [activeTab, setActiveTab] = useState<string>(initialTab);
@@ -78,7 +89,9 @@ function LogisticaContent() {
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-2xl font-black tracking-tight text-foreground">Logística & Producción</h2>
+              <h2 className="text-2xl font-black tracking-tight text-foreground">
+                {isProductionEnabled ? 'Logística & Producción' : 'Logística e Inventario'}
+              </h2>
               {!isAdmin && !canSeeCostsAndPrices && (
                 <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-[10px] font-black gap-1">
                   <Shield size={11} /> Modo Operativo de Bodega (Costos Protegidos)
@@ -87,7 +100,9 @@ function LogisticaContent() {
             </div>
             <p className="text-xs text-muted-foreground font-medium">
               {canSeeCostsAndPrices
-                ? 'Control de existencias por bodega, fraccionamiento de galones, fórmulas BOM, traslados y Kardex valorizado.'
+                ? isProductionEnabled
+                  ? 'Control de existencias por bodega, fraccionamiento de galones, fórmulas, traslados y Kardex valorizado.'
+                  : 'Control de existencias por bodega, fraccionamiento y envasado, traslados, Kardex valorizado y análisis de rotación.'
                 : 'Control operativo de existencias por ubicación, fraccionamiento, traslados, picking y conteo físico ciego.'}
             </p>
           </div>
@@ -114,7 +129,7 @@ function LogisticaContent() {
                 value="inventario"
                 className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
               >
-                <Package size={14} /> 1. Inventario & Catálogo
+                <Package size={14} /> {tabNum('inventario')}Inventario & Catálogo
               </TabsTrigger>
             )}
             {canTab('bodegas') && (
@@ -122,7 +137,7 @@ function LogisticaContent() {
                 value="bodegas"
                 className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
               >
-                <Warehouse size={14} /> 2. Bodegas, Sucursales y Cajas
+                <Warehouse size={14} /> {tabNum('bodegas')}Bodegas, Sucursales y Cajas
               </TabsTrigger>
             )}
             {canTab('fraccionamiento') && (
@@ -130,7 +145,7 @@ function LogisticaContent() {
                 value="fraccionamiento"
                 className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
               >
-                <Scissors size={14} /> 3. Fraccionamiento & Envasado
+                <Scissors size={14} /> {tabNum('fraccionamiento')}Fraccionamiento & Envasado
               </TabsTrigger>
             )}
             {canTab('produccion') && (
@@ -138,7 +153,7 @@ function LogisticaContent() {
                 value="produccion"
                 className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
               >
-                <Factory size={14} /> 4. Producción & Fórmulas
+                <Factory size={14} /> {tabNum('produccion')}Producción & Fórmulas
               </TabsTrigger>
             )}
             {canTab('traslados') && (
@@ -146,7 +161,7 @@ function LogisticaContent() {
                 value="traslados"
                 className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
               >
-                <ArrowLeftRight size={14} /> 5. Traslados entre Bodegas
+                <ArrowLeftRight size={14} /> {tabNum('traslados')}Traslados entre Bodegas
               </TabsTrigger>
             )}
             {canTab('kardex-valued') && (
@@ -154,7 +169,7 @@ function LogisticaContent() {
                 value="kardex-valued"
                 className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
               >
-                <BarChart3 size={14} /> {canSeeCostsAndPrices ? '6. Kardex Valorizado' : '6. Kardex de Existencias'}
+                <BarChart3 size={14} /> {tabNum('kardex-valued')}{canSeeCostsAndPrices ? 'Kardex Valorizado' : 'Kardex de Existencias'}
               </TabsTrigger>
             )}
             {canTab('hoja-pedido') && (
@@ -162,7 +177,7 @@ function LogisticaContent() {
                 value="hoja-pedido"
                 className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-teal-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
               >
-                <ClipboardList size={14} /> 7. Hoja de Pedido (Bodega)
+                <ClipboardList size={14} /> {tabNum('hoja-pedido')}Hoja de Pedido (Bodega)
               </TabsTrigger>
             )}
             {canTab('descargos-dte') && (
@@ -170,7 +185,7 @@ function LogisticaContent() {
                 value="descargos-dte"
                 className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-amber-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
               >
-                <FileJson size={14} /> 8. Descargos DTE Externos
+                <FileJson size={14} /> {tabNum('descargos-dte')}Descargos DTE Externos
               </TabsTrigger>
             )}
             {canTab('analisis-stock') && (
@@ -178,7 +193,7 @@ function LogisticaContent() {
                 value="analisis-stock"
                 className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
               >
-                <TrendingDown size={14} /> 9. Análisis y Rotación
+                <TrendingDown size={14} /> {tabNum('analisis-stock')}Análisis y Rotación
               </TabsTrigger>
             )}
           </TabsList>

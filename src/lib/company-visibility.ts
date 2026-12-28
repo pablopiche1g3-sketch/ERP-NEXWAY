@@ -234,7 +234,7 @@ export const DEFAULT_COMPANY_VISIBILITY: CompanyVisibilityConfig = {
     inventario: true,
     bodegas: true,
     fraccionamiento: true,
-    produccion: true,
+    produccion: false,
     traslados: true,
     kardex_valued: true,
     hoja_pedido: true,
@@ -319,7 +319,7 @@ export function normalizeCompanyVisibility(raw: any): CompanyVisibilityConfig {
       inventario: rawTabs.inventario !== false,
       bodegas: rawTabs.bodegas !== false,
       fraccionamiento: rawTabs.fraccionamiento !== false,
-      produccion: rawTabs.produccion !== false,
+      produccion: rawTabs.produccion === true,
       traslados:
         typeof rawTabs.traslados === 'boolean'
           ? rawTabs.traslados

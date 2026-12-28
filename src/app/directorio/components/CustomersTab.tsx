@@ -111,7 +111,11 @@ export interface CustomerRecord {
   created_at?: string;
 }
 
-export default function CustomersTab() {
+interface CustomersTabProps {
+  onManageCredit?: (customerId: string) => void;
+}
+
+export default function CustomersTab({ onManageCredit }: CustomersTabProps = {}) {
   const router = useRouter();
   const { toast } = useToast();
   
@@ -1217,43 +1221,12 @@ export default function CustomersTab() {
                         </Select>
                       </div>
 
-                      {/* Control de Crédito */}
-                      <div className="p-3 rounded-xl bg-muted/20 border border-border/60 space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <div className="space-y-0.5">
-                            <div className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                              <CreditCard size={13} className="text-indigo-500" /> Línea de Crédito
-                            </div>
-                            <p className="text-[10px] text-muted-foreground">Autorizar compras a plazo</p>
-                          </div>
-                          <Switch 
-                            checked={form.is_authorized_credit}
-                            onCheckedChange={val => setForm({...form, is_authorized_credit: val})}
-                          />
-                        </div>
-
-                        {form.is_authorized_credit && (
-                          <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-border/40 animate-in fade-in">
-                            <div className="space-y-1">
-                              <Label className="text-[9px] font-bold uppercase text-muted-foreground">Límite ($)</Label>
-                              <Input 
-                                type="number" 
-                                value={form.credit_limit} 
-                                onChange={e => setForm({...form, credit_limit: e.target.value})} 
-                                className="h-7 text-xs font-bold text-emerald-600 dark:text-emerald-400" 
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <Label className="text-[9px] font-bold uppercase text-muted-foreground">Plazo (Días)</Label>
-                              <Input 
-                                type="number" 
-                                value={form.credit_days} 
-                                onChange={e => setForm({...form, credit_days: e.target.value})} 
-                                className="h-7 text-xs font-bold" 
-                              />
-                            </div>
-                          </div>
-                        )}
+                      {/* Aviso discreto: el expediente de crédito se gestiona en la pestaña dedicada */}
+                      <div className="p-2.5 rounded-xl bg-muted/20 border border-border/60 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <span className="flex items-center gap-1.5">
+                          <CreditCard size={13} className="text-indigo-500 shrink-0" />
+                          <span>¿Necesita línea de crédito? Regístralo aquí y luego tramita su expediente en <strong>Registro de Crédito</strong>.</span>
+                        </span>
                       </div>
 
                       <Button 
@@ -2191,186 +2164,37 @@ export default function CustomersTab() {
               </Select>
             </div>
 
-            <div className="p-3 rounded-xl bg-muted/20 border border-border/60 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-foreground">¿Autorizar Línea de Crédito?</span>
-                <Switch 
-                  checked={editForm.is_authorized_credit}
-                  onCheckedChange={val => setEditForm({...editForm, is_authorized_credit: val})}
-                />
+            <div className="p-3 rounded-xl bg-muted/20 border border-border/60 flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                  <CreditCard size={13} className="text-indigo-500" />
+                  Estado de Crédito:{' '}
+                  {editForm.is_authorized_credit ? (
+                    <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                      Autorizado (${Number(editForm.credit_limit || 0).toFixed(2)} · {editForm.credit_days || 30}d)
+                    </span>
+                  ) : (
+                    <span className="text-muted-foreground">Solo Contado</span>
+                  )}
+                </span>
+                <p className="text-[10.5px] text-muted-foreground">
+                  Límites, requisitos, garantías y contrato imprimible se gestionan en la pestaña Registro de Crédito.
+                </p>
               </div>
-
-              {editForm.is_authorized_credit && (
-                <div className="space-y-3 pt-2 border-t border-border/40">
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="space-y-1">
-                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">Límite ($)</Label>
-                      <Input 
-                        type="number" 
-                        value={editForm.credit_limit} 
-                        onChange={e => setEditForm({...editForm, credit_limit: e.target.value})} 
-                        className="h-7 text-xs font-bold text-emerald-500" 
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">Plazo (Días)</Label>
-                      <Input 
-                        type="number" 
-                        value={editForm.credit_days} 
-                        onChange={e => setEditForm({...editForm, credit_days: e.target.value})} 
-                        className="h-7 text-xs font-bold" 
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">Mora % Mensual</Label>
-                      <Input
-                        type="number"
-                        step="0.1"
-                        min="0"
-                        value={editCreditDossier.lateFeeRatePct ?? 0}
-                        onChange={(e) =>
-                          setEditCreditDossier((prev) => ({
-                            ...prev,
-                            lateFeeRatePct: parseFloat(e.target.value) || 0,
-                          }))
-                        }
-                        className="h-7 text-xs font-mono"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Checklist de Requisitos Documentales */}
-                  <div className="space-y-1.5">
-                    <Label className="text-[9.5px] font-black uppercase text-muted-foreground">
-                      Requisitos Recibidos (Expediente de Crédito)
-                    </Label>
-                    <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                      {[
-                        { key: 'reqDuiNit', label: 'Copia DUI / NIT' },
-                        { key: 'reqNrcIva', label: 'Tarjeta NRC / IVA' },
-                        { key: 'reqAddressProof', label: 'Comprobante domicilio' },
-                        { key: 'reqFinancials', label: 'Constancia / Est. Fin.' },
-                      ].map((req) => (
-                        <label
-                          key={req.key}
-                          className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-background border border-border/70 cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={Boolean((editCreditDossier as any)[req.key])}
-                            onChange={(e) =>
-                              setEditCreditDossier((prev) => ({ ...prev, [req.key]: e.target.checked }))
-                            }
-                            className="rounded"
-                          />
-                          <span className="truncate font-medium">{req.label}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Referencias Comerciales */}
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-1">
-                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">Ref. Comercial 1</Label>
-                      <Input
-                        value={editCreditDossier.commercialRef1 || ''}
-                        onChange={(e) =>
-                          setEditCreditDossier((prev) => ({ ...prev, commercialRef1: e.target.value }))
-                        }
-                        placeholder="Empresa / Teléfono"
-                        className="h-7 text-[11px]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">Ref. Comercial 2</Label>
-                      <Input
-                        value={editCreditDossier.commercialRef2 || ''}
-                        onChange={(e) =>
-                          setEditCreditDossier((prev) => ({ ...prev, commercialRef2: e.target.value }))
-                        }
-                        placeholder="Empresa / Teléfono"
-                        className="h-7 text-[11px]"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Garantía por Incumplimiento de Pago */}
-                  <div className="space-y-2 rounded-lg bg-indigo-500/[0.06] border border-indigo-500/25 p-2.5">
-                    <Label className="text-[9.5px] font-black uppercase text-indigo-700 dark:text-indigo-300 flex items-center gap-1">
-                      <ShieldCheck size={12} /> Garantía por Incumplimiento de Pago (Enlazada a Finanzas)
-                    </Label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <Select
-                        value={editCreditDossier.guaranteeType || 'NINGUNA'}
-                        onValueChange={(val) =>
-                          setEditCreditDossier((prev) => ({
-                            ...prev,
-                            guaranteeType: val as CreditGuaranteeType,
-                          }))
-                        }
-                      >
-                        <SelectTrigger className="h-7 text-[11px] font-semibold bg-background">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {Object.entries(GUARANTEE_TYPE_LABELS).map(([k, lbl]) => (
-                            <SelectItem key={k} value={k} className="text-xs">
-                              {lbl}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <Input
-                        value={editCreditDossier.guaranteeDetail || ''}
-                        onChange={(e) =>
-                          setEditCreditDossier((prev) => ({ ...prev, guaranteeDetail: e.target.value }))
-                        }
-                        placeholder="N.° pagaré, cheque, banco o monto..."
-                        className="h-7 text-[11px] bg-background"
-                      />
-                    </div>
-
-                    {editCreditDossier.guaranteeType === 'FIADOR' && (
-                      <div className="grid grid-cols-3 gap-1.5 pt-1">
-                        <Input
-                          value={editCreditDossier.guarantorName || ''}
-                          onChange={(e) =>
-                            setEditCreditDossier((prev) => ({ ...prev, guarantorName: e.target.value }))
-                          }
-                          placeholder="Nombre fiador"
-                          className="h-7 text-[11px] bg-background"
-                        />
-                        <Input
-                          value={editCreditDossier.guarantorDui || ''}
-                          onChange={(e) =>
-                            setEditCreditDossier((prev) => ({ ...prev, guarantorDui: e.target.value }))
-                          }
-                          placeholder="DUI fiador"
-                          className="h-7 text-[11px] font-mono bg-background"
-                        />
-                        <Input
-                          value={editCreditDossier.guarantorPhone || ''}
-                          onChange={(e) =>
-                            setEditCreditDossier((prev) => ({ ...prev, guarantorPhone: e.target.value }))
-                          }
-                          placeholder="Teléfono"
-                          className="h-7 text-[11px] bg-background"
-                        />
-                      </div>
-                    )}
-
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={handlePrintCreditContract}
-                      className="w-full h-8 rounded-lg text-[11px] font-bold border-indigo-500/40 text-indigo-700 dark:text-indigo-300 gap-1.5"
-                    >
-                      <Printer size={13} /> Imprimir Solicitud y Contrato de Crédito (Para Firma)
-                    </Button>
-                  </div>
-                </div>
+              {editingCustomer && onManageCredit && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const targetId = editingCustomer.id;
+                    setIsEditOpen(false);
+                    onManageCredit(targetId);
+                  }}
+                  className="h-8 rounded-full text-[11px] font-bold border-indigo-500/40 text-indigo-600 dark:text-indigo-300 gap-1"
+                >
+                  <ShieldCheck size={12} /> Gestionar Crédito →
+                </Button>
               )}
             </div>
 
