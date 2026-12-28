@@ -82,8 +82,9 @@ export default function CustomerCreditRegistryTab({
   const [customers, setCustomers] = useState<CustomerRow[]>([]);
   const [extendedMeta, setExtendedMeta] = useState<Record<string, any>>({});
 
-  // Buscador de cliente para autorrelleno
+  // Buscador-selector unificado de cliente para autorrelleno
   const [pickerSearch, setPickerSearch] = useState('');
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [creditListSearch, setCreditListSearch] = useState('');
 
@@ -112,11 +113,11 @@ export default function CustomerCreditRegistryTab({
     setLoading(true);
     try {
       const [rows, metaRes] = await Promise.all([
-        fetchAllSupabaseRows<CustomerRow>(
-          'customers',
-          'id, name, commercial_name, nit, nrc, giro, phone, email, address, is_authorized_credit, credit_limit, credit_days',
-          { orderBy: 'name', ascending: true, maxPages: 20 }
-        ),
+        fetchAllSupabaseRows<any>('customers', '*', {
+          orderBy: 'name',
+          ascending: true,
+          maxPages: 20,
+        }),
         supabase
           .from('system_config')
           .select('value')
@@ -124,12 +125,28 @@ export default function CustomerCreditRegistryTab({
           .maybeSingle(),
       ]);
 
-      setCustomers(rows);
-      const rawMeta =
+      let localMeta: Record<string, any> = {};
+      if (typeof window !== 'undefined') {
+        try {
+          const rawLocal = localStorage.getItem('nexway_customers_extended_meta');
+          if (rawLocal) localMeta = JSON.parse(rawLocal);
+        } catch {
+          // ignore
+        }
+      }
+      const remoteMeta: Record<string, any> =
         metaRes.data?.value && typeof metaRes.data.value === 'object'
           ? (metaRes.data.value as Record<string, any>)
           : {};
-      setExtendedMeta(rawMeta);
+      const combinedMeta: Record<string, any> = { ...localMeta, ...remoteMeta };
+
+      const enriched: CustomerRow[] = (rows || []).map((c: any) => ({
+        ...c,
+        ...(combinedMeta[c.id] || {}),
+      }));
+
+      setCustomers(enriched);
+      setExtendedMeta(combinedMeta);
     } catch (err: any) {
       toast({
         variant: 'destructive',
@@ -147,10 +164,13 @@ export default function CustomerCreditRegistryTab({
 
   const populateFromCustomer = useCallback(
     (cust: CustomerRow, metaSource: Record<string, any>) => {
+      const meta = metaSource[cust.id] || {};
       setSelectedCustomerId(cust.id);
+      setPickerSearch(cust.name || '');
+      setPickerOpen(false);
       setCustForm({
         name: cust.name || '',
-        commercial_name: cust.commercial_name || '',
+        commercial_name: cust.commercial_name || meta.commercial_name || '',
         nit: cust.nit || '',
         nrc: cust.nrc || '',
         giro: cust.giro || '',
@@ -161,7 +181,7 @@ export default function CustomerCreditRegistryTab({
         credit_limit: Number(cust.credit_limit || 0).toFixed(2),
         credit_days: String(cust.credit_days || 30),
       });
-      const existingDossier = metaSource[cust.id]?.credit_dossier || {};
+      const existingDossier = meta.credit_dossier || {};
       setDossier({
         ...DEFAULT_CREDIT_DOSSIER,
         ...existingDossier,
@@ -228,12 +248,11 @@ export default function CustomerCreditRegistryTab({
       const parsedLimit = Math.max(0, parseFloat(custForm.credit_limit) || 0);
       const parsedDays = Math.max(1, parseInt(custForm.credit_days, 10) || 30);
 
-      // 1. Actualizar ficha principal del cliente (incluye campos faltantes completados + límite/plazo)
+      // 1. Actualizar solo columnas existentes en public.customers (commercial_name va en metadata)
       const { error: custErr } = await supabase
         .from('customers')
         .update({
           name: custForm.name.trim() || selectedCustomer.name,
-          commercial_name: custForm.commercial_name.trim() || null,
           nit: custForm.nit.trim() || null,
           nrc: custForm.nrc.trim() || null,
           giro: custForm.giro.trim() || null,
@@ -248,11 +267,12 @@ export default function CustomerCreditRegistryTab({
 
       if (custErr) throw custErr;
 
-      // 2. Guardar expediente de crédito en customers_extended_metadata (preservando el resto de metadatos)
+      // 2. Guardar nombre comercial y expediente de crédito en customers_extended_metadata
       const nextMeta: Record<string, any> = {
         ...extendedMeta,
         [selectedCustomer.id]: {
           ...(extendedMeta[selectedCustomer.id] || {}),
+          commercial_name: custForm.commercial_name.trim() || null,
           credit_dossier: {
             ...dossier,
             updatedAt: new Date().toISOString(),
@@ -265,6 +285,13 @@ export default function CustomerCreditRegistryTab({
         .upsert({ key: 'customers_extended_metadata', value: nextMeta }, { onConflict: 'key' });
 
       if (metaErr) throw metaErr;
+
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem('nexway_customers_extended_meta', JSON.stringify(nextMeta));
+        } catch {}
+        window.dispatchEvent(new Event('nexway:bms-sync'));
+      }
 
       setExtendedMeta(nextMeta);
       setCustomers((prev) =>
@@ -484,11 +511,11 @@ export default function CustomerCreditRegistryTab({
           </CardHeader>
 
           <CardContent className="p-5 space-y-5">
-            {/* Paso 1: Selector buscable de cliente */}
-            <div className="exec-glass-card rounded-2xl p-4 space-y-3">
+            {/* Paso 1: Buscador y selector unificado (1 solo campo conectado al Directorio) */}
+            <div className="exec-glass-card rounded-2xl p-4 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label className="text-[11px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-300">
-                  1. Seleccionar Cliente
+                  1. Buscar y Seleccionar Cliente ({customers.length} en directorio)
                 </Label>
                 {selectedCustomer && (
                   <Badge
@@ -506,34 +533,70 @@ export default function CustomerCreditRegistryTab({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="relative">
-                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    value={pickerSearch}
-                    onChange={(e) => setPickerSearch(e.target.value)}
-                    placeholder="Buscar cliente por nombre, DUI/NIT o NRC..."
-                    className="h-9 pl-9 text-xs rounded-xl bg-background"
-                  />
-                </div>
-                <Select
-                  value={selectedCustomerId}
-                  onValueChange={(id) => {
-                    const found = customers.find((c) => c.id === id);
-                    if (found) populateFromCustomer(found, extendedMeta);
+              <div className="relative">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+                <Input
+                  value={pickerSearch}
+                  onFocus={() => setPickerOpen(true)}
+                  onChange={(e) => {
+                    setPickerSearch(e.target.value);
+                    setPickerOpen(true);
                   }}
-                >
-                  <SelectTrigger className="h-9 text-xs font-bold rounded-xl bg-background">
-                    <SelectValue placeholder="Elegir cliente del directorio..." />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-72">
-                    {pickerMatches.map((c) => (
-                      <SelectItem key={c.id} value={c.id} className="text-xs">
-                        {c.name} {c.nit ? `(${c.nit})` : ''} {c.is_authorized_credit ? '· ✓ Crédito' : ''}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  placeholder="Escribe nombre, DUI/NIT, NRC o teléfono del cliente y selecciónalo..."
+                  className="h-10 pl-9 pr-24 text-xs font-semibold rounded-xl bg-background"
+                />
+                {pickerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickerSearch('');
+                      setSelectedCustomerId('');
+                      setPickerOpen(true);
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-muted hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    Cambiar
+                  </button>
+                )}
+
+                {pickerOpen && (
+                  <div className="mt-1.5 rounded-xl border border-border bg-popover text-popover-foreground shadow-xl max-h-60 overflow-y-auto divide-y divide-border/50">
+                    {pickerMatches.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-muted-foreground">
+                        {customers.length === 0
+                          ? 'No hay clientes registrados aún en el Directorio.'
+                          : `No se encontraron clientes con "${pickerSearch}".`}
+                      </div>
+                    ) : (
+                      pickerMatches.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => populateFromCustomer(c, extendedMeta)}
+                          className={`w-full text-left px-3.5 py-2.5 hover:bg-accent transition-colors flex items-center justify-between gap-2 ${
+                            c.id === selectedCustomerId ? 'bg-indigo-500/10' : ''
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-foreground truncate">{c.name}</p>
+                            <p className="text-[10.5px] text-muted-foreground truncate">
+                              {[c.commercial_name, c.nit ? `DUI/NIT: ${c.nit}` : null, c.nrc ? `NRC: ${c.nrc}` : null, c.phone]
+                                .filter(Boolean)
+                                .join(' · ') || 'Sin datos fiscales adicionales'}
+                            </p>
+                          </div>
+                          {c.is_authorized_credit ? (
+                            <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[9.5px] font-bold shrink-0">
+                              ${Number(c.credit_limit || 0).toFixed(0)}
+                            </Badge>
+                          ) : (
+                            <span className="text-[10px] text-muted-foreground shrink-0">Contado</span>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
