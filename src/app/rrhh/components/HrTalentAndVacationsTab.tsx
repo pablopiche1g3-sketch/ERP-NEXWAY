@@ -479,14 +479,14 @@ export default function HrTalentAndVacationsTab({ employees }: Props) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-card border border-border/70 p-2 rounded-2xl">
+      <div className="exec-glass-card flex flex-wrap items-center justify-between gap-2 p-1.5 rounded-full w-fit">
         <div className="flex flex-wrap gap-1.5">
           <Button
             type="button"
             size="sm"
             variant={subView === 'vacations' ? 'default' : 'ghost'}
             onClick={() => setSubView('vacations')}
-            className="rounded-xl text-xs font-bold gap-1.5"
+            className="rounded-full text-xs font-bold gap-1.5"
           >
             <CalendarDays size={13} /> Vacaciones ({vacations.length})
           </Button>
@@ -495,7 +495,7 @@ export default function HrTalentAndVacationsTab({ employees }: Props) {
             size="sm"
             variant={subView === 'performance' ? 'default' : 'ghost'}
             onClick={() => setSubView('performance')}
-            className="rounded-xl text-xs font-bold gap-1.5"
+            className="rounded-full text-xs font-bold gap-1.5"
           >
             <Award size={13} /> Desempeño ({reviews.length})
           </Button>
@@ -504,7 +504,7 @@ export default function HrTalentAndVacationsTab({ employees }: Props) {
             size="sm"
             variant={subView === 'training' ? 'default' : 'ghost'}
             onClick={() => setSubView('training')}
-            className="rounded-xl text-xs font-bold gap-1.5"
+            className="rounded-full text-xs font-bold gap-1.5"
           >
             <BookOpen size={13} /> Capacitaciones ({trainings.length})
           </Button>

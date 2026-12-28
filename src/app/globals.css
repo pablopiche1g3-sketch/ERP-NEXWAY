@@ -465,6 +465,21 @@
     background-color: rgba(30, 41, 59, 0.45);
   }
 
+  /* Paneles div.bg-card internos de pestañas y subpestañas (excluye popovers/dropdowns flotantes) */
+  .exec-page-backdrop main div.bg-card:not(.exec-glass-shell):not(.exec-glass-card):not(.exec-live-monitor):not(.absolute):not(.fixed):not([role='dialog']) {
+    background-color: rgba(255, 255, 255, 0.78);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-color: rgba(203, 213, 225, 0.72);
+  }
+
+  .dark .exec-page-backdrop main div.bg-card:not(.exec-glass-shell):not(.exec-glass-card):not(.exec-live-monitor):not(.absolute):not(.fixed):not([role='dialog']) {
+    background-color: rgba(15, 23, 42, 0.66);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-color: rgba(148, 163, 184, 0.16);
+  }
+
   .exec-editorial-name {
     font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
     font-style: italic;

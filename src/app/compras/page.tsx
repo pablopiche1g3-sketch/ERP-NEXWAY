@@ -112,11 +112,11 @@ function ComprasContent() {
   };
 
   return (
-    <div className="flex-1 w-full space-y-3 p-3 md:p-5 animate-in fade-in duration-200">
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-3 w-full">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-slate-200 dark:border-white/10">
+    <div className="flex-1 w-full space-y-4 p-3 sm:p-5 md:p-6 animate-in fade-in duration-200">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4 w-full">
+        <div className="exec-glass-shell rounded-3xl p-4 sm:px-6 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="p-2 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-indigo-600 dark:text-indigo-400 shadow-sm">
+            <div className="p-2.5 bg-indigo-500/15 border border-indigo-400/30 rounded-2xl text-indigo-600 dark:text-indigo-300 shadow-sm">
               <Truck className="h-5 w-5" />
             </div>
             <div>
@@ -127,12 +127,12 @@ function ComprasContent() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-9 rounded-xl gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <TabsList className="exec-glass-card p-1 h-auto rounded-full flex flex-wrap gap-1">
               {showOrdenes && (
                 <TabsTrigger
                   value="circuito"
-                  className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-teal-600 data-[state=active]:text-white transition-all"
+                  className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-teal-600 data-[state=active]:text-white transition-all"
                 >
                   Circuito Pedidos & OC
                 </TabsTrigger>
@@ -140,7 +140,7 @@ function ComprasContent() {
               {showRegistro && (
                 <TabsTrigger
                   value="registro"
-                  className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
+                  className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
                 >
                   Recepción / Compra
                 </TabsTrigger>
@@ -148,20 +148,20 @@ function ComprasContent() {
               {showBandeja && (
                 <TabsTrigger
                   value="gmail"
-                  className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
+                  className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
                 >
                   Bandeja DTE
                 </TabsTrigger>
               )}
               <TabsTrigger
                 value="especiales"
-                className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-amber-600 data-[state=active]:text-white transition-all"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-amber-600 data-[state=active]:text-white transition-all"
               >
                 Otros DTE (FSE / Ret.)
               </TabsTrigger>
               <TabsTrigger
                 value="evaluacion"
-                className="rounded-lg px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white transition-all"
               >
                 Evaluación Proveedores
               </TabsTrigger>

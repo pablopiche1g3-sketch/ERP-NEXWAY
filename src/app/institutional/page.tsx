@@ -295,17 +295,17 @@ export default function InstitutionalModulePage() {
 
       {/* BARRA SUPERIOR MODERNA (CONSISTENTE CON EL RESTO DEL ERP) */}
       <Tabs value={activeTab} onValueChange={(v: any) => setActiveTab(v)} className="space-y-4 w-full">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border">
+        <div className="exec-glass-shell rounded-3xl p-4 sm:px-6 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <Button
               variant="ghost"
               size="icon"
-              className="h-9 w-9 rounded-xl border border-border bg-card hover:bg-muted"
+              className="h-9 w-9 rounded-full border border-slate-200/80 dark:border-white/15 bg-white/60 dark:bg-white/[0.06] hover:bg-white dark:hover:bg-white/15"
               onClick={() => router.push('/')}
             >
               <ArrowLeft size={16} />
             </Button>
-            <div className="p-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-600 dark:text-indigo-400">
+            <div className="p-2.5 rounded-2xl bg-indigo-500/15 border border-indigo-400/30 text-indigo-600 dark:text-indigo-300 shadow-sm">
               <Briefcase size={18} />
             </div>
             <div>
@@ -319,40 +319,40 @@ export default function InstitutionalModulePage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <TabsList className="bg-muted/50 border border-border p-1 h-9 rounded-xl gap-1">
+            <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap gap-1">
               <TabsTrigger
                 value="proyectos"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
               >
                 Proyectos ({projects.length})
               </TabsTrigger>
               <TabsTrigger
                 value="hoja"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
               >
                 Hoja de Licitación
               </TabsTrigger>
               <TabsTrigger
                 value="facturas"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
               >
                 Facturas ({allSales.length})
               </TabsTrigger>
               <TabsTrigger
                 value="calendario"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs data-[state=active]:bg-sky-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-sky-600 data-[state=active]:text-white"
               >
                 Calendario
               </TabsTrigger>
               <TabsTrigger
                 value="compras"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
               >
                 Compras y Comparativa
               </TabsTrigger>
               <TabsTrigger
                 value="contabilidad"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs data-[state=active]:bg-emerald-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs data-[state=active]:bg-emerald-600 data-[state=active]:text-white"
               >
                 Contabilidad
               </TabsTrigger>

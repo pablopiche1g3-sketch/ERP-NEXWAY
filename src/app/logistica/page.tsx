@@ -70,10 +70,10 @@ function LogisticaContent() {
   }, [searchParams, allowedTabs, activeTab]);
 
   return (
-    <div className="flex-1 space-y-5 p-4 md:p-8 pt-6 animate-in fade-in duration-300">
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-white/10">
+    <div className="flex-1 space-y-5 p-3 sm:p-5 md:p-7 animate-in fade-in duration-300">
+      <div className="exec-glass-shell rounded-3xl p-4 sm:px-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="p-2.5 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-indigo-600 dark:text-indigo-400 shadow-sm">
+          <div className="p-2.5 bg-indigo-500/15 border border-indigo-400/30 rounded-2xl text-indigo-600 dark:text-indigo-300 shadow-sm">
             <Package className="h-6 w-6" />
           </div>
           <div>
@@ -99,7 +99,7 @@ function LogisticaContent() {
       </div>
 
       {allowedTabs.length === 0 ? (
-        <div className="rounded-2xl border border-border bg-card p-8 text-center space-y-2">
+        <div className="exec-glass-shell rounded-3xl p-8 text-center space-y-2">
           <Shield className="h-8 w-8 mx-auto text-muted-foreground/50" />
           <p className="text-sm font-black text-foreground">Sin pestañas asignadas en Logística</p>
           <p className="text-xs text-muted-foreground">
@@ -108,7 +108,7 @@ function LogisticaContent() {
         </div>
       ) : (
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5 w-full">
-          <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-auto rounded-[22px] flex flex-wrap w-fit max-w-full justify-start gap-1">
+          <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap w-fit max-w-full justify-start gap-1">
             {canTab('inventario') && (
               <TabsTrigger
                 value="inventario"
@@ -185,13 +185,13 @@ function LogisticaContent() {
 
           {canTab('inventario') && (
             <TabsContent value="inventario" className="space-y-4 outline-none">
-              <div className="flex flex-wrap items-center gap-2 bg-card border border-border/70 p-1.5 rounded-2xl w-fit shadow-sm">
+              <div className="exec-glass-card flex flex-wrap items-center gap-1.5 p-1.5 rounded-full w-fit">
                 <Button
                   type="button"
                   size="sm"
                   variant={invSubView === 'catalogo' ? 'default' : 'ghost'}
                   onClick={() => setInvSubView('catalogo')}
-                  className="rounded-xl text-xs h-8 font-bold gap-1.5"
+                  className="rounded-full text-xs h-8 font-bold gap-1.5"
                 >
                   <Package size={14} /> Inventario y Catálogo
                 </Button>
@@ -201,7 +201,7 @@ function LogisticaContent() {
                     size="sm"
                     variant={invSubView === 'combos' ? 'default' : 'ghost'}
                     onClick={() => setInvSubView('combos')}
-                    className="rounded-xl text-xs h-8 font-bold gap-1.5"
+                    className="rounded-full text-xs h-8 font-bold gap-1.5"
                   >
                     <Gift size={14} /> Complementos / Kits
                   </Button>

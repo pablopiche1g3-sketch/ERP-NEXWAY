@@ -166,10 +166,10 @@ function FinanzasContent() {
   }, [searchParams]);
 
   return (
-    <div className="flex-1 space-y-5 p-4 md:p-8 pt-6 animate-in fade-in duration-300">
-      <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-white/10">
+    <div className="flex-1 space-y-5 p-3 sm:p-5 md:p-7 animate-in fade-in duration-300">
+      <div className="exec-glass-shell rounded-3xl p-4 sm:px-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="p-2.5 bg-indigo-500/10 border border-indigo-500/20 rounded-xl text-indigo-600 dark:text-indigo-400 shadow-sm">
+          <div className="p-2.5 bg-indigo-500/15 border border-indigo-400/30 rounded-2xl text-indigo-600 dark:text-indigo-300 shadow-sm">
             <CalendarClock className="h-6 w-6" />
           </div>
           <div>
@@ -234,7 +234,7 @@ function FinanzasContent() {
       })()}
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5 w-full">
-        <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-auto rounded-[22px] flex flex-wrap w-fit max-w-full justify-start gap-1">
+        <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap w-fit max-w-full justify-start gap-1">
           {showCxc && (
             <TabsTrigger
               value="cxc"
@@ -284,12 +284,12 @@ function FinanzasContent() {
         </TabsList>
 
         <TabsContent value="cxc" className="space-y-4 outline-none">
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-card border border-border/70 p-1.5 rounded-2xl w-fit shadow-sm">
+          <div className="exec-glass-card flex flex-wrap items-center justify-between gap-1.5 p-1.5 rounded-full w-fit">
             <Button
               size="sm"
               variant={cxcSubView === 'cartera' ? 'default' : 'ghost'}
               onClick={() => setCxcSubView('cartera')}
-              className="rounded-xl text-xs h-8 font-bold gap-1.5"
+              className="rounded-full text-xs h-8 font-bold gap-1.5"
             >
               <DollarSign size={14} /> Cartera de Créditos y Abonos
             </Button>
@@ -297,7 +297,7 @@ function FinanzasContent() {
               size="sm"
               variant={cxcSubView === 'scoring' ? 'default' : 'ghost'}
               onClick={() => setCxcSubView('scoring')}
-              className="rounded-xl text-xs h-8 font-bold gap-1.5"
+              className="rounded-full text-xs h-8 font-bold gap-1.5"
             >
               <ShieldCheck size={14} /> Evaluador Credit Scoring (Riesgo)
             </Button>
@@ -306,12 +306,12 @@ function FinanzasContent() {
         </TabsContent>
 
         <TabsContent value="cxp" className="space-y-4 outline-none">
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-card border border-border/70 p-1.5 rounded-2xl w-fit shadow-sm">
+          <div className="exec-glass-card flex flex-wrap items-center justify-between gap-1.5 p-1.5 rounded-full w-fit">
             <Button
               size="sm"
               variant={cxpSubView === 'facturas' ? 'default' : 'ghost'}
               onClick={() => setCxpSubView('facturas')}
-              className="rounded-xl text-xs h-8 font-bold gap-1.5"
+              className="rounded-full text-xs h-8 font-bold gap-1.5"
             >
               <ShieldCheck size={14} /> Facturas por Pagar y Autorización
             </Button>
@@ -319,7 +319,7 @@ function FinanzasContent() {
               size="sm"
               variant={cxpSubView === 'cruce' ? 'default' : 'ghost'}
               onClick={() => setCxpSubView('cruce')}
-              className="rounded-xl text-xs h-8 font-bold gap-1.5"
+              className="rounded-full text-xs h-8 font-bold gap-1.5"
             >
               <ArrowLeftRight size={14} /> Compensación Cliente / Proveedor
             </Button>
@@ -336,12 +336,12 @@ function FinanzasContent() {
         </TabsContent>
 
         <TabsContent value="banking" className="space-y-4 outline-none">
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-card border border-border/70 p-1.5 rounded-2xl w-fit shadow-sm">
+          <div className="exec-glass-card flex flex-wrap items-center justify-between gap-1.5 p-1.5 rounded-full w-fit">
             <Button
               size="sm"
               variant={bankingSubView === 'cuentas' ? 'default' : 'ghost'}
               onClick={() => setBankingSubView('cuentas')}
-              className="rounded-xl text-xs h-8 font-bold gap-1.5"
+              className="rounded-full text-xs h-8 font-bold gap-1.5"
             >
               <Building2 size={14} /> Cuentas Bancarias
             </Button>
@@ -350,7 +350,7 @@ function FinanzasContent() {
                 size="sm"
                 variant={bankingSubView === 'remesas' ? 'default' : 'ghost'}
                 onClick={() => setBankingSubView('remesas')}
-                className="rounded-xl text-xs h-8 font-bold gap-1.5"
+                className="rounded-full text-xs h-8 font-bold gap-1.5"
               >
                 <Landmark size={14} /> Remesas de Caja
               </Button>
@@ -359,7 +359,7 @@ function FinanzasContent() {
               size="sm"
               variant={bankingSubView === 'conciliacion' ? 'default' : 'ghost'}
               onClick={() => setBankingSubView('conciliacion')}
-              className="rounded-xl text-xs h-8 font-bold gap-1.5"
+              className="rounded-full text-xs h-8 font-bold gap-1.5"
             >
               <Scale size={14} /> Conciliación Bancaria (1102)
             </Button>
@@ -367,7 +367,7 @@ function FinanzasContent() {
               size="sm"
               variant={bankingSubView === 'txt' ? 'default' : 'ghost'}
               onClick={() => setBankingSubView('txt')}
-              className="rounded-xl text-xs h-8 font-bold gap-1.5"
+              className="rounded-full text-xs h-8 font-bold gap-1.5"
             >
               <FileText size={14} /> Pagos Masivos TXT (Planilla / Proveedores)
             </Button>
@@ -384,13 +384,13 @@ function FinanzasContent() {
         </TabsContent>
 
         <TabsContent value="cashflow" className="outline-none space-y-4">
-          <div className="flex flex-wrap items-center gap-1.5 bg-card border border-border p-1.5 rounded-2xl w-fit shadow-sm">
+          <div className="exec-glass-card flex flex-wrap items-center gap-1.5 p-1.5 rounded-full w-fit">
             <Button
               type="button"
               size="sm"
               variant={cashFlowSubView === 'forecast' ? 'default' : 'ghost'}
               onClick={() => setCashFlowSubView('forecast')}
-              className="rounded-xl h-8 text-xs font-bold gap-1.5"
+              className="rounded-full h-8 text-xs font-bold gap-1.5"
             >
               <TrendingUp size={13} /> Proyección 13 Semanas
             </Button>
@@ -399,7 +399,7 @@ function FinanzasContent() {
               size="sm"
               variant={cashFlowSubView === 'budget' ? 'default' : 'ghost'}
               onClick={() => setCashFlowSubView('budget')}
-              className="rounded-xl h-8 text-xs font-bold gap-1.5"
+              className="rounded-full h-8 text-xs font-bold gap-1.5"
             >
               <Scale size={13} /> Presupuesto vs. Real
             </Button>

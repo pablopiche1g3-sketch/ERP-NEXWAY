@@ -1593,10 +1593,10 @@ export default function ManagementPage() {
   }, [currentTab]);
 
   return (
-    <div className="min-h-screen bg-transparent p-4 md:p-6 transition-colors duration-300 relative overflow-hidden">
-      <div className="w-full max-w-[1920px] mx-auto flex items-center justify-between mb-8 gap-4 bg-card dark:bg-white/5 backdrop-blur-md border border-border dark:border-white/10 rounded-2xl p-4 md:p-5 shadow-sm relative z-10">
+    <div className="min-h-screen bg-transparent p-3 sm:p-5 md:p-6 transition-colors duration-300 relative overflow-hidden">
+      <div className="w-full max-w-[1920px] mx-auto flex items-center justify-between mb-6 gap-4 exec-glass-shell rounded-3xl p-4 sm:px-6 relative z-10">
         <div className="flex items-center gap-4">
-          <Button variant="ghost" size="icon" className="w-10 h-10 rounded-xl bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 hover:bg-accent dark:hover:bg-white/10" onClick={() => router.push('/')}>
+          <Button variant="ghost" size="icon" className="w-10 h-10 rounded-full bg-white/60 dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/15 hover:bg-white dark:hover:bg-white/15" onClick={() => router.push('/')}>
             <ArrowLeft className="text-foreground" size={20} />
           </Button>
           <div>
@@ -1614,39 +1614,39 @@ export default function ManagementPage() {
           if (activeGroup === 'users') setActiveUsersTab(val);
         }} className="space-y-6">
           <div className="flex flex-col space-y-4 mb-6">
-            <div className="flex w-full justify-start overflow-x-auto no-scrollbar gap-2 pb-2">
-              <button onClick={() => setActiveGroup('bi')} className={`rounded-xl px-5 py-2 font-bold text-xs flex items-center gap-1.5 transition-all ${activeGroup === 'bi' ? 'bg-indigo-600 text-white shadow-md' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>
+            <div className="exec-glass-card inline-flex w-fit max-w-full justify-start overflow-x-auto no-scrollbar gap-1.5 p-1.5 rounded-full">
+              <button onClick={() => setActiveGroup('bi')} className={`rounded-full px-5 py-2 font-bold text-xs flex items-center gap-1.5 transition-all whitespace-nowrap ${activeGroup === 'bi' ? 'bg-indigo-600 text-white shadow-md' : 'text-muted-foreground hover:text-foreground hover:bg-white/60 dark:hover:bg-white/10'}`}>
                 <BarChart3 size={14} /> Centro Analítico (BI)
               </button>
-              <button onClick={() => setActiveGroup('config')} className={`rounded-xl px-5 py-2 font-bold text-xs flex items-center gap-1.5 transition-all ${activeGroup === 'config' ? 'bg-blue-600 text-white shadow-md' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>
+              <button onClick={() => setActiveGroup('config')} className={`rounded-full px-5 py-2 font-bold text-xs flex items-center gap-1.5 transition-all whitespace-nowrap ${activeGroup === 'config' ? 'bg-blue-600 text-white shadow-md' : 'text-muted-foreground hover:text-foreground hover:bg-white/60 dark:hover:bg-white/10'}`}>
                 <Settings size={14} /> Configuración Global
               </button>
-              <button onClick={() => setActiveGroup('users')} className={`rounded-xl px-5 py-2 font-bold text-xs flex items-center gap-1.5 transition-all ${activeGroup === 'users' ? 'bg-emerald-600 text-white shadow-md' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>
+              <button onClick={() => setActiveGroup('users')} className={`rounded-full px-5 py-2 font-bold text-xs flex items-center gap-1.5 transition-all whitespace-nowrap ${activeGroup === 'users' ? 'bg-emerald-600 text-white shadow-md' : 'text-muted-foreground hover:text-foreground hover:bg-white/60 dark:hover:bg-white/10'}`}>
                 <Users size={14} /> Control de Usuarios
               </button>
             </div>
 
-            <TabsList className="bg-muted/50 p-1 rounded-2xl border flex w-fit overflow-x-auto no-scrollbar gap-1">
+            <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap w-fit max-w-full overflow-x-auto no-scrollbar gap-1">
               {activeGroup === 'bi' && (
                 <>
-                  <TabsTrigger value="metrics" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Métricas Rápidas</TabsTrigger>
-                  <TabsTrigger value="bms-command" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Centro BMS</TabsTrigger>
-                  <TabsTrigger value="analytics" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Análisis Profundo CRM/BMS</TabsTrigger>
-                  <TabsTrigger value="approvals-audit" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Aprobaciones y Auditoría</TabsTrigger>
+                  <TabsTrigger value="metrics" className="rounded-full px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Métricas Rápidas</TabsTrigger>
+                  <TabsTrigger value="bms-command" className="rounded-full px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Centro BMS</TabsTrigger>
+                  <TabsTrigger value="analytics" className="rounded-full px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Análisis Profundo CRM/BMS</TabsTrigger>
+                  <TabsTrigger value="approvals-audit" className="rounded-full px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-600 text-xs">Aprobaciones y Auditoría</TabsTrigger>
                 </>
               )}
               {activeGroup === 'config' && (
                 <>
-                  <TabsTrigger value="company" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-blue-600 text-xs">Perfil de Empresa & Nube</TabsTrigger>
-                  <TabsTrigger value="branches" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-blue-600 text-xs">Sucursales, Bodegas y Cajas</TabsTrigger>
-                  <TabsTrigger value="print-designer" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-blue-600 text-xs">Diseñador Impresión</TabsTrigger>
-                  <TabsTrigger value="documental" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-blue-600 text-xs">Bóveda Documental</TabsTrigger>
-                  <TabsTrigger value="gmail" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-500 text-xs">Correo DTE</TabsTrigger>
+                  <TabsTrigger value="company" className="rounded-full px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-blue-600 text-xs">Perfil de Empresa & Nube</TabsTrigger>
+                  <TabsTrigger value="branches" className="rounded-full px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-blue-600 text-xs">Sucursales, Bodegas y Cajas</TabsTrigger>
+                  <TabsTrigger value="print-designer" className="rounded-full px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-blue-600 text-xs">Diseñador Impresión</TabsTrigger>
+                  <TabsTrigger value="documental" className="rounded-full px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-blue-600 text-xs">Bóveda Documental</TabsTrigger>
+                  <TabsTrigger value="gmail" className="rounded-full px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-indigo-500 text-xs">Correo DTE</TabsTrigger>
                 </>
               )}
               {activeGroup === 'users' && (
                 <>
-                  <TabsTrigger value="permissions" className="rounded-xl px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-emerald-600 text-xs">Usuarios, Sucursales y Cajas</TabsTrigger>
+                  <TabsTrigger value="permissions" className="rounded-full px-4 font-bold data-[state=active]:bg-background data-[state=active]:text-emerald-600 text-xs">Usuarios, Sucursales y Cajas</TabsTrigger>
                 </>
               )}
             </TabsList>

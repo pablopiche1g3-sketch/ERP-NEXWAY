@@ -1943,9 +1943,9 @@ export default function AccountingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-transparent p-4 md:p-8 pt-6">
+    <div className="min-h-screen bg-transparent p-3 sm:p-5 md:p-7">
       {/* Header */}
-      <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-start md:items-center justify-between mb-8 gap-4 relative z-10">
+      <div className="max-w-7xl mx-auto exec-glass-shell rounded-3xl p-4 sm:px-6 flex flex-col md:flex-row items-start md:items-center justify-between mb-6 gap-4 relative z-10">
         <div className="flex items-center gap-4">
           <Button variant="ghost" size="icon" className="rounded-full bg-card border-border shadow-sm shadow-sm border border-slate-100 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-muted" onClick={() => router.push('/')}>
             <ArrowLeft className="text-foreground" size={20} />
@@ -2005,7 +2005,7 @@ export default function AccountingPage() {
       <div className="max-w-7xl mx-auto space-y-6 relative z-10">
         
         {/* Selector de Canal + Período Tributario Activo */}
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between bg-card border-border shadow-sm p-4 md:p-5 rounded-2xl gap-4 transition-all duration-300">
+        <div className="exec-glass-card flex flex-col lg:flex-row items-start lg:items-center justify-between p-4 md:p-5 rounded-3xl gap-4 transition-all duration-300">
           <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
             <div className="flex items-center gap-2">
               <Calendar size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
@@ -2132,7 +2132,7 @@ export default function AccountingPage() {
 
         {/* MÓDULO PRINCIPAL CON PESTAÑAS (ORDEN CRONOLÓGICO DE 6 PASOS PARA AUXILIAR CONTABLE) */}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-          <TabsList className="bg-card border-border shadow-sm p-1.5 rounded-2xl flex-wrap h-auto w-full justify-start gap-1 overflow-x-auto no-scrollbar">
+          <TabsList className="exec-glass-card p-1.5 rounded-3xl flex-wrap h-auto w-full justify-start gap-1 overflow-x-auto no-scrollbar">
             {config?.['accounting_diario'] !== false && isTabVisible('contab_diario') && (
               <TabsTrigger value="diario" className="rounded-xl px-4 py-2 font-bold data-[state=active]:bg-blue-600 data-[state=active]:text-white dark:data-[state=active]:text-white text-xs md:text-sm text-slate-600 dark:text-slate-400">
                 <FileText size={14} className="mr-1.5"/> 1. Libro Diario
@@ -2198,7 +2198,7 @@ export default function AccountingPage() {
           </TabsList>
 
           {/* Barra guía compacta de 1 línea para el Auxiliar Contable */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-slate-50/90 dark:bg-slate-900/50 border border-border/70 text-xs">
+          <div className="exec-glass-card flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl text-xs">
             <div className="flex items-center gap-2.5 min-w-0">
               <Badge variant="secondary" className="bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 font-bold text-[10px] shrink-0">
                 {activeStepGuide.badge}
@@ -2211,7 +2211,7 @@ export default function AccountingPage() {
 
           {/* Sub-barra unificada para 6. Resultados y Rentabilidad */}
           {['pnl', 'rentabilidad', 'balance-general', 'activos-cierre'].includes(activeTab) && (
-            <div className="flex flex-wrap items-center gap-2 bg-card border border-border p-1.5 rounded-2xl w-fit shadow-sm">
+            <div className="exec-glass-card flex flex-wrap items-center gap-1.5 p-1.5 rounded-full w-fit">
               {config?.['accounting_pnl'] !== false && (
                 <Button
                   type="button"
@@ -2257,7 +2257,7 @@ export default function AccountingPage() {
 
           {/* Sub-barra unificada para Hacienda e IVA (MH) */}
           {['libros_iva', 'mh_forms', 'tributario', 'sandbox_mh', 'monitor_dte'].includes(activeTab) && (
-            <div className="flex flex-wrap items-center gap-2 bg-card border border-border p-1.5 rounded-2xl w-fit shadow-sm">
+            <div className="exec-glass-card flex flex-wrap items-center gap-1.5 p-1.5 rounded-full w-fit">
               {isTabVisible('contab_libros_iva') && (
                 <>
                   <Button

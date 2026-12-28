@@ -720,9 +720,9 @@ export default function CRMPage() {
   };
 
   return (
-    <div className="p-6 md:p-8 space-y-6">
+    <div className="p-3 sm:p-5 md:p-7 space-y-5">
         {/* Cabecera del CRM */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-card p-5 rounded-2xl border border-border shadow-sm">
+        <div className="exec-glass-shell rounded-3xl p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h1 className="text-xl md:text-2xl font-black text-foreground font-headline flex items-center gap-2">
               <Sparkles className="text-amber-500 animate-pulse" size={24} /> CRM Comercial y Embudo de Ventas
@@ -812,7 +812,7 @@ export default function CRMPage() {
         </div>
 
         <Tabs value={crmActiveTab} onValueChange={setCrmActiveTab} className="w-full mt-6">
-          <TabsList className="bg-muted/50 dark:bg-white/5 border border-border dark:border-white/10 p-1 h-auto rounded-[22px] flex flex-wrap w-fit max-w-full justify-start gap-1 mb-5">
+          <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap w-fit max-w-full justify-start gap-1 mb-5">
             <TabsTrigger value="ejecutivo" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-emerald-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
               <DollarSign size={14} /> CRM Ejecutivo ($ en Juego)
             </TabsTrigger>

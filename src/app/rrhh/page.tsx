@@ -112,11 +112,11 @@ function RrhhContent() {
   );
 
   return (
-    <div className="flex-1 w-full space-y-4 p-3 md:p-5 animate-in fade-in duration-200">
+    <div className="flex-1 w-full space-y-4 p-3 sm:p-5 md:p-6 animate-in fade-in duration-200">
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4 w-full">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border">
+        <div className="exec-glass-shell rounded-3xl p-4 sm:px-6 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/25 rounded-xl text-emerald-600 dark:text-emerald-400 shadow-sm">
+            <div className="p-2.5 bg-emerald-500/15 border border-emerald-400/30 rounded-2xl text-emerald-600 dark:text-emerald-300 shadow-sm">
               <Users className="h-5 w-5" />
             </div>
             <div>
@@ -130,46 +130,46 @@ function RrhhContent() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <TabsList className="bg-muted/50 border border-border p-1 h-auto rounded-xl flex flex-wrap gap-1">
+            <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap gap-1">
               <TabsTrigger
                 value="expedientes"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-indigo-600 data-[state=active]:text-white"
               >
                 <Users size={13} /> Expedientes ({activeCount})
               </TabsTrigger>
               <TabsTrigger
                 value="planilla"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-emerald-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-emerald-600 data-[state=active]:text-white"
               >
                 <Banknote size={13} /> Planilla
               </TabsTrigger>
               <TabsTrigger
                 value="prestaciones"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-violet-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-violet-600 data-[state=active]:text-white"
               >
                 <Gift size={13} /> Organigrama y Prestaciones
               </TabsTrigger>
               <TabsTrigger
                 value="asistencia"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-teal-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-teal-600 data-[state=active]:text-white"
               >
                 <Clock size={13} /> Horas Extras y Permisos
               </TabsTrigger>
               <TabsTrigger
                 value="liquidaciones"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-rose-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-rose-600 data-[state=active]:text-white"
               >
                 <Calculator size={13} /> Liquidaciones
               </TabsTrigger>
               <TabsTrigger
                 value="talento"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-amber-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-amber-600 data-[state=active]:text-white"
               >
                 <Award size={13} /> Talento y Vacaciones
               </TabsTrigger>
               <TabsTrigger
                 value="ejecutivo"
-                className="rounded-lg px-3 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-sky-600 data-[state=active]:text-white"
+                className="rounded-full px-3.5 py-1.5 font-bold text-xs gap-1.5 data-[state=active]:bg-sky-600 data-[state=active]:text-white"
               >
                 <BarChart3 size={13} /> Tablero Ejecutivo
               </TabsTrigger>
