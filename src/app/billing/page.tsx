@@ -13318,28 +13318,28 @@ export default function BillingPage() {
 
       {/* Diálogo de Importar Cotización / Pre-Factura */}
       <Dialog open={showQuotationsDialog} onOpenChange={setShowQuotationsDialog}>
-        <DialogContent className="max-w-2xl bg-white dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 rounded-2xl p-6">
-          <DialogHeader>
+        <DialogContent className="w-[calc(100vw-1.5rem)] max-w-2xl bg-white dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 overflow-hidden">
+          <DialogHeader className="min-w-0">
             <DialogTitle className="text-lg font-bold text-slate-800 dark:text-slate-200 font-headline flex items-center gap-2">
-              <FileText size={20} className="text-indigo-500" />
-              Pre-Facturas y Cotizaciones Pendientes ({quotationsList.length})
+              <FileText size={20} className="text-indigo-500 shrink-0" />
+              <span className="truncate">Pre-Facturas y Cotizaciones Pendientes ({quotationsList.length})</span>
             </DialogTitle>
             <DialogDescription className="text-xs text-slate-400">
               Selecciona una pre-factura creada desde Cotización para cargarla a caja y emitir la factura. El inventario solo se descuenta al cobrar.
             </DialogDescription>
           </DialogHeader>
 
-          <div className="relative mt-2">
+          <div className="relative mt-2 min-w-0">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
             <Input
               placeholder="Buscar por cliente o código PRE-..."
               value={quoteSearchTerm}
               onChange={(e) => setQuoteSearchTerm(e.target.value)}
-              className="pl-9 h-9 text-xs rounded-xl"
+              className="pl-9 h-9 text-xs rounded-xl w-full"
             />
           </div>
 
-          <ScrollArea className="h-[340px] mt-3">
+          <div className="h-[340px] mt-3 overflow-y-auto overflow-x-hidden pr-1 min-w-0">
             {loadingQuotes ? (
               <div className="flex flex-col items-center justify-center h-full text-slate-400 gap-2 py-12">
                 <Loader2 className="animate-spin" />
@@ -13356,7 +13356,7 @@ export default function BillingPage() {
                 <p className="text-[11px] text-slate-500">Crea una desde la pestaña &quot;Cotización&quot; para enviarla a caja.</p>
               </div>
             ) : (
-              <div className="space-y-3 pr-4">
+              <div className="space-y-3">
                 {quotationsList
                   .filter(q =>
                     !quoteSearchTerm.trim() ||
@@ -13368,11 +13368,11 @@ export default function BillingPage() {
                     return (
                       <div
                         key={q.id}
-                        className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-4 bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl hover:border-indigo-400 dark:hover:border-indigo-600 transition-colors"
+                        className="flex flex-col gap-3 p-4 bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl hover:border-indigo-400 dark:hover:border-indigo-600 transition-colors w-full min-w-0 overflow-hidden"
                       >
-                        <div className="space-y-1 min-w-0 flex-1">
+                        <div className="space-y-1.5 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-mono text-xs font-black px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
+                            <span className="font-mono text-xs font-black px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 shrink-0">
                               {q.quote_number}
                             </span>
                             {Number(q.version_num || 1) > 1 && (
@@ -13380,7 +13380,7 @@ export default function BillingPage() {
                                 v{q.version_num}
                               </Badge>
                             )}
-                            <h4 className="text-sm font-bold text-slate-800 dark:text-slate-200 truncate">
+                            <h4 className="text-sm font-bold text-slate-800 dark:text-slate-200 break-words">
                               {q.customer_name || 'Cliente Consumidor Final'}
                             </h4>
                             {q.sellerName && (
@@ -13416,84 +13416,86 @@ export default function BillingPage() {
                               </Badge>
                             )}
                           </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 break-words">
                             {itemsArr.length} {itemsArr.length === 1 ? 'producto' : 'productos'}
                             {itemsArr.length > 0 ? `: ${itemsArr.slice(0, 2).map((i: any) => `${i.quantity}x ${i.name}`).join(', ')}${itemsArr.length > 2 ? '...' : ''}` : ''}
                           </p>
                           <p className="text-[10px] text-slate-400">{new Date(q.created_at).toLocaleString()}</p>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-between sm:justify-end">
-                          <div className="text-right mr-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-200/80 dark:border-zinc-800">
+                          <div className="flex items-center gap-2">
                             <p className="text-base font-mono font-black text-indigo-600 dark:text-indigo-400">${Number(q.total || 0).toFixed(2)}</p>
                             <Badge variant="outline" className="text-[9px] uppercase bg-amber-500/10 text-amber-600 border-amber-500/20">
                               Pre-Factura
                             </Badge>
                           </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              try {
-                                const branding = await loadPrintBranding('quotations');
-                                const qTotal = Number(q.total || 0);
-                                const qSub = Number(q.subtotal ?? (qTotal / 1.13));
-                                const qIva = Number(q.iva ?? (qTotal - qSub));
-                                const html = buildQuotationDocumentHtml({
-                                  branding,
-                                  quoteNumber: q.quote_number || `PRE-${String(q.id).slice(0, 6).toUpperCase()}`,
-                                  customerName: q.customer_name || 'Cliente Consumidor Final',
-                                  sellerName: q.sellerName || undefined,
-                                  paymentMethod: q.paymentMethod || 'Efectivo',
-                                  creditDays: q.creditDays,
-                                  taxMode: 'con-iva',
-                                  subtotal: qSub,
-                                  iva: qIva,
-                                  total: qTotal,
-                                  items: itemsArr.map((it: any) => ({
-                                    sku: it.sku || '',
-                                    name: it.name || 'Producto',
-                                    quantity: Number(it.quantity || 1),
-                                    price: Number(it.price || 0),
-                                  })),
-                                });
-                                printHtmlDocument(html, `Pre-Factura ${q.quote_number || ''}`);
-                              } catch (err: any) {
-                                toast({ variant: 'destructive', title: 'Error al imprimir', description: err?.message });
-                              }
-                            }}
-                            className="h-9 px-2.5 text-xs font-bold rounded-xl gap-1.5"
-                            title="Imprimir pre-factura"
-                          >
-                            <Printer size={13} /> Imprimir
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={() => loadQuotationToCart(q)}
-                            className="h-9 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl gap-1.5"
-                          >
-                            <ShoppingCart size={13} /> Cargar a Caja
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            onClick={(e) => deleteQuotationFromModal(q, e)}
-                            className="h-9 w-9 text-slate-400 hover:text-rose-500 rounded-xl"
-                            title="Eliminar pre-factura"
-                          >
-                            <Trash2 size={14} />
-                          </Button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                try {
+                                  const branding = await loadPrintBranding('quotations');
+                                  const qTotal = Number(q.total || 0);
+                                  const qSub = Number(q.subtotal ?? (qTotal / 1.13));
+                                  const qIva = Number(q.iva ?? (qTotal - qSub));
+                                  const html = buildQuotationDocumentHtml({
+                                    branding,
+                                    quoteNumber: q.quote_number || `PRE-${String(q.id).slice(0, 6).toUpperCase()}`,
+                                    customerName: q.customer_name || 'Cliente Consumidor Final',
+                                    sellerName: q.sellerName || undefined,
+                                    paymentMethod: q.paymentMethod || 'Efectivo',
+                                    creditDays: q.creditDays,
+                                    taxMode: 'con-iva',
+                                    subtotal: qSub,
+                                    iva: qIva,
+                                    total: qTotal,
+                                    items: itemsArr.map((it: any) => ({
+                                      sku: it.sku || '',
+                                      name: it.name || 'Producto',
+                                      quantity: Number(it.quantity || 1),
+                                      price: Number(it.price || 0),
+                                    })),
+                                  });
+                                  printHtmlDocument(html, `Pre-Factura ${q.quote_number || ''}`);
+                                } catch (err: any) {
+                                  toast({ variant: 'destructive', title: 'Error al imprimir', description: err?.message });
+                                }
+                              }}
+                              className="h-8 px-2.5 text-xs font-bold rounded-xl gap-1.5"
+                              title="Imprimir pre-factura"
+                            >
+                              <Printer size={13} /> Imprimir
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() => loadQuotationToCart(q)}
+                              className="h-8 px-3 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl gap-1.5"
+                            >
+                              <ShoppingCart size={13} /> Cargar a Caja
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              onClick={(e) => deleteQuotationFromModal(q, e)}
+                              className="h-8 w-8 text-slate-400 hover:text-rose-500 rounded-xl"
+                              title="Eliminar pre-factura"
+                            >
+                              <Trash2 size={14} />
+                            </Button>
+                          </div>
                         </div>
                       </div>
                     );
                   })}
               </div>
             )}
-          </ScrollArea>
+          </div>
         </DialogContent>
       </Dialog>
 

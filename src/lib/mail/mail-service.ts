@@ -698,7 +698,9 @@ export async function sendUnifiedMailServer(
   }
 
   // MODO LIVE — BREVO TRANSACTIONAL EMAIL API (300/día gratis a cualquier destinatario)
+  // Si Brevo falla por clave expirada/rechazada y RESEND_API_KEY está disponible, hace failover automático a Resend.
   if (env.activeOutboundProvider === 'brevo' && env.brevoApiKey) {
+    let fallbackToResend = false;
     try {
       const brevoBody: Record<string, any> = {
         sender: {
@@ -744,14 +746,88 @@ export async function sendUnifiedMailServer(
       if (!res.ok) {
         const rawMsg = String(data?.message || data?.code || `Error HTTP ${res.status} en Brevo`);
         const lowerMsg = rawMsg.toLowerCase();
-        const errMsg =
+        const isAuthError =
           res.status === 401 ||
+          res.status === 403 ||
           lowerMsg.includes('key not found') ||
           lowerMsg.includes('api-key') ||
           lowerMsg.includes('api key') ||
-          lowerMsg.includes('unauthorized')
-            ? 'La clave de correo (Brevo) no está configurada o expiró. Revisa la configuración en Gerencia → Correo DTE.'
+          lowerMsg.includes('unauthorized');
+
+        if ((isAuthError || res.status >= 500) && env.apiKey) {
+          console.warn(`[mail-service] Brevo devolvió ${res.status} (${rawMsg}); aplicando respaldo automático con Resend.`);
+          fallbackToResend = true;
+        } else {
+          const errMsg = isAuthError
+            ? 'La clave API de Brevo (BREVO_API_KEY) fue rechazada o expiró. Regenera la clave en Brevo y actualízala en los secretos de Firebase App Hosting.'
             : rawMsg;
+          await recordMailLogServer({
+            tenant_id: tid,
+            doc_category: params.docCategory,
+            doc_ref: params.docRef,
+            to_email: params.to,
+            cc_email: params.cc,
+            reply_to: replyToHeader,
+            subject: params.subject,
+            provider: 'brevo',
+            mode: 'live',
+            status: 'FAILED',
+            has_json: hasJson,
+            has_pdf: hasPdf,
+            error_message: errMsg,
+            created_by_email: params.createdByEmail,
+          });
+          return {
+            ok: false,
+            mode: 'live',
+            status: 'FAILED',
+            provider: 'brevo',
+            from: fromHeader,
+            replyTo: replyToHeader,
+            error: errMsg,
+          };
+        }
+      }
+
+      if (!fallbackToResend) {
+        const providerMsgId = String(data?.messageId || '');
+        await Promise.all([
+          incrementTenantEmailUsageServer(tid, 'sent'),
+          recordMailLogServer({
+            tenant_id: tid,
+            doc_category: params.docCategory,
+            doc_ref: params.docRef,
+            to_email: params.to,
+            cc_email: params.cc,
+            reply_to: replyToHeader,
+            subject: params.subject,
+            provider: 'brevo',
+            mode: 'live',
+            provider_message_id: providerMsgId,
+            status: 'SENT',
+            has_json: hasJson,
+            has_pdf: hasPdf,
+            created_by_email: params.createdByEmail,
+          }),
+        ]);
+
+        return {
+          ok: true,
+          mode: 'live',
+          status: 'SENT',
+          provider: 'brevo',
+          providerMessageId: providerMsgId,
+          from: fromHeader,
+          replyTo: replyToHeader,
+          quota: { used: config.emails_sent_count + 1, limit: config.mail_monthly_limit },
+        };
+      }
+    } catch (err: any) {
+      if (env.apiKey) {
+        console.warn('[mail-service] Error de red en Brevo; intentando respaldo automático con Resend.');
+        fallbackToResend = true;
+      } else {
+        const errMsg = err?.message || 'Error de red contactando Brevo';
         await recordMailLogServer({
           tenant_id: tid,
           doc_category: params.docCategory,
@@ -778,65 +854,6 @@ export async function sendUnifiedMailServer(
           error: errMsg,
         };
       }
-
-      const providerMsgId = String(data?.messageId || '');
-      await Promise.all([
-        incrementTenantEmailUsageServer(tid, 'sent'),
-        recordMailLogServer({
-          tenant_id: tid,
-          doc_category: params.docCategory,
-          doc_ref: params.docRef,
-          to_email: params.to,
-          cc_email: params.cc,
-          reply_to: replyToHeader,
-          subject: params.subject,
-          provider: 'brevo',
-          mode: 'live',
-          provider_message_id: providerMsgId,
-          status: 'SENT',
-          has_json: hasJson,
-          has_pdf: hasPdf,
-          created_by_email: params.createdByEmail,
-        }),
-      ]);
-
-      return {
-        ok: true,
-        mode: 'live',
-        status: 'SENT',
-        provider: 'brevo',
-        providerMessageId: providerMsgId,
-        from: fromHeader,
-        replyTo: replyToHeader,
-        quota: { used: config.emails_sent_count + 1, limit: config.mail_monthly_limit },
-      };
-    } catch (err: any) {
-      const errMsg = err?.message || 'Error de red contactando Brevo';
-      await recordMailLogServer({
-        tenant_id: tid,
-        doc_category: params.docCategory,
-        doc_ref: params.docRef,
-        to_email: params.to,
-        cc_email: params.cc,
-        reply_to: replyToHeader,
-        subject: params.subject,
-        provider: 'brevo',
-        mode: 'live',
-        status: 'FAILED',
-        has_json: hasJson,
-        has_pdf: hasPdf,
-        error_message: errMsg,
-        created_by_email: params.createdByEmail,
-      });
-      return {
-        ok: false,
-        mode: 'live',
-        status: 'FAILED',
-        provider: 'brevo',
-        from: fromHeader,
-        replyTo: replyToHeader,
-        error: errMsg,
-      };
     }
   }
 
@@ -891,7 +908,7 @@ export async function sendUnifiedMailServer(
         lowerMsg.includes('api_key') ||
         lowerMsg.includes('api key') ||
         lowerMsg.includes('unauthorized')
-          ? 'La clave de correo (Resend) no está configurada o expiró. Revisa la configuración en Gerencia → Correo DTE.'
+          ? 'La clave API de Resend (RESEND_API_KEY) fue rechazada o expiró. Revisa los secretos de correo en Firebase App Hosting.'
           : rawMsg;
       await recordMailLogServer({
         tenant_id: tid,

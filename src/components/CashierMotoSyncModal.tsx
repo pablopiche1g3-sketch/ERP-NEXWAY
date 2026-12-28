@@ -101,7 +101,7 @@ export function CashierMotoSyncModal({
       setTaskUnitId(uList[0].id);
     }
     if (onLiveBadgeChange) {
-      const pendingStops = sList.filter((s) => !s.delivered).length;
+      const pendingStops = sList.filter((s) => !s.delivered && !s.cashSettledAt).length;
       const activeActs = aList.filter((a) => a.status === 'EN_CURSO').length;
       onLiveBadgeChange(pendingStops + activeActs);
     }
@@ -159,7 +159,9 @@ export function CashierMotoSyncModal({
     const list =
       selectedUnitId === 'all' ? stops : stops.filter((s) => s.motoId === selectedUnitId);
     return [...list].sort((a, b) => {
-      if (a.delivered !== b.delivered) return a.delivered ? 1 : -1;
+      const aDone = Boolean(a.delivered || a.cashSettledAt);
+      const bDone = Boolean(b.delivered || b.cashSettledAt);
+      if (aDone !== bDone) return aDone ? 1 : -1;
       const pa = priorityRank(resolveStopPriority(a));
       const pb = priorityRank(resolveStopPriority(b));
       if (pa !== pb) return pa - pb;
@@ -292,13 +294,11 @@ export function CashierMotoSyncModal({
   };
 
   const getUnsettledStopsForUnit = (unitId: string) =>
-    stops.filter((s) => s.motoId === unitId && !s.cashSettledAt);
+    stops.filter((s) => s.motoId === unitId && (!s.delivered || !s.cashSettledAt));
 
   const openSettlementForUnit = (unit: MotoUnit) => {
     const unitStops = getUnsettledStopsForUnit(unit.id);
-    const deliveredUnsettled = unitStops.filter((s) => s.delivered);
-    const baseStops = deliveredUnsettled.length > 0 ? deliveredUnsettled : unitStops;
-    const expectedTotal = baseStops.reduce((acc, s) => acc + (Number(s.invoiceTotal) || 0), 0);
+    const expectedTotal = unitStops.reduce((acc, s) => acc + (Number(s.invoiceTotal) || 0), 0);
     setSettlingUnitId(unit.id);
     setCashReceivedInput(expectedTotal > 0 ? expectedTotal.toFixed(2) : '0.00');
     setSettlementNotes('');
@@ -381,9 +381,7 @@ export function CashierMotoSyncModal({
     try {
       const nowIso = new Date().toISOString();
       const receiptCode = `REC-MOTO-${Date.now().toString().slice(-6)}`;
-      const unitStops = getUnsettledStopsForUnit(unit.id);
-      const deliveredUnsettled = unitStops.filter((s) => s.delivered);
-      const targetStops = deliveredUnsettled.length > 0 ? deliveredUnsettled : unitStops;
+      const targetStops = getUnsettledStopsForUnit(unit.id);
       const expectedAmount = Number(
         targetStops.reduce((acc, s) => acc + (Number(s.invoiceTotal) || 0), 0).toFixed(2)
       );
@@ -429,11 +427,21 @@ export function CashierMotoSyncModal({
         targetStopIds.has(s.id)
           ? {
               ...s,
-              cashSettledAt: nowIso,
-              cashSettledBy: actorLabel,
-              cashSettlementReceipt: receiptCode,
+              delivered: true,
+              inTransit: false,
+              deliveredAt: s.deliveredAt || nowIso,
+              receivedBy: s.receivedBy || `Entregado y liquidado en Caja (${receiptCode})`,
+              cashSettledAt: s.cashSettledAt || nowIso,
+              cashSettledBy: s.cashSettledBy || actorLabel,
+              cashSettlementReceipt: s.cashSettlementReceipt || receiptCode,
             }
           : s
+      );
+
+      const closedActivities = activities.map((a) =>
+        a.motoId === unit.id && a.status === 'EN_CURSO'
+          ? { ...a, status: 'COMPLETADO' as const, completedAt: nowIso }
+          : a
       );
 
       const arrivalAct: MotoDriverActivity = {
@@ -449,7 +457,7 @@ export function CashierMotoSyncModal({
       };
 
       const nextSettlements = [record, ...settlements].slice(0, 60);
-      await persist(nextUnits, nextStops, [arrivalAct, ...activities].slice(0, 80), nextSettlements);
+      await persist(nextUnits, nextStops, [arrivalAct, ...closedActivities].slice(0, 80), nextSettlements);
 
       await logAuditEvent({
         module: 'FACTURACION',
@@ -527,11 +535,17 @@ export function CashierMotoSyncModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {units.map((u) => {
                 const stMeta = DRIVER_STATUS_META[u.liveStatus || 'DISPONIBLE'];
-                const pendCount = stops.filter((s) => s.motoId === u.id && !s.delivered).length;
-                const doneCount = stops.filter((s) => s.motoId === u.id && s.delivered).length;
+                const pendCount = stops.filter((s) => s.motoId === u.id && !s.delivered && !s.cashSettledAt).length;
+                const doneCount = stops.filter((s) => s.motoId === u.id && (s.delivered || s.cashSettledAt)).length;
                 const unsettledAmt = stops
                   .filter((s) => s.motoId === u.id && !s.cashSettledAt)
                   .reduce((acc, s) => acc + (Number(s.invoiceTotal) || 0), 0);
+                const activeActsForUnit = activities.filter((a) => a.motoId === u.id && a.status === 'EN_CURSO').length;
+                const hasPendingRoute =
+                  pendCount > 0 ||
+                  unsettledAmt > 0 ||
+                  activeActsForUnit > 0 ||
+                  (u.liveStatus && u.liveStatus !== 'DISPONIBLE');
                 const isSelected = selectedUnitId === u.id;
                 return (
                   <div
@@ -571,19 +585,28 @@ export function CashierMotoSyncModal({
                           </span>
                         )}
                       </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openSettlementForUnit(u);
-                        }}
-                        className="h-7 px-2.5 text-[10px] font-black rounded-lg border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 gap-1 shrink-0"
-                        title="Confirmar que el motociclista llegó a tienda y recibir el dinero en caja"
-                      >
-                        <Banknote size={12} /> Recibir Dinero / Llegada
-                      </Button>
+                      {hasPendingRoute ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openSettlementForUnit(u);
+                          }}
+                          className="h-7 px-2.5 text-[10px] font-black rounded-lg border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 gap-1 shrink-0"
+                          title="Confirmar que el motociclista llegó a tienda y recibir el dinero en caja"
+                        >
+                          <Banknote size={12} /> Recibir Dinero / Llegada
+                        </Button>
+                      ) : (
+                        <Badge
+                          variant="outline"
+                          className="h-7 px-2.5 text-[10px] font-black rounded-lg border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 gap-1 shrink-0"
+                        >
+                          <CheckCircle2 size={12} /> En tienda · Liquidado
+                        </Badge>
+                      )}
                     </div>
                   </div>
                 );
@@ -787,20 +810,38 @@ export function CashierMotoSyncModal({
 
           {/* Trayectoria de Paradas (Reordenar y Priorizar en Vivo) */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h4 className="text-xs font-black text-foreground flex items-center gap-1.5">
                 <MapPin size={14} className="text-red-500" />
-                Trayectoria de Entregas de Hoy ({visibleStops.filter((s) => !s.delivered).length} pendientes)
+                Trayectoria de Entregas de Hoy ({visibleStops.filter((s) => !s.delivered && !s.cashSettledAt).length} pendientes)
               </h4>
-              {selectedUnitId !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedUnitId('all')}
-                  className="text-[11px] font-bold text-indigo-500 hover:underline"
-                >
-                  Ver todas las unidades
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                {visibleStops.some((s) => s.delivered || s.cashSettledAt) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const remaining = stops.filter(
+                        (s) =>
+                          (selectedUnitId !== 'all' && s.motoId !== selectedUnitId) ||
+                          (!s.delivered && !s.cashSettledAt)
+                      );
+                      void persist(units, remaining, activities);
+                    }}
+                    className="text-[11px] font-bold text-muted-foreground hover:text-foreground underline"
+                  >
+                    Limpiar finalizadas
+                  </button>
+                )}
+                {selectedUnitId !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedUnitId('all')}
+                    className="text-[11px] font-bold text-indigo-500 hover:underline"
+                  >
+                    Ver todas las unidades
+                  </button>
+                )}
+              </div>
             </div>
 
             {visibleStops.length === 0 ? (
@@ -812,14 +853,15 @@ export function CashierMotoSyncModal({
                 {visibleStops.map((st, idx) => {
                   const unitName = units.find((u) => u.id === st.motoId)?.name || 'Unidad';
                   const pLevel = resolveStopPriority(st);
-                  const pendingList = visibleStops.filter((x) => !x.delivered);
+                  const isStopDone = Boolean(st.delivered || st.cashSettledAt);
+                  const pendingList = visibleStops.filter((x) => !x.delivered && !x.cashSettledAt);
                   const pendingIdx = pendingList.findIndex((x) => x.id === st.id);
                   return (
                     <div
                       key={st.id}
                       className={`p-2.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                        st.delivered
-                          ? 'bg-emerald-500/5 border-emerald-500/25 opacity-75'
+                        isStopDone
+                          ? 'bg-emerald-500/5 border-emerald-500/25 opacity-80'
                           : st.inTransit
                           ? 'bg-sky-500/10 border-sky-500/45'
                           : 'bg-card border-border'
@@ -832,20 +874,23 @@ export function CashierMotoSyncModal({
                           </span>
                           <span className="font-black text-foreground truncate">{st.customerName}</span>
                           <span className="text-[10px] font-bold text-muted-foreground">· {unitName}</span>
-                          {st.inTransit && !st.delivered && (
+                          {st.inTransit && !isStopDone && (
                             <Badge className="bg-sky-600 text-white text-[9px] font-black">EN CAMINO 🛵</Badge>
                           )}
-                          {st.delivered && (
-                            <Badge className="bg-emerald-600 text-white text-[9px] font-black">ENTREGADO ✓</Badge>
+                          {isStopDone && (
+                            <Badge className="bg-emerald-600 text-white text-[9px] font-black">
+                              {st.cashSettledAt ? 'LIQUIDADO EN CAJA ✓' : 'ENTREGADO ✓'}
+                            </Badge>
                           )}
                         </div>
                         <div className="text-[10.5px] text-muted-foreground truncate">
                           📍 {st.address} {st.invoiceCorrelative ? `· DTE ${st.invoiceCorrelative}` : ''}
+                          {st.cashSettlementReceipt ? ` · ${st.cashSettlementReceipt}` : ''}
                           {st.receivedBy ? ` · Recibió: ${st.receivedBy}` : ''}
                         </div>
                       </div>
 
-                      {!st.delivered && (
+                      {!isStopDone && (
                         <div className="flex flex-wrap items-center gap-1 shrink-0">
                           {(['URGENTE', 'ALTA', 'NORMAL'] as MotoPriorityLevel[]).map((lvl) => (
                             <button
