@@ -107,7 +107,8 @@ export default function QuotationsTab({
   const router = useRouter();
   const { toast } = useToast();
   const { user } = useUser();
-  const [quoteSubTab, setQuoteSubTab] = useState<'cotizador' | 'catalogo'>('cotizador');
+  const [quoteSubTab, setQuoteSubTab] = useState<'cotizador' | 'gestion' | 'catalogo'>('cotizador');
+  const [savedQuotesSearch, setSavedQuotesSearch] = useState('');
   const [standbyCatalog, setStandbyCatalog] = useState<StandbyCatalogItem[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [quoteItems, setQuoteItems] = useState<QuoteItem[]>([]);
@@ -1094,6 +1095,87 @@ export default function QuotationsTab({
     [standbyCatalog]
   );
 
+  const quoteCounts = useMemo(() => {
+    let listasCaja = 0;
+    let seguimiento = 0;
+    let historial = 0;
+    (savedQuotes || []).forEach((q: any) => {
+      const estado = String(
+        q.estado_comercial || (q.status === 'PENDIENTE' ? 'LISTA_PARA_CAJA' : q.status || 'BORRADOR')
+      ).toUpperCase();
+      if (estado === 'FACTURADA' || estado === 'PERDIDA' || estado === 'VENCIDA') {
+        historial++;
+      } else if (estado === 'LISTA_PARA_CAJA' || estado === 'PENDIENTE') {
+        listasCaja++;
+      } else {
+        seguimiento++;
+      }
+    });
+    return { listasCaja, seguimiento, historial, openTotal: listasCaja + seguimiento };
+  }, [savedQuotes]);
+
+  const filteredSavedQuotes = useMemo(() => {
+    const query = savedQuotesSearch.trim().toLowerCase();
+    return (savedQuotes || []).filter((q) => {
+      const estado = String(
+        q.estado_comercial || (q.status === 'PENDIENTE' ? 'LISTA_PARA_CAJA' : q.status || 'BORRADOR')
+      ).toUpperCase();
+      const matchesTab =
+        quickFilter === 'historial'
+          ? estado === 'FACTURADA' || estado === 'PERDIDA' || estado === 'VENCIDA'
+          : quickFilter === 'listas_caja'
+          ? estado === 'LISTA_PARA_CAJA' || estado === 'PENDIENTE'
+          : estado !== 'FACTURADA' && estado !== 'PERDIDA' && estado !== 'VENCIDA' && estado !== 'LISTA_PARA_CAJA' && estado !== 'PENDIENTE';
+      if (!matchesTab) return false;
+      if (!query) return true;
+      const refCode = String(q.quote_number || `PRE-${String(q.id).slice(0, 6)}`).toLowerCase();
+      const cust = String(q.customer_name || '').toLowerCase();
+      return refCode.includes(query) || cust.includes(query);
+    });
+  }, [savedQuotes, quickFilter, savedQuotesSearch]);
+
+  const handleSelectPromoOrFactory = (promo: CommercialPromotion | null, factoryMode: boolean) => {
+    setSelectedPromoId(promo?.id || null);
+    setIsFactoryQuoteMode(factoryMode);
+    const pct = factoryMode
+      ? Number(commercialSettings.factory_discount_pct || 12)
+      : Number(promo?.descuento_max_pct || 0);
+    setActivePromoDiscountPct(pct);
+    if (quoteItems.length > 0) {
+      setQuoteItems((prev) =>
+        prev.map((it) => {
+          const factor = Number(it.fractionFactor || 1);
+          const supplies = Number(it.suppliesCost || 0);
+          const computedBase = it.baseUnitPrice
+            ? Number((Number(it.baseUnitPrice) * factor + supplies).toFixed(4))
+            : Number(it.price || 0);
+          const base = Number(it.originalPrice || computedBase || it.price || 0);
+          const nextPrice = pct > 0 ? Number((base * (1 - pct / 100)).toFixed(4)) : base;
+          return { ...it, originalPrice: base, price: nextPrice };
+        })
+      );
+      toast({
+        title: pct > 0 ? `Descuento aplicado (-${pct}%)` : 'Precios base restaurados',
+        description: factoryMode
+          ? `Modo Cotización Especial de Fábrica (-${pct}%).`
+          : promo
+          ? `Promoción "${promo.nombre}" aplicada a los ítems.`
+          : 'Se removió el descuento promocional.',
+      });
+    }
+  };
+
+  const handleStartNewVersion = (q: any) => {
+    setEditingVersionQuote(q);
+    setCustomerName(q.customer_name || '');
+    setQuoteItems(Array.isArray(q.items) ? q.items : []);
+    setQuoteSubTab('cotizador');
+    toast({
+      title: `Editando nueva versión v${Number(q.version_num || 1) + 1}`,
+      description: `La versión anterior de ${q.quote_number || String(q.id).slice(0, 6)} se conserva intacta en historial.`,
+    });
+  };
+
   return (
     <>
       {/* VISTA EN PANTALLA — SUPERFICIE ÚNICA UNIFICADA (MISMO LENGUAJE VISUAL QUE FACTURACIÓN POS) */}
@@ -1113,7 +1195,29 @@ export default function QuotationsTab({
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  <FileText size={13} /> Armar Cotización
+                  <FileText size={13} /> Nueva Cotización
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuoteSubTab('gestion')}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    quoteSubTab === 'gestion'
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <ShoppingCart size={13} /> Seguimiento y Caja
+                  {quoteCounts.openTotal > 0 && (
+                    <span
+                      className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                        quoteSubTab === 'gestion'
+                          ? 'bg-white/20 text-white'
+                          : 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {quoteCounts.openTotal}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -1191,6 +1295,18 @@ export default function QuotationsTab({
                     </Button>
                   )}
                 </>
+              ) : quoteSubTab === 'gestion' ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={fetchSavedQuotes}
+                  disabled={loadingSavedQuotes}
+                  className="h-8 text-xs font-semibold rounded-lg gap-1.5"
+                >
+                  <RefreshCw size={12} className={loadingSavedQuotes ? 'animate-spin' : ''} />
+                  Actualizar
+                </Button>
               ) : (
                 <span className="text-[11px] text-muted-foreground font-medium">
                   Cotizar productos En Espera no activa rotación hasta que se pidan en Compras.
@@ -1206,11 +1322,307 @@ export default function QuotationsTab({
                 onSelectForQuotation={handleAddStandbyItemsToQuote}
               />
             </div>
+          ) : quoteSubTab === 'gestion' ? (
+            <div className="p-4 space-y-3">
+              {/* SUBPESTAÑA 2: SEGUIMIENTO Y CAJA (VENTANA DEDICADA A COTIZACIONES GUARDADAS) */}
+              <QuotesWorkflowBar
+                mode="filters"
+                quotations={savedQuotes}
+                customers={customers}
+                currentUserId={user?.id || ''}
+                currentUserEmail={user?.email || ''}
+                promotions={commercialPromos}
+                settings={commercialSettings}
+                activeFilter={quickFilter}
+                onFilterChange={setQuickFilter}
+                selectedPromoId={selectedPromoId}
+                isFactoryQuote={isFactoryQuoteMode}
+                onSelectPromo={handleSelectPromoOrFactory}
+                onRefreshQuotes={fetchSavedQuotes}
+                onCreateNewVersion={handleStartNewVersion}
+                externalSendTarget={rowSendTarget}
+                externalLostTarget={rowLostTarget}
+                onClearExternalSend={() => setRowSendTarget(null)}
+                onClearExternalLost={() => setRowLostTarget(null)}
+                toast={toast}
+              />
+
+              <div className="rounded-2xl border border-border bg-card/70 overflow-hidden">
+                <div className="px-4 py-2.5 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-muted/20">
+                  <div className="flex items-center gap-2">
+                    <FileText size={14} className="text-primary" />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
+                      {quickFilter === 'listas_caja'
+                        ? `Pre-Facturas Listas para Cobrar en Caja (${filteredSavedQuotes.length})`
+                        : quickFilter === 'seguimiento'
+                        ? `Cotizaciones en Seguimiento con Clientes (${filteredSavedQuotes.length})`
+                        : `Historial de Cotizaciones Cerradas (${filteredSavedQuotes.length})`}
+                    </h3>
+                  </div>
+                  <div className="relative w-full sm:w-64">
+                    <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      value={savedQuotesSearch}
+                      onChange={(e) => setSavedQuotesSearch(e.target.value)}
+                      placeholder="Buscar cliente o folio PRE-..."
+                      className="h-8 pl-8 text-xs rounded-lg bg-background"
+                    />
+                  </div>
+                </div>
+
+                {quoteBlockNotice && (
+                  <div className="mx-4 mt-3 p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-black">Facturación bloqueada — No hay producto en existencia</p>
+                      <p className="text-[11px] mt-0.5">{quoteBlockNotice}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQuoteBlockNotice(null)}
+                      className="text-[11px] font-bold hover:underline shrink-0"
+                    >
+                      Cerrar
+                    </button>
+                  </div>
+                )}
+
+                {filteredSavedQuotes.length === 0 ? (
+                  <div className="px-4 py-10 text-center text-xs text-muted-foreground space-y-2">
+                    <p>
+                      {savedQuotesSearch.trim()
+                        ? `No se encontraron cotizaciones para "${savedQuotesSearch}".`
+                        : quickFilter === 'listas_caja'
+                        ? 'No hay pre-facturas pendientes enviadas a caja.'
+                        : quickFilter === 'seguimiento'
+                        ? 'No tienes cotizaciones abiertas en seguimiento.'
+                        : 'No hay cotizaciones cerradas o perdidas en el historial.'}
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setQuoteSubTab('cotizador')}
+                      className="h-8 text-xs font-bold rounded-lg gap-1.5"
+                    >
+                      <Plus size={13} /> Crear Nueva Cotización
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-border/60">
+                    {filteredSavedQuotes.map((q) => {
+                      const refCode = q.quote_number || `PRE-${String(q.id).slice(0, 6).toUpperCase()}`;
+                      const itemsArr = Array.isArray(q.items) ? q.items : [];
+                      const rawMeta = quoteSellerMeta[q.id];
+                      const sellerInfo = {
+                        sellerEmail: rawMeta?.sellerEmail || '',
+                        sellerName: rawMeta?.sellerName || q.vendedor_nombre || '',
+                        paymentMethod: rawMeta?.paymentMethod || q.payment_method || 'Efectivo',
+                        creditDays: rawMeta?.creditDays || q.credit_days || 30,
+                      };
+                      const estado = String(
+                        q.estado_comercial || (q.status === 'PENDIENTE' ? 'LISTA_PARA_CAJA' : q.status || 'BORRADOR')
+                      ).toUpperCase();
+                      const isClosed = estado === 'FACTURADA' || estado === 'PERDIDA' || estado === 'VENCIDA';
+                      const isExpired = Boolean(
+                        !isClosed && q.fecha_vigencia && new Date(q.fecha_vigencia).getTime() < Date.now()
+                      );
+                      return (
+                        <div
+                          key={q.id}
+                          className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-muted/30 transition-colors"
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-mono font-bold text-[11px] px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
+                                {refCode}
+                              </span>
+                              {Number(q.version_num || 1) > 1 && (
+                                <Badge variant="outline" className="text-[9px] font-mono font-black">
+                                  v{q.version_num}
+                                </Badge>
+                              )}
+                              <Badge
+                                variant="outline"
+                                className={`text-[9px] font-black uppercase ${
+                                  estado === 'FACTURADA'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                                    : estado === 'PERDIDA'
+                                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40'
+                                    : estado === 'LISTA_PARA_CAJA'
+                                    ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/40'
+                                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40'
+                                }`}
+                              >
+                                {estado.replace(/_/g, ' ')}
+                              </Badge>
+                              <span className="font-bold text-xs text-foreground">
+                                {q.customer_name || 'Cliente Consumidor Final'}
+                              </span>
+                              {sellerInfo?.sellerName && (
+                                <Badge variant="outline" className="text-[9px] font-semibold gap-1">
+                                  <UserCheck size={10} /> {sellerInfo.sellerName}
+                                </Badge>
+                              )}
+                              {sellerInfo?.paymentMethod && (
+                                <Badge
+                                  variant="outline"
+                                  className={`text-[9px] font-bold uppercase ${
+                                    sellerInfo.paymentMethod === 'Credito'
+                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40'
+                                      : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                                  }`}
+                                >
+                                  {sellerInfo.paymentMethod === 'Credito'
+                                    ? `CRÉDITO (${sellerInfo.creditDays || 30}d)`
+                                    : sellerInfo.paymentMethod}
+                                </Badge>
+                              )}
+                              {(q.is_factory_quote || Number(q.descuento_total_pct || 0) > 0) && (
+                                <Badge variant="outline" className="text-[9px] font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/30">
+                                  {q.is_factory_quote ? 'Fábrica' : 'Promo'} -{Number(q.descuento_total_pct || 12)}%
+                                </Badge>
+                              )}
+                              {isExpired && (
+                                <Badge className="text-[9px] bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/40">
+                                  VENCIDA
+                                </Badge>
+                              )}
+                              {q.override_approved_by && (
+                                <Badge variant="outline" className="text-[9px] font-bold gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
+                                  <ShieldCheck size={9} /> PIN: {q.override_approved_by}
+                                </Badge>
+                              )}
+                              <span className="text-[10px] text-muted-foreground font-medium">
+                                {itemsArr.length} {itemsArr.length === 1 ? 'producto' : 'productos'}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-muted-foreground">
+                              {new Date(q.created_at).toLocaleString()}
+                              {q.fecha_vigencia ? ` · Vigencia: ${String(q.fecha_vigencia).slice(0, 10)}` : ''}
+                              {q.motivo_perdida ? ` · Motivo: ${q.motivo_perdida}` : ''}
+                              {itemsArr.length > 0 ? ` · ${itemsArr.slice(0, 2).map((i: any) => `${i.quantity}x ${i.name}`).join(', ')}${itemsArr.length > 2 ? '...' : ''}` : ''}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1 shrink-0">
+                            <span className="font-mono font-black text-sm text-foreground mr-1.5">
+                              ${Number(q.total || 0).toFixed(2)}
+                            </span>
+                            {!isClosed && (
+                              <>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => setRowSendTarget(q)}
+                                  className="h-8 px-2 text-[11px] font-bold rounded-lg gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+                                  title="Enviar o recordar por WhatsApp / Correo"
+                                >
+                                  <Send size={11} /> Enviar
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => handleStartNewVersion(q)}
+                                  className="h-8 px-2 text-[11px] font-bold rounded-lg"
+                                  title="Crear nueva versión (contraoferta)"
+                                >
+                                  v{Number(q.version_num || 1) + 1}
+                                </Button>
+                                {quickFilter === 'seguimiento' && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={async () => {
+                                      try {
+                                        await callQuoteActionApi({ action: 'READY_FOR_POS', quoteId: q.id });
+                                        toast({ title: `${refCode} enviada a Caja POS ✓` });
+                                        await fetchSavedQuotes();
+                                        onQuotationSaved?.();
+                                      } catch (err: any) {
+                                        toast({ variant: 'destructive', title: 'Error al pasar a caja', description: err?.message });
+                                      }
+                                    }}
+                                    className="h-8 px-2 text-[11px] font-bold rounded-lg gap-1 border-indigo-500/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/10"
+                                    title="Confirmar y enviar a la cola de Caja POS"
+                                  >
+                                    <ShoppingCart size={11} /> Pasar a Caja
+                                  </Button>
+                                )}
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setRowLostTarget(q)}
+                                  className="h-8 px-2 text-[11px] font-bold rounded-lg text-rose-600 hover:bg-rose-500/10"
+                                  title="Marcar cotización como perdida"
+                                >
+                                  Perdida
+                                </Button>
+                              </>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handlePrintSavedQuote(q)}
+                              className="h-8 px-2.5 text-xs font-semibold rounded-lg gap-1"
+                              title="Imprimir cotización / pre-factura"
+                            >
+                              <Printer size={13} />
+                            </Button>
+                            {!isClosed && onLoadQuoteToCart && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={checkingQuoteId === String(q.id)}
+                                onClick={() => handleTryLoadQuoteToBilling(q, refCode, sellerInfo)}
+                                className={`h-8 text-xs font-bold rounded-lg gap-1.5 px-3 ${
+                                  itemsArr.some(isQuoteItemNonFacturable)
+                                    ? 'bg-rose-600/15 text-rose-600 dark:text-rose-400 hover:bg-rose-600/25 border border-rose-500/40'
+                                    : ''
+                                }`}
+                                title={
+                                  itemsArr.some(isQuoteItemNonFacturable)
+                                    ? 'Contiene productos especiales sin existencia (solo cotización)'
+                                    : 'Validar existencia y cargar en Caja POS'
+                                }
+                              >
+                                {checkingQuoteId === String(q.id) ? (
+                                  <Loader2 size={13} className="animate-spin" />
+                                ) : (
+                                  <ShoppingCart size={13} />
+                                )}
+                                {itemsArr.some(isQuoteItemNonFacturable) ? 'Solo Cotización' : 'Cobrar en Caja'}
+                              </Button>
+                            )}
+                            {!isClosed && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => handleDeleteSavedQuote(q.id)}
+                                className="h-8 w-8 p-0 text-muted-foreground hover:text-rose-500 rounded-lg"
+                                title="Eliminar pre-factura"
+                              >
+                                <Trash2 size={14} />
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
           ) : (
             <>
-              {/* BARRA UNIFICADA DE COTIZACIONES RÁPIDAS (4 FILTROS + PROMOCIONES + FÁBRICA -12%) */}
-              <div className="px-4 pt-3 pb-2 border-b border-border bg-muted/10">
+              {/* FRANJA COMPACTA DE PROMOCIONES Y VIGENCIA (SIN SUBPESTAÑAS DE SEGUIMIENTO ARRIBA DEL FORMULARIO) */}
+              <div className="px-4 py-2.5 border-b border-border bg-muted/10">
                 <QuotesWorkflowBar
+                  mode="promos"
                   quotations={savedQuotes}
                   customers={customers}
                   currentUserId={user?.id || ''}
@@ -1221,50 +1633,9 @@ export default function QuotationsTab({
                   onFilterChange={setQuickFilter}
                   selectedPromoId={selectedPromoId}
                   isFactoryQuote={isFactoryQuoteMode}
-                  onSelectPromo={(promo, factoryMode) => {
-                    setSelectedPromoId(promo?.id || null);
-                    setIsFactoryQuoteMode(factoryMode);
-                    const pct = factoryMode
-                      ? Number(commercialSettings.factory_discount_pct || 12)
-                      : Number(promo?.descuento_max_pct || 0);
-                    setActivePromoDiscountPct(pct);
-                    if (quoteItems.length > 0) {
-                      setQuoteItems((prev) =>
-                        prev.map((it) => {
-                          const factor = Number(it.fractionFactor || 1);
-                          const supplies = Number(it.suppliesCost || 0);
-                          const computedBase = it.baseUnitPrice
-                            ? Number((Number(it.baseUnitPrice) * factor + supplies).toFixed(4))
-                            : Number(it.price || 0);
-                          const base = Number(it.originalPrice || computedBase || it.price || 0);
-                          const nextPrice = pct > 0 ? Number((base * (1 - pct / 100)).toFixed(4)) : base;
-                          return { ...it, originalPrice: base, price: nextPrice };
-                        })
-                      );
-                      toast({
-                        title: pct > 0 ? `Descuento aplicado (-${pct}%)` : 'Precios base restaurados',
-                        description: factoryMode
-                          ? `Modo Cotización Especial de Fábrica (-${pct}%).`
-                          : promo
-                          ? `Promoción "${promo.nombre}" aplicada a los ítems.`
-                          : 'Se removió el descuento promocional.',
-                      });
-                    }
-                  }}
+                  onSelectPromo={handleSelectPromoOrFactory}
                   onRefreshQuotes={fetchSavedQuotes}
-                  onCreateNewVersion={(q) => {
-                    setEditingVersionQuote(q);
-                    setCustomerName(q.customer_name || '');
-                    setQuoteItems(Array.isArray(q.items) ? q.items : []);
-                    toast({
-                      title: `Editando nueva versión v${Number(q.version_num || 1) + 1}`,
-                      description: `La versión anterior de ${q.quote_number || String(q.id).slice(0, 6)} se conserva intacta en historial.`,
-                    });
-                  }}
-                  externalSendTarget={rowSendTarget}
-                  externalLostTarget={rowLostTarget}
-                  onClearExternalSend={() => setRowSendTarget(null)}
-                  onClearExternalLost={() => setRowLostTarget(null)}
+                  onCreateNewVersion={handleStartNewVersion}
                   toast={toast}
                 />
                 {editingVersionQuote && (
@@ -1998,274 +2369,35 @@ export default function QuotationsTab({
                 </div>
               </div>
 
-              {/* SECCIÓN INFERIOR INTEGRADA: PRE-FACTURAS PENDIENTES EN CAJA */}
-              <div className="border-t border-border bg-muted/[0.06] rounded-b-2xl overflow-hidden">
-                <div className="px-4 py-2.5 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-muted/20">
-                  <div className="flex items-center gap-2">
-                    <FileText size={14} className="text-primary" />
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
-                      Pre-Facturas Pendientes en Caja ({savedQuotes.length})
-                    </h3>
-                    <span className="hidden md:inline text-[11px] text-muted-foreground">
-                      · Listas para cargar y cobrar en Facturación
+              {/* PIE COMPACTO DE ACCESO RÁPIDO A SEGUIMIENTO Y CAJA (SIN MEZCLAR LA LISTA CON EL FORMULARIO) */}
+              {(quoteCounts.openTotal > 0 || quoteCounts.historial > 0) && (
+                <div className="px-4 py-2.5 border-t border-border bg-muted/20 rounded-b-3xl flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                    <FileText size={13} className="text-primary" />
+                    <span>
+                      <strong className="text-foreground">{quoteCounts.listasCaja}</strong> lista(s) para caja
+                      {quoteCounts.seguimiento > 0 ? (
+                        <> · <strong className="text-foreground">{quoteCounts.seguimiento}</strong> en seguimiento</>
+                      ) : null}
+                      {quoteCounts.historial > 0 ? (
+                        <> · <strong className="text-foreground">{quoteCounts.historial}</strong> en historial</>
+                      ) : null}
                     </span>
                   </div>
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={fetchSavedQuotes}
-                    disabled={loadingSavedQuotes}
-                    className="h-7 text-[11px] font-semibold rounded-lg gap-1.5"
+                    onClick={() => {
+                      setQuickFilter(quoteCounts.listasCaja > 0 ? 'listas_caja' : quoteCounts.seguimiento > 0 ? 'seguimiento' : 'historial');
+                      setQuoteSubTab('gestion');
+                    }}
+                    className="h-7 text-[11px] font-bold rounded-lg gap-1"
                   >
-                    <RefreshCw size={11} className={loadingSavedQuotes ? 'animate-spin' : ''} />
-                    Actualizar
+                    Ver en Seguimiento y Caja →
                   </Button>
                 </div>
-
-                {quoteBlockNotice && (
-                  <div className="mx-4 mt-3 p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-black">Facturación bloqueada — No hay producto en existencia</p>
-                      <p className="text-[11px] mt-0.5">{quoteBlockNotice}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setQuoteBlockNotice(null)}
-                      className="text-[11px] font-bold hover:underline shrink-0"
-                    >
-                      Cerrar
-                    </button>
-                  </div>
-                )}
-
-                {savedQuotes.length === 0 ? (
-                  <div className="px-4 py-6 text-center text-xs text-muted-foreground">
-                    No hay pre-facturas pendientes enviadas a caja todavía.
-                  </div>
-                ) : (
-                  <div className="divide-y divide-border/60">
-                    {savedQuotes
-                      .filter((q) => {
-                        const estado = String(
-                          q.estado_comercial || (q.status === 'PENDIENTE' ? 'LISTA_PARA_CAJA' : q.status || 'BORRADOR')
-                        ).toUpperCase();
-                        if (quickFilter === 'cerradas') {
-                          return estado === 'FACTURADA' || estado === 'PERDIDA' || estado === 'VENCIDA';
-                        }
-                        if (quickFilter === 'listas_caja') {
-                          return estado === 'LISTA_PARA_CAJA' || estado === 'PENDIENTE';
-                        }
-                        if (quickFilter === 'recordar_hoy') {
-                          const todayEnd = new Date();
-                          todayEnd.setHours(23, 59, 59, 999);
-                          return (
-                            (estado === 'ENVIADA' || estado === 'NEGOCIACION') &&
-                            Boolean(q.proxima_accion_fecha) &&
-                            new Date(q.proxima_accion_fecha).getTime() <= todayEnd.getTime()
-                          );
-                        }
-                        // mis_abiertas (alineado con el contador de QuotesWorkflowBar)
-                        if (estado === 'FACTURADA' || estado === 'PERDIDA' || estado === 'VENCIDA') return false;
-                        const owner = String(q.vendedor_id || q.seller_email || quoteSellerMeta[q.id]?.sellerEmail || '').toLowerCase();
-                        return (
-                          !owner ||
-                          owner === String(user?.id || '').toLowerCase() ||
-                          owner === String(user?.email || '').toLowerCase()
-                        );
-                      })
-                      .map(q => {
-                      const refCode = q.quote_number || `PRE-${String(q.id).slice(0, 6).toUpperCase()}`;
-                      const itemsArr = Array.isArray(q.items) ? q.items : [];
-                      const rawMeta = quoteSellerMeta[q.id];
-                      const sellerInfo = {
-                        sellerEmail: rawMeta?.sellerEmail || '',
-                        sellerName: rawMeta?.sellerName || q.vendedor_nombre || '',
-                        paymentMethod: rawMeta?.paymentMethod || q.payment_method || 'Efectivo',
-                        creditDays: rawMeta?.creditDays || q.credit_days || 30,
-                      };
-                      const estado = String(
-                        q.estado_comercial || (q.status === 'PENDIENTE' ? 'LISTA_PARA_CAJA' : q.status || 'BORRADOR')
-                      ).toUpperCase();
-                      const isClosed = estado === 'FACTURADA' || estado === 'PERDIDA' || estado === 'VENCIDA';
-                      const isExpired = Boolean(
-                        !isClosed && q.fecha_vigencia && new Date(q.fecha_vigencia).getTime() < Date.now()
-                      );
-                      return (
-                        <div
-                          key={q.id}
-                          className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 hover:bg-muted/30 transition-colors"
-                        >
-                          <div className="space-y-0.5 min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-mono font-bold text-[11px] px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
-                                {refCode}
-                              </span>
-                              {Number(q.version_num || 1) > 1 && (
-                                <Badge variant="outline" className="text-[9px] font-mono font-black">
-                                  v{q.version_num}
-                                </Badge>
-                              )}
-                              <Badge
-                                variant="outline"
-                                className={`text-[9px] font-black uppercase ${
-                                  estado === 'FACTURADA'
-                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
-                                    : estado === 'PERDIDA'
-                                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40'
-                                    : estado === 'LISTA_PARA_CAJA'
-                                    ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/40'
-                                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40'
-                                }`}
-                              >
-                                {estado.replace(/_/g, ' ')}
-                              </Badge>
-                              <span className="font-bold text-xs text-foreground">
-                                {q.customer_name || 'Cliente Consumidor Final'}
-                              </span>
-                              {sellerInfo?.sellerName && (
-                                <Badge variant="outline" className="text-[9px] font-semibold gap-1">
-                                  <UserCheck size={10} /> {sellerInfo.sellerName}
-                                </Badge>
-                              )}
-                              {sellerInfo?.paymentMethod && (
-                                <Badge
-                                  variant="outline"
-                                  className={`text-[9px] font-bold uppercase ${
-                                    sellerInfo.paymentMethod === 'Credito'
-                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40'
-                                      : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-                                  }`}
-                                >
-                                  {sellerInfo.paymentMethod === 'Credito'
-                                    ? `CRÉDITO (${sellerInfo.creditDays || 30}d)`
-                                    : sellerInfo.paymentMethod}
-                                </Badge>
-                              )}
-                              {(q.is_factory_quote || Number(q.descuento_total_pct || 0) > 0) && (
-                                <Badge variant="outline" className="text-[9px] font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/30">
-                                  {q.is_factory_quote ? 'Fábrica' : 'Promo'} -{Number(q.descuento_total_pct || 12)}%
-                                </Badge>
-                              )}
-                              {isExpired && (
-                                <Badge className="text-[9px] bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/40">
-                                  VENCIDA
-                                </Badge>
-                              )}
-                              {q.override_approved_by && (
-                                <Badge variant="outline" className="text-[9px] font-bold gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
-                                  <ShieldCheck size={9} /> PIN: {q.override_approved_by}
-                                </Badge>
-                              )}
-                              <span className="text-[10px] text-muted-foreground font-medium">
-                                {itemsArr.length} {itemsArr.length === 1 ? 'producto' : 'productos'}
-                              </span>
-                            </div>
-                            <p className="text-[10px] text-muted-foreground">
-                              {new Date(q.created_at).toLocaleString()}
-                              {q.fecha_vigencia ? ` · Vigencia: ${String(q.fecha_vigencia).slice(0, 10)}` : ''}
-                              {q.motivo_perdida ? ` · Motivo: ${q.motivo_perdida}` : ''}
-                              {itemsArr.length > 0 ? ` · ${itemsArr.slice(0, 2).map((i: any) => `${i.quantity}x ${i.name}`).join(', ')}${itemsArr.length > 2 ? '...' : ''}` : ''}
-                            </p>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1 shrink-0">
-                            <span className="font-mono font-black text-sm text-foreground mr-1.5">
-                              ${Number(q.total || 0).toFixed(2)}
-                            </span>
-                            {!isClosed && (
-                              <>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => setRowSendTarget(q)}
-                                  className="h-8 px-2 text-[11px] font-bold rounded-lg gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
-                                  title="Enviar o recordar por WhatsApp / Correo"
-                                >
-                                  <Send size={11} /> Enviar
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => {
-                                    setEditingVersionQuote(q);
-                                    setCustomerName(q.customer_name || '');
-                                    setQuoteItems(Array.isArray(q.items) ? q.items : []);
-                                    toast({
-                                      title: `Editando versión v${Number(q.version_num || 1) + 1}`,
-                                      description: `La versión anterior de ${refCode} se conserva intacta.`,
-                                    });
-                                  }}
-                                  className="h-8 px-2 text-[11px] font-bold rounded-lg"
-                                  title="Crear nueva versión (contraoferta)"
-                                >
-                                  v{Number(q.version_num || 1) + 1}
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => setRowLostTarget(q)}
-                                  className="h-8 px-2 text-[11px] font-bold rounded-lg text-rose-600 hover:bg-rose-500/10"
-                                  title="Marcar cotización como perdida"
-                                >
-                                  Perdida
-                                </Button>
-                              </>
-                            )}
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => handlePrintSavedQuote(q)}
-                              className="h-8 px-2.5 text-xs font-semibold rounded-lg gap-1"
-                              title="Imprimir cotización / pre-factura"
-                            >
-                              <Printer size={13} />
-                            </Button>
-                            {!isClosed && onLoadQuoteToCart && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={checkingQuoteId === String(q.id)}
-                                onClick={() => handleTryLoadQuoteToBilling(q, refCode, sellerInfo)}
-                                className={`h-8 text-xs font-bold rounded-lg gap-1.5 px-3 ${
-                                  itemsArr.some(isQuoteItemNonFacturable)
-                                    ? 'bg-rose-600/15 text-rose-600 dark:text-rose-400 hover:bg-rose-600/25 border border-rose-500/40'
-                                    : ''
-                                }`}
-                                title={
-                                  itemsArr.some(isQuoteItemNonFacturable)
-                                    ? 'Contiene productos especiales sin existencia (solo cotización)'
-                                    : 'Validar existencia y cargar en Caja POS'
-                                }
-                              >
-                                {checkingQuoteId === String(q.id) ? (
-                                  <Loader2 size={13} className="animate-spin" />
-                                ) : (
-                                  <ShoppingCart size={13} />
-                                )}
-                                {itemsArr.some(isQuoteItemNonFacturable) ? 'Solo Cotización' : 'Cobrar en Caja'}
-                              </Button>
-                            )}
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => handleDeleteSavedQuote(q.id)}
-                              className="h-8 w-8 p-0 text-muted-foreground hover:text-rose-500 rounded-lg"
-                              title="Eliminar pre-factura"
-                            >
-                              <Trash2 size={14} />
-                            </Button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              )}
             </>
           )}
         </div>
