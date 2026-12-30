@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   Dialog,
@@ -76,6 +77,8 @@ export default function InstitutionalInvoicesTab({
   const [voidReasonType, setVoidReasonType] = useState('Error en información del DTE');
   const [voidReasonDetail, setVoidReasonDetail] = useState('');
   const [voidPin, setVoidPin] = useState('');
+  const [voidNotifyCustomer, setVoidNotifyCustomer] = useState(true);
+  const [voidNotifyEmail, setVoidNotifyEmail] = useState('');
   const [voidSubmitting, setVoidSubmitting] = useState(false);
 
   const handleConfirmVoidInvoice = async () => {
@@ -147,16 +150,59 @@ export default function InstitutionalInvoicesTab({
         },
       }).catch(() => {});
 
+      let mailNote = '';
+      const targetEmail = voidNotifyEmail.trim();
+      if (voidNotifyCustomer && targetEmail.includes('@')) {
+        try {
+          const mailItems =
+            Array.isArray(voidingInvoice.cartItems) && voidingInvoice.cartItems.length > 0
+              ? voidingInvoice.cartItems.map((it: any) => ({
+                  sku: it.sku || 'INST',
+                  name: it.name || it.description || it.sku || 'Ítem Institucional',
+                  quantity: Number(it.quantity || it.qty || 1),
+                  price: Number(it.price || it.unitPrice || 0),
+                }))
+              : [
+                  {
+                    sku: voidingInvoice.docNumber || 'INST',
+                    name: voidingInvoice.concept || voidingInvoice.projectName || 'Factura Institucional',
+                    quantity: 1,
+                    price: Number(voidingInvoice.total || 0),
+                  },
+                ];
+          const mailRes = await sendDocumentEmailClient({
+            to: targetEmail,
+            docCategory: 'DTE_VENTA',
+            docType: 'INVALIDACION',
+            docTypeLabel: 'Evento de Invalidación DTE Institucional (MH v2.0)',
+            correlative: voidingInvoice.docNumber || voidingInvoice.id,
+            customerName: voidingInvoice.customerName || 'Entidad Institucional',
+            customerNit: voidingInvoice.customerNit || undefined,
+            customerNrc: voidingInvoice.customerNrc || undefined,
+            total: Number(voidingInvoice.total || 0),
+            invalidationReason: `${voidReasonType} — ${cleanReason}`,
+            customNote: `Invalidación de factura institucional ${voidingInvoice.docNumber || ''} (${voidingInvoice.projectName || ''}). Motivo: ${voidReasonType} — ${cleanReason}. Autorizado por: ${approver}.`,
+            items: mailItems,
+          });
+          if (mailRes.ok && !mailRes.skipped) {
+            mailNote = ` · Aviso enviado a ${targetEmail}`;
+          }
+        } catch {
+          // No bloquea la invalidación si el correo falla
+        }
+      }
+
       toast({
         title: `Factura ${voidingInvoice.docNumber || ''} INVALIDADA ✓`,
         description: res.releasedRemission
-          ? `Anulada correctamente y se liberó la remisión ${res.releasedRemission} para re-facturar si aplica.`
-          : 'Factura marcada como ANULADA y registrada en Bitácora.',
+          ? `Anulada correctamente y se liberó la remisión ${res.releasedRemission} para re-facturar si aplica.${mailNote}`
+          : `Factura marcada como ANULADA y registrada en Bitácora.${mailNote}`,
       });
 
       setVoidingInvoice(null);
       setVoidReasonDetail('');
       setVoidPin('');
+      setVoidNotifyEmail('');
       setSelectedInvoice(null);
       await loadInstitutionalInvoiceMeta().then(setMetaMap);
       await onRefresh?.();
@@ -584,6 +630,9 @@ export default function InstitutionalInvoicesTab({
                                 setVoidReasonType('Error en información del DTE');
                                 setVoidReasonDetail('');
                                 setVoidPin('');
+                                const cleanEmail = sanitizeVisibleEmail(inv.customerEmail);
+                                setVoidNotifyEmail(cleanEmail);
+                                setVoidNotifyCustomer(Boolean(cleanEmail && cleanEmail.includes('@')));
                               }}
                               className="h-7 px-2 rounded-lg text-[10.5px] font-bold gap-1 border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
                               title="Invalidar / Anular factura institucional con PIN"
@@ -700,6 +749,9 @@ export default function InstitutionalInvoicesTab({
                       setVoidReasonType('Error en información del DTE');
                       setVoidReasonDetail('');
                       setVoidPin('');
+                      const cleanEmail = sanitizeVisibleEmail(selectedInvoice.customerEmail);
+                      setVoidNotifyEmail(cleanEmail);
+                      setVoidNotifyCustomer(Boolean(cleanEmail && cleanEmail.includes('@')));
                     }}
                     className="border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 gap-1.5"
                   >
@@ -752,6 +804,26 @@ export default function InstitutionalInvoicesTab({
                 placeholder="Ej. Error en número de OC o cantidad facturada..."
                 className="h-9 mt-1 text-xs"
               />
+            </div>
+            <div className="p-2.5 rounded-xl bg-muted/35 border border-border space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-foreground">Notificar invalidación por correo al cliente</p>
+                  <p className="text-[10px] text-muted-foreground">
+                    Envía el aviso oficial con el comprobante PDF y el JSON del Evento de Invalidación (MH v2.0).
+                  </p>
+                </div>
+                <Switch checked={voidNotifyCustomer} onCheckedChange={setVoidNotifyCustomer} />
+              </div>
+              {voidNotifyCustomer && (
+                <Input
+                  type="email"
+                  value={voidNotifyEmail}
+                  onChange={(e) => setVoidNotifyEmail(e.target.value)}
+                  placeholder="correo@institucion.gob.sv"
+                  className="h-8 text-xs rounded-lg"
+                />
+              )}
             </div>
             <div>
               <Label className="text-[10.5px] font-bold uppercase text-muted-foreground">PIN de Seguridad Interno *</Label>

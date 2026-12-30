@@ -12,6 +12,7 @@ import { useUser } from '@/supabase/use-user';
 import {
   buildPayrollSlipDocumentHtml,
   buildCompactPayrollSlipsGridHtml,
+  buildPayrollSignatureSheetHtml,
   loadPrintBranding,
   printHtmlDocument,
 } from '@/lib/print-engine';
@@ -50,6 +51,7 @@ import {
   CheckCircle2,
   Calculator,
   Printer,
+  ClipboardList,
   History,
   Target,
   Calendar,
@@ -139,6 +141,7 @@ export default function PayrollTab() {
   // Método de pago compacto por colaborador (Efectivo vs Transferencia) y régimen de comisiones (Planilla vs Sujeto Excluido DTE-14)
   const [employeePayMethods, setEmployeePayMethods] = useState<Record<string, 'EFECTIVO' | 'TRANSFERENCIA'>>({});
   const [employeeFiscalRegime, setEmployeeFiscalRegime] = useState<Record<string, 'PLANILLA' | 'SUJETO_EXCLUIDO'>>({});
+  const [hrDuiMap, setHrDuiMap] = useState<Record<string, string>>({});
 
   const getEmployeeName = (emp: any) =>
     emp?.full_name || emp?.permissions?.full_name || emp?.email?.split('@')[0] || 'Colaborador';
@@ -168,6 +171,15 @@ export default function PayrollTab() {
           isHrOnly: true,
         }));
       const profs = [...erpProfs, ...hrOnlyProfs];
+      const nextDuiMap: Record<string, string> = {};
+      (unifiedHr || []).forEach((e: any) => {
+        if (!e?.dui) return;
+        const cleanDui = String(e.dui).trim();
+        if (!cleanDui) return;
+        if (e.id) nextDuiMap[String(e.id)] = cleanDui;
+        if (e.email) nextDuiMap[String(e.email).toLowerCase().trim()] = cleanDui;
+      });
+      setHrDuiMap(nextDuiMap);
       setEmployees(profs);
       setSalesRecords(salesRes.data || []);
 
@@ -299,6 +311,84 @@ export default function PayrollTab() {
     });
     const html = buildCompactPayrollSlipsGridHtml(slips, branding);
     printHtmlDocument(html, `Boletas_Compactas_6xHoja_${payrollPeriod}`);
+  };
+
+  const handlePrintPayrollSignatureSheet = async () => {
+    if (employees.length === 0) return;
+    const branding = await loadPrintBranding('payroll_slip');
+    const now = new Date();
+    const folio = `PLN-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      payrollHistory.length + 1
+    ).padStart(3, '0')}`;
+    const rows = employees.map((emp) => {
+      const base = Number(baseSalaries[emp.id] || 0);
+      const calc = calculatePayrollRow(emp.id, base);
+      const pm = employeePayMethods[emp.id] || (paymentAccount === '1101' ? 'EFECTIVO' : 'TRANSFERENCIA');
+      const regime = employeeFiscalRegime[emp.id] || 'PLANILLA';
+      const empEmailKey = String(emp.email || '').toLowerCase().trim();
+      const dui = hrDuiMap[String(emp.id)] || (empEmailKey ? hrDuiMap[empEmailKey] : '') || emp.dui || '';
+      return {
+        employeeName: getEmployeeName(emp),
+        employeeRole: emp.role || 'Colaborador',
+        fiscalRegime: regime === 'SUJETO_EXCLUIDO' ? 'Sujeto Excluido' : 'Planilla',
+        dui,
+        paymentMethodLabel: pm === 'EFECTIVO' ? 'EFEC.' : 'TRANSF.',
+        baseSalary: calc.periodBase,
+        overtimeBonus: calc.overtime,
+        commissionsBonus: calc.bonusTotal,
+        isss: calc.isss,
+        afp: calc.afp,
+        renta: calc.renta,
+        loanDeduction: calc.loanDeduction,
+        otherDeductions: calc.otherDeductions,
+        netPaid: calc.netPaid,
+      };
+    });
+    const html = buildPayrollSignatureSheetHtml({
+      branding,
+      periodLabel: `${payrollPeriod} (${payrollFrequency})`,
+      folio,
+      paymentAccountLabel: paymentAccount === '1101' ? '1101 · Efectivo / Caja' : '1102 · Bancos / Transf.',
+      generatedBy: getSafeOperatorLabel(user?.email, 'Administración'),
+      rows,
+    });
+    printHtmlDocument(html, `Planilla_General_Firmas_${payrollPeriod}`);
+  };
+
+  const handlePrintHistoricalSignatureSheet = async (run: PayrollRunRecord) => {
+    const branding = await loadPrintBranding('payroll_slip');
+    const rows = (run.details || []).map((d) => {
+      const pm = employeePayMethods[d.profile_id] || (run.paymentAccount === '1101' ? 'EFECTIVO' : 'TRANSFERENCIA');
+      const regime = employeeFiscalRegime[d.profile_id] || 'PLANILLA';
+      const empEmailKey = String(d.employee_email || '').toLowerCase().trim();
+      const dui = hrDuiMap[String(d.profile_id)] || (empEmailKey ? hrDuiMap[empEmailKey] : '') || '';
+      return {
+        employeeName: d.employee_name,
+        employeeRole: d.role || 'Colaborador',
+        fiscalRegime: regime === 'SUJETO_EXCLUIDO' ? 'Sujeto Excluido' : 'Planilla',
+        dui,
+        paymentMethodLabel: pm === 'EFECTIVO' ? 'EFEC.' : 'TRANSF.',
+        baseSalary: Number(d.baseSalary || 0),
+        overtimeBonus: Number(d.overtimeBonus || 0),
+        commissionsBonus: Number(d.commissionsBonus || 0),
+        isss: Number(d.isss || 0),
+        afp: Number(d.afp || 0),
+        renta: Number(d.renta || 0),
+        loanDeduction: Number(d.loanDeduction || 0),
+        otherDeductions: Number(d.otherDeductions || 0),
+        netPaid: Number(d.netPaid || 0),
+      };
+    });
+    const html = buildPayrollSignatureSheetHtml({
+      branding,
+      periodLabel: `${run.period} (${run.frequency})`,
+      folio: run.folio,
+      paymentAccountLabel: run.paymentAccount === '1101' ? '1101 · Efectivo / Caja' : '1102 · Bancos / Transf.',
+      issuedDateLabel: new Date(run.processedAt).toLocaleDateString('es-SV'),
+      generatedBy: run.processedBy,
+      rows,
+    });
+    printHtmlDocument(html, `Planilla_General_Firmas_${run.folio}`);
   };
 
   useEffect(() => {
@@ -1375,6 +1465,15 @@ export default function PayrollTab() {
                   <Button
                     type="button"
                     variant="outline"
+                    onClick={handlePrintPayrollSignatureSheet}
+                    className="h-10 rounded-xl text-xs font-bold gap-1.5 border-indigo-500/40 text-indigo-700 dark:text-indigo-300 bg-indigo-500/[0.06] hover:bg-indigo-500/15"
+                    title="Imprimir Planilla General con todo el desglose y espacio de firma por colaborador (Carta Horizontal)"
+                  >
+                    <ClipboardList size={14} /> Planilla General (Firmas)
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
                     onClick={() => setShowIsrTable((v) => !v)}
                     className={`h-10 rounded-xl text-xs font-bold gap-1.5 ${
                       showIsrTable
@@ -2064,6 +2163,16 @@ export default function PayrollTab() {
                                 type="button"
                                 size="sm"
                                 variant="outline"
+                                onClick={() => handlePrintHistoricalSignatureSheet(run)}
+                                className="h-7 px-2 text-[11px] font-bold rounded-lg gap-1 border-indigo-500/40 text-indigo-700 dark:text-indigo-300"
+                                title="Imprimir Planilla General para Firmas"
+                              >
+                                <ClipboardList size={12} /> Firmas
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
                                 onClick={() => handleExportRunCsv(run)}
                                 className="h-7 px-2 text-[11px] font-bold rounded-lg"
                                 title="Exportar CSV"
@@ -2587,7 +2696,14 @@ export default function PayrollTab() {
                   </tbody>
                 </table>
               </div>
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() => handlePrintHistoricalSignatureSheet(viewingRun)}
+                  className="h-9 text-xs font-bold rounded-xl gap-1.5 border-indigo-500/40 text-indigo-700 dark:text-indigo-300"
+                >
+                  <ClipboardList size={14} /> Imprimir Planilla (Firmas)
+                </Button>
                 <Button variant="outline" onClick={() => handleExportRunCsv(viewingRun)} className="h-9 text-xs font-bold rounded-xl gap-1.5">
                   <Download size={14} /> Exportar CSV
                 </Button>

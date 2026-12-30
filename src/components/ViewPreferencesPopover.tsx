@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   Type,
   Expand,
+  Zap,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -39,11 +40,13 @@ export function ViewPreferencesPopover() {
     tableDensity,
     sidebarCollapsed,
     fullWidth,
+    liteMode,
     isFullscreen,
     setUiScale,
     setTableDensity,
     setSidebarCollapsed,
     setFullWidth,
+    setLiteMode,
     toggleFullscreen,
     resetPreferences,
   } = useDisplayPreferences();
@@ -52,7 +55,8 @@ export function ViewPreferencesPopover() {
     uiScale !== 'normal' ||
     tableDensity !== 'comfortable' ||
     sidebarCollapsed ||
-    fullWidth;
+    fullWidth ||
+    liteMode;
 
   return (
     <Popover>
@@ -168,6 +172,17 @@ export function ViewPreferencesPopover() {
               Menú lateral compacto
             </span>
             <Switch checked={sidebarCollapsed} onCheckedChange={setSidebarCollapsed} />
+          </label>
+
+          <label className="flex items-center justify-between gap-2 cursor-pointer py-1 px-2 -mx-1 rounded-xl bg-emerald-500/[0.07] border border-emerald-500/25">
+            <span className="flex items-start gap-2 min-w-0">
+              <Zap size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+              <span className="flex flex-col leading-tight">
+                <span className="text-xs font-bold text-foreground">Modo Ligero (PC rápida)</span>
+                <span className="text-[10px] text-muted-foreground">Quita blur, sombras y animaciones</span>
+              </span>
+            </span>
+            <Switch checked={liteMode} onCheckedChange={setLiteMode} />
           </label>
         </div>
 

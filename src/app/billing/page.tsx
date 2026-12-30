@@ -239,6 +239,8 @@ export default function BillingPage() {
   const [invalidationType, setInvalidationType] = useState<MhInvalidationType>(2);
   const [invalidationReplacementUuid, setInvalidationReplacementUuid] = useState('');
   const [invalidationRestoreStock, setInvalidationRestoreStock] = useState(true);
+  const [invalidationNotifyCustomer, setInvalidationNotifyCustomer] = useState(true);
+  const [invalidationNotifyEmail, setInvalidationNotifyEmail] = useState('');
   const [isInvalidatingSubmitting, setIsInvalidatingSubmitting] = useState(false);
 
   // Modo Contingencia MH (CAT-005, Modelo Diferido tipoModelo=2, tipoOperacion=2)
@@ -3366,6 +3368,15 @@ export default function BillingPage() {
     setInvalidationType(2);
     setInvalidationReplacementUuid('');
     setInvalidationRestoreStock(true);
+    const matchedCust = (customers || []).find(
+      (c: any) =>
+        (sale.customer_id && c.id === sale.customer_id) ||
+        (c.name && sale.customer && String(c.name).trim().toLowerCase() === String(sale.customer).trim().toLowerCase())
+    );
+    const foundEmail = String(sale.customerEmail || sale.customer_email || matchedCust?.email || '').trim();
+    const validEmail = foundEmail.includes('@') && !foundEmail.endsWith('.local') ? foundEmail : '';
+    setInvalidationNotifyEmail(validEmail);
+    setInvalidationNotifyCustomer(Boolean(validEmail));
   };
 
   const confirmInvalidateSaleWithAudit = async () => {
@@ -3637,14 +3648,59 @@ export default function BillingPage() {
         },
       });
 
+      let mailNotice = '';
+      const targetEmail = invalidationNotifyEmail.trim();
+      if (invalidationNotifyCustomer && targetEmail.includes('@')) {
+        try {
+          const typeLabel =
+            MH_INVALIDATION_TYPES.find((o) => o.code === invalidationType)?.label ||
+            `Tipo ${invalidationType}`;
+          const saleItemsForMail = Array.isArray(invalidatingSale.items)
+            ? invalidatingSale.items.map((it: any) => ({
+                sku: it.sku || '',
+                name: it.name || it.description || it.sku || 'Producto',
+                quantity: Number(it.quantity || it.qty || 1),
+                price: Number(it.price || 0),
+              }))
+            : [];
+          const mailRes = await sendDocumentEmailClient({
+            to: targetEmail,
+            docCategory: 'DTE_VENTA',
+            docType: 'INVALIDACION',
+            docTypeLabel: 'Evento de Invalidación de DTE (MH v2.0)',
+            correlative: invalidatingSale.correlative || String(invalidatingSale.id).slice(0, 8),
+            numeroControl: invEventJson?.documento?.numeroControl || undefined,
+            codigoGeneracion: invEventJson?.documento?.codigoGeneracion || undefined,
+            selloRecepcion: mhInvRes.record.selloRecibido || undefined,
+            customerName: invalidatingSale.customer || 'Consumidor Final',
+            customerNit: invalidatingSale.nit || undefined,
+            customerNrc: invalidatingSale.nrc || undefined,
+            total: saleTotal,
+            invalidationReason: `${typeLabel} — ${cleanReason}`,
+            customNote: `${typeLabel}: ${cleanReason}`,
+            items: saleItemsForMail,
+            officialDteJson: {
+              ...invEventJson,
+              selloRecepcionMH: mhInvRes.record.selloRecibido || undefined,
+            },
+          });
+          if (mailRes.ok && !mailRes.skipped) {
+            mailNotice = ` · Aviso enviado a ${targetEmail}`;
+          }
+        } catch (mailErr) {
+          console.warn('Advertencia enviando correo de invalidación DTE:', mailErr);
+        }
+      }
+
       toast({
         title: mhInvRes.ok ? 'DTE Invalidado ante MH ✓' : 'Venta Cancelada (Revisar Evento MH)',
-        description: `${mhInvRes.message}${accountingReversed ? ' · Partida contable reversada' : ''}${stockRestored ? ' · Stock reingresado' : ''}.`,
+        description: `${mhInvRes.message}${accountingReversed ? ' · Partida contable reversada' : ''}${stockRestored ? ' · Stock reingresado' : ''}${mailNotice}.`,
       });
       setInvalidatingSale(null);
       setInvalidationReason('');
       setInvalidationPin('');
       setInvalidationReplacementUuid('');
+      setInvalidationNotifyEmail('');
       await loadBillingData();
     } catch (err: any) {
       console.error('Error al invalidar:', err);
@@ -11361,6 +11417,30 @@ export default function BillingPage() {
                       checked={invalidationRestoreStock}
                       onCheckedChange={setInvalidationRestoreStock}
                     />
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-muted/35 border border-border space-y-2">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-bold text-foreground">Notificar invalidación por correo al cliente</p>
+                        <p className="text-[10px] text-muted-foreground">
+                          Envía aviso oficial MH v2.0 con el comprobante PDF y el JSON del Evento de Invalidación.
+                        </p>
+                      </div>
+                      <Switch
+                        checked={invalidationNotifyCustomer}
+                        onCheckedChange={setInvalidationNotifyCustomer}
+                      />
+                    </div>
+                    {invalidationNotifyCustomer && (
+                      <Input
+                        type="email"
+                        value={invalidationNotifyEmail}
+                        onChange={(e) => setInvalidationNotifyEmail(e.target.value)}
+                        placeholder="correo.cliente@empresa.com"
+                        className="h-8 rounded-lg text-xs"
+                      />
+                    )}
                   </div>
 
                   <div className="space-y-2">

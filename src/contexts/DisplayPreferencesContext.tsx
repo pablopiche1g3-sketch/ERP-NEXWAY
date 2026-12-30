@@ -10,6 +10,7 @@ export interface DisplayPreferencesState {
   tableDensity: TableDensityOption;
   sidebarCollapsed: boolean;
   fullWidth: boolean;
+  liteMode: boolean;
 }
 
 export interface DisplayPreferencesContextValue extends DisplayPreferencesState {
@@ -20,6 +21,8 @@ export interface DisplayPreferencesContextValue extends DisplayPreferencesState 
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebarCollapsed: () => void;
   setFullWidth: (full: boolean) => void;
+  setLiteMode: (lite: boolean) => void;
+  toggleLiteMode: () => void;
   toggleFullscreen: () => Promise<void>;
   resetPreferences: () => void;
 }
@@ -31,6 +34,7 @@ const DEFAULT_PREFERENCES: DisplayPreferencesState = {
   tableDensity: 'comfortable',
   sidebarCollapsed: false,
   fullWidth: false,
+  liteMode: false,
 };
 
 /**
@@ -52,6 +56,8 @@ const DisplayPreferencesContext = createContext<DisplayPreferencesContextValue>(
   setSidebarCollapsed: () => {},
   toggleSidebarCollapsed: () => {},
   setFullWidth: () => {},
+  setLiteMode: () => {},
+  toggleLiteMode: () => {},
   toggleFullscreen: async () => {},
   resetPreferences: () => {},
 });
@@ -63,6 +69,7 @@ function applyPreferencesToDom(prefs: DisplayPreferencesState) {
   root.setAttribute('data-ui-scale', prefs.uiScale);
   root.setAttribute('data-density', prefs.tableDensity);
   root.setAttribute('data-full-width', prefs.fullWidth ? 'true' : 'false');
+  root.setAttribute('data-lite-mode', prefs.liteMode ? 'true' : 'false');
 }
 
 function readStoredPreferences(): DisplayPreferencesState {
@@ -79,21 +86,32 @@ function readStoredPreferences(): DisplayPreferencesState {
         parsed?.tableDensity === 'dense' || parsed?.tableDensity === 'comfortable'
           ? parsed.tableDensity
           : 'comfortable';
+      const prefersReducedMotion =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       return {
         uiScale,
         tableDensity,
         sidebarCollapsed: Boolean(parsed?.sidebarCollapsed),
         fullWidth: Boolean(parsed?.fullWidth),
+        liteMode: typeof parsed?.liteMode === 'boolean' ? parsed.liteMode : prefersReducedMotion,
       };
     }
+
+    const prefersReducedMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     // Compatibilidad hacia atrás con la clave previa nexway_ui_scale si existía
     const legacyScale = window.localStorage.getItem('nexway_ui_scale');
     if (legacyScale === 'compact') {
-      return { ...DEFAULT_PREFERENCES, uiScale: 'compact' };
+      return { ...DEFAULT_PREFERENCES, uiScale: 'compact', liteMode: prefersReducedMotion };
     }
     if (legacyScale === 'large' || legacyScale === 'comfortable') {
-      return { ...DEFAULT_PREFERENCES, uiScale: 'large' };
+      return { ...DEFAULT_PREFERENCES, uiScale: 'large', liteMode: prefersReducedMotion };
+    }
+    if (prefersReducedMotion) {
+      return { ...DEFAULT_PREFERENCES, liteMode: true };
     }
   } catch {
     // ignore storage errors
@@ -160,6 +178,16 @@ export function DisplayPreferencesProvider({ children }: { children: React.React
     [persistAndApply]
   );
 
+  const setLiteMode = useCallback(
+    (liteMode: boolean) => persistAndApply((prev) => ({ ...prev, liteMode })),
+    [persistAndApply]
+  );
+
+  const toggleLiteMode = useCallback(
+    () => persistAndApply((prev) => ({ ...prev, liteMode: !prev.liteMode })),
+    [persistAndApply]
+  );
+
   const toggleFullscreen = useCallback(async () => {
     if (typeof document === 'undefined') return;
     try {
@@ -194,6 +222,8 @@ export function DisplayPreferencesProvider({ children }: { children: React.React
       setSidebarCollapsed,
       toggleSidebarCollapsed,
       setFullWidth,
+      setLiteMode,
+      toggleLiteMode,
       toggleFullscreen,
       resetPreferences,
     }),
@@ -206,6 +236,8 @@ export function DisplayPreferencesProvider({ children }: { children: React.React
       setSidebarCollapsed,
       toggleSidebarCollapsed,
       setFullWidth,
+      setLiteMode,
+      toggleLiteMode,
       toggleFullscreen,
       resetPreferences,
     ]

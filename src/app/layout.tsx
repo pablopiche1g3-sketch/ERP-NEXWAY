@@ -34,6 +34,11 @@ export default function RootLayout({
     <html lang="es" data-ui-style="coral" suppressHydrationWarning>
       <head>
         <link rel="manifest" href="/manifest.json" />
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var r=document.documentElement;var raw=localStorage.getItem('nexway_display_preferences_v1');if(raw){var p=JSON.parse(raw);if(p&&p.liteMode)r.setAttribute('data-lite-mode','true');if(p&&p.tableDensity)r.setAttribute('data-density',p.tableDensity);if(p&&p.fullWidth)r.setAttribute('data-full-width','true');}else if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches){r.setAttribute('data-lite-mode','true');}}catch(e){}})();`,
+          }}
+        />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet" />

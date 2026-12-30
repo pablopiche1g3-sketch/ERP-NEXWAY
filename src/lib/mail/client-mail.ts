@@ -23,6 +23,7 @@ export interface ClientSendMailInput {
   customerPhone?: string;
   paymentMethod?: string;
   customNote?: string;
+  invalidationReason?: string;
   items?: Array<{
     sku?: string;
     name: string;

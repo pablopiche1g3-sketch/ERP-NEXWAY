@@ -489,4 +489,67 @@
   .dark .exec-editorial-name {
     color: #a5b4fc;
   }
+
+  /* ============================================================================
+   * MODO LIGERO / ALTO RENDIMIENTO (PCs con poca RAM o gráficos integrados)
+   * - Quita backdrop-filter (blur), degradados radiales, sombras pesadas y animaciones.
+   * - Acotado estrictamente a @media screen para no afectar impresión PDF/DTE.
+   * ============================================================================ */
+  html[data-lite-mode='true'] *,
+  html[data-lite-mode='true'] *::before,
+  html[data-lite-mode='true'] *::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Mantener giro únicamente en iconos explícitos de carga (.animate-spin) */
+  html[data-lite-mode='true'] svg.animate-spin {
+    animation-duration: 0.9s !important;
+    animation-iteration-count: infinite !important;
+  }
+
+  html[data-lite-mode='true'] .exec-page-backdrop {
+    background: hsl(var(--background)) !important;
+  }
+
+  html[data-lite-mode='true'] .exec-glass-shell,
+  html[data-lite-mode='true'] .exec-glass-card,
+  html[data-lite-mode='true'] .exec-surface-card,
+  html[data-lite-mode='true'] .exec-page-backdrop main div.bg-card:not(.absolute):not(.fixed):not([role='dialog']) {
+    background: hsl(var(--card)) !important;
+    background-image: none !important;
+    border-color: hsl(var(--border)) !important;
+    box-shadow: none !important;
+  }
+
+  html[data-lite-mode='true'] .exec-surface-dialog,
+  html[data-lite-mode='true'] [role='dialog'] {
+    background: hsl(var(--card)) !important;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22) !important;
+  }
+
+  html[data-lite-mode='true'] .exec-live-monitor,
+  html[data-lite-mode='true'] .exec-sidebar-capsule {
+    background: #121a36 !important;
+    background-image: none !important;
+    box-shadow: none !important;
+  }
+
+  html[data-lite-mode='true'] .shadow-sm,
+  html[data-lite-mode='true'] .shadow-md,
+  html[data-lite-mode='true'] .shadow-lg,
+  html[data-lite-mode='true'] .shadow-xl,
+  html[data-lite-mode='true'] .shadow-2xl {
+    box-shadow: none !important;
+  }
+
+  /* Evitar pintar filas fuera de pantalla en tablas grandes (Inventario, Facturación, Compras) */
+  html[data-lite-mode='true'] main tbody tr {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 44px;
+  }
 }

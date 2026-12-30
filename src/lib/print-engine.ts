@@ -4740,3 +4740,284 @@ export function buildExecutiveRemittanceReportHtml(params: ExecutiveRemittanceRe
 </body>
 </html>`;
 }
+
+export interface PayrollSignatureSheetRow {
+  employeeName: string;
+  employeeRole: string;
+  fiscalRegime?: string;
+  dui?: string;
+  paymentMethodLabel: 'TRANSF.' | 'EFEC.' | string;
+  baseSalary: number;
+  overtimeBonus: number;
+  commissionsBonus: number;
+  isss: number;
+  afp: number;
+  renta: number;
+  loanDeduction: number;
+  otherDeductions: number;
+  netPaid: number;
+}
+
+export interface PayrollSignatureSheetParams {
+  branding: PrintBranding;
+  periodLabel: string;
+  folio: string;
+  paymentAccountLabel: string;
+  issuedDateLabel?: string;
+  generatedBy?: string;
+  rows: PayrollSignatureSheetRow[];
+}
+
+/**
+ * Genera la Planilla General de Pago de Salarios en formato Carta Horizontal (Landscape)
+ * con desglose completo de devengos, deducciones de ley, neto a pagar, columna de firma
+ * de recibido por colaborador, totales consolidados y firmas de autorización.
+ */
+export function buildPayrollSignatureSheetHtml(params: PayrollSignatureSheetParams): string {
+  const { branding, periodLabel, folio, paymentAccountLabel, issuedDateLabel, generatedBy, rows } = params;
+  const accent = branding.accentColor && /^#[0-9a-fA-F]{6}$/.test(branding.accentColor)
+    ? branding.accentColor
+    : '#312e81';
+
+  const fmt = (n: number) =>
+    '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const sum = (fn: (r: PayrollSignatureSheetRow) => number) =>
+    rows.reduce((acc, r) => acc + Number(fn(r) || 0), 0);
+
+  const totBase = sum((r) => r.baseSalary);
+  const totExtra = sum((r) => r.overtimeBonus);
+  const totBonus = sum((r) => r.commissionsBonus);
+  const totIsss = sum((r) => r.isss);
+  const totAfp = sum((r) => r.afp);
+  const totRenta = sum((r) => r.renta);
+  const totLoan = sum((r) => r.loanDeduction);
+  const totOther = sum((r) => r.otherDeductions);
+  const totNet = sum((r) => r.netPaid);
+
+  const transferRows = rows.filter((r) => String(r.paymentMethodLabel || '').toUpperCase().includes('TRANS'));
+  const cashRows = rows.filter((r) => !String(r.paymentMethodLabel || '').toUpperCase().includes('TRANS'));
+  const transferNet = transferRows.reduce((s, r) => s + Number(r.netPaid || 0), 0);
+  const cashNet = cashRows.reduce((s, r) => s + Number(r.netPaid || 0), 0);
+
+  // Referencia de aportes patronales El Salvador (ISSS Patronal 7.50% tope $1,000, AFP Patronal 8.75%)
+  const planillaRows = rows.filter((r) => !String(r.fiscalRegime || '').toUpperCase().includes('EXCLUIDO'));
+  const isssPatronal = planillaRows.reduce((acc, r) => {
+    const grav = Math.max(0, Number(r.baseSalary || 0) + Number(r.overtimeBonus || 0) + Number(r.commissionsBonus || 0));
+    const capped = Math.min(grav, 1000);
+    return acc + Number((capped * 0.075).toFixed(2));
+  }, 0);
+  const afpPatronal = planillaRows.reduce((acc, r) => {
+    const grav = Math.max(0, Number(r.baseSalary || 0) + Number(r.overtimeBonus || 0) + Number(r.commissionsBonus || 0));
+    return acc + Number((grav * 0.0875).toFixed(2));
+  }, 0);
+  const totalPatronal = Number((isssPatronal + afpPatronal).toFixed(2));
+
+  const issuedStr = issuedDateLabel || new Date().toLocaleDateString('es-SV');
+  const companyTitle = branding.razonSocial || branding.companyName || 'ERP NEXWAY';
+  const companyMeta = [
+    branding.nit ? `NIT: ${esc(branding.nit)}` : '',
+    branding.nrc ? `NRC: ${esc(branding.nrc)}` : '',
+    branding.address ? esc(branding.address) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const rowsHtml =
+    rows.length === 0
+      ? `<tr><td colspan="14" style="text-align:center;padding:20px;color:#64748b;">No hay colaboradores activos con montos en esta planilla.</td></tr>`
+      : rows
+          .map((r, idx) => {
+            const isCash = !String(r.paymentMethodLabel || '').toUpperCase().includes('TRANS');
+            return `
+              <tr>
+                <td style="text-align:center;font-weight:700;color:#64748b;">${idx + 1}</td>
+                <td>
+                  <div style="font-weight:800;color:#0f172a;line-height:1.2;">${esc(r.employeeName)}</div>
+                  <div style="font-size:8.5px;color:#64748b;margin-top:1px;">${esc(r.employeeRole)}${r.fiscalRegime ? ` · ${esc(r.fiscalRegime)}` : ''}</div>
+                </td>
+                <td style="text-align:center;font-family:Consolas,monospace;font-size:9px;color:#334155;">${esc(r.dui || '—')}</td>
+                <td style="text-align:center;">
+                  <span class="pill ${isCash ? 'efec' : 'transf'}">${esc(isCash ? 'EFEC.' : 'TRANSF.')}</span>
+                </td>
+                <td class="num strong">${fmt(r.baseSalary)}</td>
+                <td class="num" style="color:#334155;">${r.overtimeBonus > 0 ? `+${fmt(r.overtimeBonus)}` : '—'}</td>
+                <td class="num" style="color:#1d4ed8;">${r.commissionsBonus > 0 ? `+${fmt(r.commissionsBonus)}` : '—'}</td>
+                <td class="num neg">${r.isss > 0 ? `-${fmt(r.isss)}` : '$0.00'}</td>
+                <td class="num neg">${r.afp > 0 ? `-${fmt(r.afp)}` : '$0.00'}</td>
+                <td class="num neg">${r.renta > 0 ? `-${fmt(r.renta)}` : '$0.00'}</td>
+                <td class="num warn">${r.loanDeduction > 0 ? `-${fmt(r.loanDeduction)}` : '—'}</td>
+                <td class="num warn">${r.otherDeductions > 0 ? `-${fmt(r.otherDeductions)}` : '—'}</td>
+                <td class="num net-cell">${fmt(r.netPaid)}</td>
+                <td style="padding:3px 7px;">
+                  <div class="sig-box">Firma / Recibido</div>
+                </td>
+              </tr>`;
+          })
+          .join('');
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<title>Planilla General de Pago — ${esc(folio)} (${esc(periodLabel)})</title>
+<style>
+  @page { size: letter landscape; margin: 9mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 0; background: #fff; font-size: 10px; }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; border-bottom: 2.5px solid ${accent}; padding-bottom: 10px; margin-bottom: 12px; }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .brand img { max-height: 46px; max-width: 140px; object-fit: contain; }
+  .brand-initials { width: 42px; height: 42px; border-radius: 9px; background: ${accent}; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 15px; flex-shrink: 0; }
+  .brand h1 { margin: 0; font-size: 14.5px; font-weight: 900; text-transform: uppercase; letter-spacing: -0.2px; color: #0f172a; }
+  .brand .meta-line { font-size: 9px; color: #475569; margin-top: 2px; }
+  .brand .doc-title { font-size: 10px; font-weight: 800; color: ${accent}; margin-top: 3px; text-transform: uppercase; letter-spacing: 0.3px; }
+  .meta-box { display: grid; grid-template-columns: auto auto; gap: 2px 14px; font-size: 9.5px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 7px 11px; flex-shrink: 0; }
+  .meta-box .k { color: #64748b; font-weight: 600; }
+  .meta-box .v { text-align: right; font-weight: 800; color: #0f172a; font-family: Consolas, monospace; }
+
+  table.sheet { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  table.sheet thead { display: table-header-group; }
+  table.sheet tr { break-inside: avoid; page-break-inside: avoid; }
+  table.sheet th { background: #0f172a; color: #fff; font-size: 8.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.25px; padding: 6px 5px; border: 1px solid #1e293b; white-space: nowrap; }
+  table.sheet th.net-th { background: ${accent}; }
+  table.sheet td { padding: 6px 5px; border: 1px solid #cbd5e1; font-size: 9.5px; vertical-align: middle; }
+  table.sheet tbody tr:nth-child(even) { background: #f8fafc; }
+  table.sheet td.num { text-align: right; font-family: Consolas, monospace; white-space: nowrap; }
+  table.sheet td.strong { font-weight: 800; }
+  table.sheet td.neg { color: #be123c; }
+  table.sheet td.warn { color: #b45309; }
+  table.sheet td.net-cell { font-weight: 900; color: #047857; background: #ecfdf5; font-size: 10.5px; }
+  table.sheet tfoot td { background: #eef2ff; border-top: 2px solid ${accent}; font-weight: 900; font-size: 10px; padding: 7px 5px; }
+  table.sheet tfoot td.net-total { background: #d1fae5; color: #065f46; font-size: 11px; }
+
+  .pill { display: inline-block; font-size: 8px; font-weight: 800; padding: 1px 5px; border-radius: 4px; border: 1px solid #cbd5e1; text-transform: uppercase; }
+  .pill.transf { background: #e0f2fe; border-color: #7dd3fc; color: #0369a1; }
+  .pill.efec { background: #dcfce7; border-color: #86efac; color: #15803d; }
+
+  .sig-box { min-width: 145px; height: 28px; border-bottom: 1px dashed #64748b; display: flex; align-items: flex-end; justify-content: center; font-size: 7.5px; color: #94a3b8; padding-bottom: 2px; }
+
+  .summary-grid { display: grid; grid-template-columns: 5fr 4fr 3fr; gap: 10px; margin-top: 12px; break-inside: avoid; page-break-inside: avoid; }
+  .sum-box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px; background: #f8fafc; }
+  .sum-box.legal { background: #fffbeb; border-color: #fde68a; }
+  .sum-box h4 { margin: 0 0 6px; font-size: 8.5px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.4px; color: #334155; }
+  .sum-box.legal h4 { color: #92400e; }
+  .sum-row { display: flex; justify-content: space-between; font-size: 9.5px; margin-bottom: 3px; }
+  .sum-row .amt { font-family: Consolas, monospace; font-weight: 800; }
+  .sum-row.total { border-top: 1px solid #cbd5e1; padding-top: 4px; margin-top: 4px; font-weight: 900; font-size: 10px; }
+  .legal-text { margin: 0; font-size: 8.5px; line-height: 1.4; color: #78350f; }
+
+  .auth-sigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 30px; margin-top: 28px; break-inside: avoid; page-break-inside: avoid; }
+  .auth-sig { text-align: center; }
+  .auth-sig .line { border-bottom: 1px solid #334155; height: 26px; margin: 0 12px; }
+  .auth-sig .role { font-size: 9.5px; font-weight: 900; text-transform: uppercase; margin-top: 5px; color: #0f172a; }
+  .auth-sig .sub { font-size: 8.5px; color: #64748b; }
+
+  .foot { margin-top: 14px; padding-top: 6px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; font-size: 8.5px; color: #64748b; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      ${
+        branding.showLogo && branding.logoUrl
+          ? `<img src="${esc(branding.logoUrl)}" alt="Logo" />`
+          : `<div class="brand-initials">${esc(companyTitle.slice(0, 2).toUpperCase())}</div>`
+      }
+      <div>
+        <h1>${esc(companyTitle)}</h1>
+        ${companyMeta ? `<div class="meta-line">${companyMeta}</div>` : ''}
+        <div class="doc-title">Planilla General de Pago de Salarios y Constancia de Recibido</div>
+      </div>
+    </div>
+    <div class="meta-box">
+      <span class="k">Período:</span><span class="v">${esc(periodLabel)}</span>
+      <span class="k">Folio / Corrida:</span><span class="v" style="color:${accent};">${esc(folio)}</span>
+      <span class="k">Cuenta de Pago:</span><span class="v">${esc(paymentAccountLabel)}</span>
+      <span class="k">Fecha Emisión:</span><span class="v">${esc(issuedStr)}</span>
+    </div>
+  </div>
+
+  <table class="sheet">
+    <thead>
+      <tr>
+        <th style="width:24px;text-align:center;">#</th>
+        <th style="text-align:left;min-width:155px;">Colaborador / Cargo</th>
+        <th style="width:74px;text-align:center;">DUI</th>
+        <th style="width:56px;text-align:center;">Pago</th>
+        <th style="width:64px;text-align:right;">Base ($)</th>
+        <th style="width:60px;text-align:right;">H. Extra (+)</th>
+        <th style="width:64px;text-align:right;">Comis./Bono</th>
+        <th style="width:56px;text-align:right;">ISSS (3%)</th>
+        <th style="width:60px;text-align:right;">AFP (7.25%)</th>
+        <th style="width:52px;text-align:right;">ISR</th>
+        <th style="width:58px;text-align:right;">Préstamo</th>
+        <th style="width:58px;text-align:right;">Otros Desc.</th>
+        <th class="net-th" style="width:72px;text-align:right;">Neto ($)</th>
+        <th style="width:155px;text-align:center;">Firma de Recibido</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rowsHtml}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td colspan="4" style="text-align:right;text-transform:uppercase;color:${accent};">TOTALES PLANILLA (${rows.length} colab.)</td>
+        <td class="num">${fmt(totBase)}</td>
+        <td class="num">${fmt(totExtra)}</td>
+        <td class="num">${fmt(totBonus)}</td>
+        <td class="num neg">-${fmt(totIsss)}</td>
+        <td class="num neg">-${fmt(totAfp)}</td>
+        <td class="num neg">-${fmt(totRenta)}</td>
+        <td class="num warn">-${fmt(totLoan)}</td>
+        <td class="num warn">-${fmt(totOther)}</td>
+        <td class="num net-total">${fmt(totNet)}</td>
+        <td style="text-align:center;font-size:8.5px;color:#475569;">VERIFICADO</td>
+      </tr>
+    </tfoot>
+  </table>
+
+  <div class="summary-grid">
+    <div class="sum-box">
+      <h4>Resumen de Desembolso por Modalidad</h4>
+      <div class="sum-row"><span>Transferencia Bancaria (${transferRows.length} colab.):</span><span class="amt" style="color:#0369a1;">${fmt(transferNet)}</span></div>
+      <div class="sum-row"><span>Pago en Efectivo / Caja (${cashRows.length} colab.):</span><span class="amt" style="color:#15803d;">${fmt(cashNet)}</span></div>
+      <div class="sum-row total"><span>TOTAL LÍQUIDO A DESEMBOLSAR:</span><span class="amt">${fmt(totNet)}</span></div>
+    </div>
+    <div class="sum-box">
+      <h4>Provisiones Patronales de Ley (Referencia SV)</h4>
+      <div class="sum-row"><span>ISSS Patronal (7.50%):</span><span class="amt">${fmt(isssPatronal)}</span></div>
+      <div class="sum-row"><span>AFP Patronal (8.75%):</span><span class="amt">${fmt(afpPatronal)}</span></div>
+      <div class="sum-row total"><span>Total Aporte Patronal:</span><span class="amt" style="color:${accent};">${fmt(totalPatronal)}</span></div>
+    </div>
+    <div class="sum-box legal">
+      <h4>Constancia de Conformidad</h4>
+      <p class="legal-text">Con mi firma declaro haber recibido a entera satisfacción el monto neto correspondiente al período indicado, conforme al detalle de devengos y deducciones de ley.</p>
+    </div>
+  </div>
+
+  <div class="auth-sigs">
+    <div class="auth-sig">
+      <div class="line"></div>
+      <div class="role">Elaborado por</div>
+      <div class="sub">Recursos Humanos / Planillas</div>
+    </div>
+    <div class="auth-sig">
+      <div class="line"></div>
+      <div class="role">Revisado por</div>
+      <div class="sub">Contabilidad y Finanzas</div>
+    </div>
+    <div class="auth-sig">
+      <div class="line"></div>
+      <div class="role">Autorizado por</div>
+      <div class="sub">Gerencia General / Administración</div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span>Emitido: ${new Date().toLocaleString('es-SV')}${generatedBy ? ` · Por: ${esc(generatedBy)}` : ''}</span>
+    <span>ERP NEXWAY — Planilla General Oficial (${rows.length} colaborador(es))</span>
+  </div>
+</body>
+</html>`;
+}

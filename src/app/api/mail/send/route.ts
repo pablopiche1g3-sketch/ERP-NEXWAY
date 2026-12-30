@@ -42,11 +42,15 @@ export async function POST(req: NextRequest) {
     const cc = String(body?.cc || '').trim();
     const docCategory: MailDocCategory = body?.docCategory || 'DTE_VENTA';
     const docType = String(body?.docType || 'CF').trim();
+    const isInvalidationDoc =
+      docType.toUpperCase() === 'INVALIDACION' || docType.toUpperCase() === 'ANULACION';
     const docTypeCode =
       docType === 'CCF' ? '03' : docType === 'NC' ? '05' : docType === 'ND' ? '06' : docType === 'FSE' ? '14' : docType === 'FEX' ? '11' : '01';
     const docTypeLabel =
       String(body?.docTypeLabel || '').trim() ||
-      (docCategory === 'COTIZACION'
+      (isInvalidationDoc
+        ? 'Evento de Invalidación de DTE (MH v2.0)'
+        : docCategory === 'COTIZACION'
         ? 'Cotización Comercial'
         : docCategory === 'ESTADO_CUENTA'
         ? 'Estado de Cuenta de Cliente'
@@ -103,7 +107,9 @@ export async function POST(req: NextRequest) {
 
     const subject =
       String(body?.subject || '').trim() ||
-      `${docTypeLabel} ${correlative} — ${config.company_name}`;
+      (isInvalidationDoc
+        ? `AVISO DE INVALIDACIÓN DTE · ${correlative} — ${config.company_name}`
+        : `${docTypeLabel} ${correlative} — ${config.company_name}`);
 
     // 1. Resolver identificadores oficiales MH Ver. 2 (Fuente Única de Verdad)
     // Prioridad estricta: officialDteJson.identificacion -> parámetros explícitos -> fallback determinístico
@@ -174,17 +180,51 @@ export async function POST(req: NextRequest) {
       amountToSpanishWordsPdf(total);
 
     const officialDteJson = incomingJson
+      ? isInvalidationDoc
+        ? {
+            ...incomingJson,
+            selloRecepcionMH: resolvedSello,
+          }
+        : {
+            ...incomingJson,
+            identificacion: {
+              ...incomingIdent,
+              numeroControl: resolvedNumeroControl,
+              codigoGeneracion: resolvedCodGen,
+              ambiente: resolvedAmbiente,
+              fecEmi: fecEmiYmd,
+              horEmi: horEmiHms,
+            },
+            selloRecepcionMH: resolvedSello,
+          }
+      : isInvalidationDoc
       ? {
-          ...incomingJson,
           identificacion: {
-            ...incomingIdent,
-            numeroControl: resolvedNumeroControl,
-            codigoGeneracion: resolvedCodGen,
+            version: 2,
             ambiente: resolvedAmbiente,
-            fecEmi: fecEmiYmd,
-            horEmi: horEmiHms,
+            codigoGeneracion: resolvedCodGen,
+            fecAnula: fecEmiYmd,
+            horAnula: horEmiHms,
           },
           selloRecepcionMH: resolvedSello,
+          emisor: {
+            nit: config.nit || '0000-000000-000-0',
+            nombre: config.legal_name,
+            nombreComercial: config.company_name,
+            correo: config.reply_to_email || config.from_address,
+          },
+          documento: {
+            tipoDte: docTypeCode,
+            numeroControl: resolvedNumeroControl,
+            codigoGeneracion: resolvedCodGen,
+            fecEmi: fecEmiYmd,
+            montoIva: Number(iva.toFixed(2)),
+            nombre: customerName,
+            correo: to,
+          },
+          motivo: {
+            motivoAnulacion: String(body?.invalidationReason || customNote || 'Invalidación solicitada por emisor'),
+          },
         }
       : docCategory === 'DTE_VENTA'
       ? {
@@ -302,11 +342,13 @@ export async function POST(req: NextRequest) {
       totalLetras: totalLetrasStr,
       paymentMethod: paymentMethod || undefined,
       note: customNote || undefined,
-      accentHex: config.accent_color || '#1e3a8a',
+      accentHex: isInvalidationDoc ? '#9f1239' : (config.accent_color || '#1e3a8a'),
       logoUrl: config.logo_url || undefined,
     });
     const pdfBase64 = Buffer.from(pdfBytes).toString('base64');
-    const pdfFilename = `${fileSlug}_${docCategory === 'DTE_VENTA' ? 'DTE' : docCategory}.pdf`;
+    const pdfFilename = isInvalidationDoc
+      ? `Comprobante_Invalidacion_${fileSlug}.pdf`
+      : `${fileSlug}_${docCategory === 'DTE_VENTA' ? 'DTE' : docCategory}.pdf`;
 
     const attachments: MailAttachmentPayload[] = [
       {
@@ -318,7 +360,7 @@ export async function POST(req: NextRequest) {
 
     let jsonFilename: string | undefined;
     if (officialDteJson) {
-      jsonFilename = `${fileSlug}_DTE.json`;
+      jsonFilename = isInvalidationDoc ? `Invalidacion_${fileSlug}.json` : `${fileSlug}_DTE.json`;
       attachments.push({
         filename: jsonFilename,
         contentType: 'application/json',
@@ -366,6 +408,10 @@ export async function POST(req: NextRequest) {
             total,
             hasJsonAttachment: Boolean(jsonFilename),
             hasPdfAttachment: true,
+            isInvalidation: isInvalidationDoc,
+            invalidationReason: isInvalidationDoc
+              ? String(body?.invalidationReason || customNote || '').trim() || undefined
+              : undefined,
           });
 
     // 4. Despachar por el motor unificado (Resend live o simulation)

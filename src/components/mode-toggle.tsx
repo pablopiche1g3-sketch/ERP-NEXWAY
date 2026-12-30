@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { usePathname, useRouter } from "next/navigation"
-import { Moon, Sun, Palette, Building2, Sparkles, Check, Monitor, Inbox, Type, MessageSquare, RefreshCw } from "lucide-react"
+import { Moon, Sun, Palette, Building2, Sparkles, Check, Monitor, Inbox, Type, MessageSquare, RefreshCw, Zap } from "lucide-react"
 import { useTheme } from "next-themes"
 import { useToast } from "@/hooks/use-toast"
 
@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useUiStyle } from "@/components/theme-provider"
 import { ViewPreferencesPopover } from "@/components/ViewPreferencesPopover"
+import { useDisplayPreferences } from "@/contexts/DisplayPreferencesContext"
 import { useInboxOptional } from "@/contexts/InboxContext"
 import { isThreadClosed, type InboxEntityType, type InboxTargetArea } from "@/lib/contextual-inbox"
 
@@ -135,6 +136,7 @@ export function ModeToggle() {
   const { toast } = useToast()
   const { theme, setTheme } = useTheme()
   const { uiStyle, setUiStyle } = useUiStyle()
+  const { liteMode, toggleLiteMode } = useDisplayPreferences()
   const inbox = useInboxOptional()
   const [refreshing, setRefreshing] = React.useState(false)
   const moduleCtx = React.useMemo(() => resolveModuleContext(pathname || "/"), [pathname])
@@ -251,6 +253,35 @@ export function ModeToggle() {
           <span className="sr-only">Abrir Mi Buzón</span>
         </Button>
       )}
+
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          const nextState = !liteMode
+          toggleLiteMode()
+          toast({
+            title: nextState ? "Modo Ligero activado ⚡" : "Efectos visuales restaurados ✨",
+            description: nextState
+              ? "Se desactivaron transparencias, desenfoques y animaciones en esta computadora para máximo rendimiento."
+              : "Se restauraron las transparencias y animaciones normales en esta computadora.",
+          })
+        }}
+        title={
+          liteMode
+            ? "Modo Ligero ACTIVO (sin efectos pesados) — clic para restaurar efectos"
+            : "Activar Modo Ligero para computadoras lentas (quita desenfoques, sombras y animaciones)"
+        }
+        className={`h-9 rounded-full shadow-sm transition-all gap-1.5 px-2.5 sm:px-3 text-xs font-bold ${
+          liteMode
+            ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
+            : "bg-background border-border hover:bg-accent text-foreground"
+        }`}
+      >
+        <Zap className={`h-3.5 w-3.5 shrink-0 ${liteMode ? "text-emerald-600 dark:text-emerald-400 fill-emerald-500/30" : "text-amber-500"}`} />
+        <span className="hidden lg:inline">{liteMode ? "Ligero ON" : "Ligero"}</span>
+      </Button>
 
       <ViewPreferencesPopover />
 

@@ -26,6 +26,8 @@ export interface DynamicEmailTemplateInput {
   total: number;
   hasJsonAttachment?: boolean;
   hasPdfAttachment?: boolean;
+  isInvalidation?: boolean;
+  invalidationReason?: string;
 }
 
 function escapeHtml(val: unknown): string {
@@ -41,7 +43,10 @@ function escapeHtml(val: unknown): string {
  * Inyecta logo, nombre comercial, tipo de DTE, código de generación y monto de la empresa activa.
  */
 export function buildDynamicEmailHtml(input: DynamicEmailTemplateInput): string {
-  const accent = input.accentColor && /^#[0-9a-fA-F]{6}$/.test(input.accentColor)
+  const isInvalidation = Boolean(input.isInvalidation);
+  const accent = isInvalidation
+    ? '#9f1239'
+    : input.accentColor && /^#[0-9a-fA-F]{6}$/.test(input.accentColor)
     ? input.accentColor
     : '#1e1b4b';
 
@@ -68,18 +73,27 @@ export function buildDynamicEmailHtml(input: DynamicEmailTemplateInput): string 
     .join('');
 
   const attachmentsList = [
-    input.hasPdfAttachment ? 'Representación Visual (.PDF)' : '',
-    input.hasJsonAttachment ? 'Archivo Fiscal Estructurado (.JSON)' : '',
+    input.hasPdfAttachment
+      ? isInvalidation
+        ? 'Comprobante de Invalidación (.PDF)'
+        : 'Representación Visual (.PDF)'
+      : '',
+    input.hasJsonAttachment
+      ? isInvalidation
+        ? 'Evento Oficial de Invalidación MH (.JSON)'
+        : 'Archivo Fiscal Estructurado (.JSON)'
+      : '',
   ]
     .filter(Boolean)
     .join(' + ');
 
-  const defaultNote =
-    input.docCategory === 'COTIZACION'
-      ? 'Adjunto encontrará la cotización solicitada con el detalle de productos y precios vigentes.'
-      : input.docCategory === 'ESTADO_CUENTA'
-      ? 'Adjunto encontrará su estado de cuenta actualizado para su revisión y control.'
-      : 'Adjunto encontrará su Documento Tributario Electrónico (PDF + JSON) emitido conforme a la normativa vigente.';
+  const defaultNote = isInvalidation
+    ? 'Le notificamos formalmente que el Documento Tributario Electrónico (DTE) detallado a continuación ha sido INVALIDADO / ANULADO ante el Ministerio de Hacienda de El Salvador. Por favor, absténgase de utilizar este comprobante para crédito fiscal de IVA o deducciones de Renta.'
+    : input.docCategory === 'COTIZACION'
+    ? 'Adjunto encontrará la cotización solicitada con el detalle de productos y precios vigentes.'
+    : input.docCategory === 'ESTADO_CUENTA'
+    ? 'Adjunto encontrará su estado de cuenta actualizado para su revisión y control.'
+    : 'Adjunto encontrará su Documento Tributario Electrónico (PDF + JSON) emitido conforme a la normativa vigente.';
 
   const logoBlock =
     input.companyLogoUrl && input.companyLogoUrl.startsWith('http')
@@ -111,10 +125,22 @@ export function buildDynamicEmailHtml(input: DynamicEmailTemplateInput): string 
       ${companyMeta ? `<p style="margin:4px 0 0 0;font-size:11px;opacity:0.75;">${companyMeta}</p>` : ''}
     </div>
 
-    <!-- Body -->
+      <!-- Body -->
     <div style="padding:26px 28px;">
+      ${
+        isInvalidation
+          ? `<div style="background:#fff1f2;border:1px solid #fecdd3;border-left:4px solid #be123c;border-radius:10px;padding:12px 14px;margin-bottom:16px;color:#881337;font-size:12px;line-height:1.5;">
+              <div style="font-weight:800;font-size:12.5px;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.3px;">⚠ Documento Tributario Invalidado (Sin Validez Fiscal)</div>
+              <div>Este DTE fue anulado mediante Evento de Invalidación v2.0 ante el Ministerio de Hacienda.${
+                input.invalidationReason
+                  ? `<br/><strong>Motivo registrado:</strong> ${escapeHtml(input.invalidationReason)}`
+                  : ''
+              }</div>
+            </div>`
+          : ''
+      }
       <p style="margin:0 0 10px 0;font-size:14px;">Estimado(a) <strong>${escapeHtml(input.customerName || 'Cliente')}</strong>,</p>
-      <p style="margin:0 0 18px 0;font-size:13px;line-height:1.55;color:#334155;">${escapeHtml(input.customNote || defaultNote)}</p>
+      <p style="margin:0 0 18px 0;font-size:13px;line-height:1.55;color:#334155;">${escapeHtml(isInvalidation ? defaultNote : (input.customNote || defaultNote))}</p>
 
       <!-- Summary Box -->
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;margin-bottom:18px;">
@@ -144,8 +170,8 @@ export function buildDynamicEmailHtml(input: DynamicEmailTemplateInput): string 
             <td style="padding:3px 0;text-align:right;font-weight:600;color:#0f172a;">${escapeHtml(input.fechaEmision)}</td>
           </tr>
           <tr>
-            <td style="padding:6px 0 0 0;border-top:1px solid #e2e8f0;color:#0f172a;font-weight:700;font-size:13px;">Monto Total:</td>
-            <td style="padding:6px 0 0 0;border-top:1px solid #e2e8f0;text-align:right;font-weight:800;font-size:16px;color:${accent};">$${totalVal.toFixed(2)} USD</td>
+            <td style="padding:6px 0 0 0;border-top:1px solid #e2e8f0;color:#0f172a;font-weight:700;font-size:13px;">${isInvalidation ? 'Monto Anulado:' : 'Monto Total:'}</td>
+            <td style="padding:6px 0 0 0;border-top:1px solid #e2e8f0;text-align:right;font-weight:800;font-size:16px;color:${accent};${isInvalidation ? 'text-decoration:line-through;' : ''}">$${totalVal.toFixed(2)} USD</td>
           </tr>
         </table>
       </div>
