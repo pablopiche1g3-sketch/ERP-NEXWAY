@@ -22,8 +22,10 @@ function recordWorkflowFinding(finding: {
   });
 }
 
-async function extractSessionAccessToken(page: Page): Promise<string | null> {
-  return page.evaluate(() => {
+import type { BrowserContext } from '@playwright/test';
+
+async function extractSessionAccessToken(context: BrowserContext, page: Page): Promise<string | null> {
+  const fromStorage = await page.evaluate(() => {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i) || '';
       if (!key.includes('auth-token')) continue;
@@ -37,18 +39,75 @@ async function extractSessionAccessToken(page: Page): Promise<string | null> {
     }
     return null;
   });
+  if (fromStorage) return fromStorage;
+
+  // Fallback for @supabase/ssr cookie storage (single or chunked .0/.1 cookies, optional base64- prefix)
+  const cookies = await context.cookies();
+  const authCookies = cookies
+    .filter((c) => c.name.includes('auth-token'))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  if (authCookies.length === 0) return null;
+
+  const combined = authCookies.map((c) => c.value).join('');
+  try {
+    const rawJson = combined.startsWith('base64-')
+      ? Buffer.from(combined.slice('base64-'.length), 'base64').toString('utf8')
+      : decodeURIComponent(combined);
+    const parsed = JSON.parse(rawJson);
+    if (parsed?.access_token) return String(parsed.access_token);
+    if (Array.isArray(parsed) && typeof parsed[0] === 'string') return parsed[0];
+  } catch {
+    // ignore malformed cookie
+  }
+  return null;
 }
 
-async function publishDteToQaQueueIfAvailable(dte: PendingDteEnvelope): Promise<void> {
-  if (!SUPABASE_ANON_KEY) return;
+async function fetchPendingDteFromQaQueue(): Promise<{ queueId: string; dte: PendingDteEnvelope } | null> {
+  if (!SUPABASE_ANON_KEY) return null;
   try {
-    await fetch(`${SUPABASE_URL}/rest/v1/qa_dte_queue`, {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/qa_dte_queue?estado=eq.PENDIENTE&select=id,orden_origen,tipo_dte,proveedor_nombre,documento_numero,codigo_generacion,payload_json,created_at&order=created_at.desc&limit=1`,
+      {
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        },
+      }
+    );
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<any>;
+    const row = rows?.[0];
+    if (!row?.id || !row?.payload_json) return null;
+    return {
+      queueId: row.id,
+      dte: {
+        id: `qa-queue-${row.id}`,
+        estado: 'PENDIENTE',
+        proveedor_nombre: row.proveedor_nombre || row.payload_json?.emisor?.nombre || 'Proveedor QA',
+        documento_numero: row.documento_numero || row.payload_json?.identificacion?.numeroControl || '',
+        codigo_generacion: row.codigo_generacion || row.payload_json?.identificacion?.codigoGeneracion || '',
+        orden_origen: row.orden_origen || 'OC-QA',
+        warehouse_destino: 'Bodega Central',
+        origen_simulador: 'QA_AUTO_SUPPLIER',
+        created_at: row.created_at || new Date().toISOString(),
+        payload_json: row.payload_json,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function publishDteToQaQueueIfAvailable(dte: PendingDteEnvelope): Promise<string | null> {
+  if (!SUPABASE_ANON_KEY) return null;
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/qa_dte_queue`, {
       method: 'POST',
       headers: {
         apikey: SUPABASE_ANON_KEY,
         Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
         'Content-Type': 'application/json',
-        Prefer: 'return=minimal',
+        Prefer: 'return=representation',
       },
       body: JSON.stringify({
         orden_origen: dte.orden_origen,
@@ -60,9 +119,29 @@ async function publishDteToQaQueueIfAvailable(dte: PendingDteEnvelope): Promise<
         payload_json: dte.payload_json,
       }),
     });
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{ id?: string }>;
+    return rows?.[0]?.id ?? null;
   } catch {
-    // Tabla qa_dte_queue opcional hasta que el usuario corra su SQL
+    return null;
   }
+}
+
+async function updateQaDteQueueStatus(
+  queueId: string | null,
+  estado: 'RECIBIDA_EN_COMPRAS' | 'INGRESADA'
+): Promise<void> {
+  if (!queueId || !SUPABASE_ANON_KEY) return;
+  await fetch(`${SUPABASE_URL}/rest/v1/qa_dte_queue?id=eq.${encodeURIComponent(queueId)}`, {
+    method: 'PATCH',
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      'Content-Type': 'application/json',
+      Prefer: 'return=minimal',
+    },
+    body: JSON.stringify({ estado }),
+  }).catch(() => {});
 }
 
 /**
@@ -249,17 +328,28 @@ test.describe.serial('Tienda de Repuestos Automotrices — Simulación de Día O
     let accessToken: string | null = null;
     let previousPendingDtes: any[] = [];
     let injectedIntoInbox = false;
+    let fromUserQueue = false;
+    let queueId: string | null = null;
 
     try {
       await page.goto('/compras', { waitUntil: 'domcontentloaded', timeout: 25_000 });
       await page.waitForLoadState('networkidle', { timeout: 6_000 }).catch(() => {});
       await page.waitForTimeout(700);
 
-      // 1. El Proveedor Virtual genera automáticamente un DTE-03 (CCF) JSON válido de El Salvador
-      generatedDte = buildSimulatedSupplierDte({
-        tipoDte: '03',
-        warehouseDestino: 'Bodega Central',
-      });
+      // 1. Si el usuario emitió un DTE desde la pestaña "Proveedor DTE (JSON)" en Oficina Virtual QA, tomarlo primero;
+      //    si no hay ninguno pendiente, el Proveedor Virtual genera automáticamente un DTE-03 (CCF) de repuestos.
+      const queuedFromOffice = await fetchPendingDteFromQaQueue();
+      if (queuedFromOffice) {
+        fromUserQueue = true;
+        queueId = queuedFromOffice.queueId;
+        generatedDte = queuedFromOffice.dte;
+      } else {
+        generatedDte = buildSimulatedSupplierDte({
+          tipoDte: '03',
+          warehouseDestino: 'Bodega Central',
+        });
+        queueId = await publishDteToQaQueueIfAvailable(generatedDte);
+      }
 
       // Guardar copia local en test-results/ para inspección y pruebas manuales
       fs.mkdirSync(path.resolve(process.cwd(), 'test-results'), { recursive: true });
@@ -269,11 +359,8 @@ test.describe.serial('Tienda de Repuestos Automotrices — Simulación de Día O
         'utf8'
       );
 
-      // Registrar en qa_dte_queue si el usuario ya creó la tabla en Supabase
-      await publishDteToQaQueueIfAvailable(generatedDte);
-
-      // 2. Inyectar el DTE generado en la bandeja real de Compras (`system_config.gmail_pending_dtes`, solo { key, value })
-      accessToken = await extractSessionAccessToken(page);
+      // 2. Inyectar el DTE en la bandeja real de Compras (`system_config.gmail_pending_dtes`, solo { key, value })
+      accessToken = await extractSessionAccessToken(context, page);
       if (accessToken && SUPABASE_ANON_KEY) {
         const readRes = await fetch(
           `${SUPABASE_URL}/rest/v1/system_config?key=eq.gmail_pending_dtes&select=value`,
@@ -307,6 +394,8 @@ test.describe.serial('Tienda de Repuestos Automotrices — Simulación de Día O
 
           if (upsertRes.ok) {
             injectedIntoInbox = true;
+            await updateQaDteQueueStatus(queueId, 'RECIBIDA_EN_COMPRAS');
+
             // Recargar /compras para verificar que el puesto de Compras recibe la factura DTE automáticamente
             await page.reload({ waitUntil: 'domcontentloaded', timeout: 25_000 });
             await page.waitForLoadState('networkidle', { timeout: 6_000 }).catch(() => {});
@@ -332,12 +421,15 @@ test.describe.serial('Tienda de Repuestos Automotrices — Simulación de Día O
             });
           }
         }
+      } else {
+        await updateQaDteQueueStatus(queueId, 'RECIBIDA_EN_COMPRAS');
       }
 
       expect(pageErrors, `Errores JS en Compras + DTE: ${pageErrors.join(' | ')}`).toEqual([]);
     } finally {
-      // Restaurar bandeja gmail_pending_dtes para no dejar facturas simuladas acumuladas
-      if (injectedIntoInbox && accessToken && SUPABASE_ANON_KEY) {
+      // Si fue autogenerado, limpiar gmail_pending_dtes para no ensuciar el buzón;
+      // si el usuario lo emitió manualmente desde Oficina Virtual QA, dejarlo disponible en /compras.
+      if (injectedIntoInbox && !fromUserQueue && accessToken && SUPABASE_ANON_KEY) {
         await fetch(`${SUPABASE_URL}/rest/v1/system_config?on_conflict=key`, {
           method: 'POST',
           headers: {
