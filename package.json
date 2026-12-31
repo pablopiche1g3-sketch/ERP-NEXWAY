@@ -11,7 +11,9 @@
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "review-notes": "node scripts/read-review-notes.mjs",
-    "audit:clean": "knip"
+    "audit:clean": "knip",
+    "test:e2e": "playwright test",
+    "test:studio": "E2E_BASE_URL=https://studio--studio-8389574161-3faaf.us-central1.hosted.app playwright test tests/studio-smoke.spec.ts"
   },
   "dependencies": {
     "@genkit-ai/google-genai": "^1.28.0",
