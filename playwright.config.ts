@@ -11,6 +11,7 @@ export default defineConfig({
     ['list'],
     ['json', { outputFile: 'test-results/playwright-report.json' }],
     ['html', { outputFolder: 'playwright-report', open: 'never' }],
+    ['./tests/reporters/supabase-qa-reporter.ts'],
   ],
   use: {
     baseURL: process.env.E2E_BASE_URL || STUDIO_DEFAULT_URL,
