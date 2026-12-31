@@ -169,51 +169,68 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!userEmail) return;
     let cancelled = false;
+    const roleLower = String(role || '').toLowerCase().trim();
+    const canCallAdminUsersApi =
+      isAdmin ||
+      ['admin', 'administrador', 'gerente', 'gerencia', 'encargado', 'supervisor', 'superadmin', 'super_admin'].includes(
+        roleLower
+      );
+
     (async () => {
-      try {
-        const headers = await getAuthHeadersClient();
-        const res = await fetch('/api/users/create', { headers, cache: 'no-store' });
-        if (res.ok) {
-          const data = await res.json().catch(() => ({}));
-          const rawList: any[] = Array.isArray(data?.users) ? data.users : [];
-          const mapped: InboxDirectoryUser[] = rawList
-            .filter((u) => {
-              const st = String(u?.status || u?.permissions?.status || 'ACTIVO').toUpperCase();
-              return Boolean(u?.email) && st !== 'INACTIVO' && st !== 'SUSPENDED';
-            })
-            .map((u) => ({
-              email: String(u.email).toLowerCase().trim(),
-              name:
-                String(u.full_name || u.name || '').trim() ||
-                String(u.email).split('@')[0].replace(/[._-]+/g, ' '),
-              role: String(u.role || 'operativo').toUpperCase(),
-            }))
-            .sort((a, b) => a.name.localeCompare(b.name));
-          if (!cancelled && mapped.length > 0) {
-            setDirectoryUsers(mapped);
-            return;
+      if (canCallAdminUsersApi) {
+        try {
+          const headers = await getAuthHeadersClient();
+          const res = await fetch('/api/users/create', { headers, cache: 'no-store' });
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            const rawList: any[] = Array.isArray(data?.users) ? data.users : [];
+            const mapped: InboxDirectoryUser[] = rawList
+              .filter((u) => {
+                const st = String(u?.status || u?.permissions?.status || 'ACTIVO').toUpperCase();
+                return Boolean(u?.email) && st !== 'INACTIVO' && st !== 'SUSPENDED';
+              })
+              .map((u) => ({
+                email: String(u.email).toLowerCase().trim(),
+                name:
+                  String(u.full_name || u.name || '').trim() ||
+                  String(u.email).split('@')[0].replace(/[._-]+/g, ' '),
+                role: String(u.role || 'operativo').toUpperCase(),
+              }))
+              .sort((a, b) => a.name.localeCompare(b.name));
+            if (!cancelled && mapped.length > 0) {
+              setDirectoryUsers(mapped);
+              return;
+            }
           }
+        } catch {
+          // fallback a profiles / system_config abajo
         }
-      } catch {
-        // fallback a system_config abajo
       }
 
       try {
-        const { data: cfg } = await supabase
-          .from('system_config')
-          .select('value')
-          .eq('key', 'app_users_registry')
-          .maybeSingle();
-        if (!cancelled && Array.isArray(cfg?.value)) {
-          const mapped: InboxDirectoryUser[] = (cfg.value as any[])
-            .filter((u) => u?.email && String(u?.status || 'ACTIVO').toUpperCase() !== 'INACTIVO')
-            .map((u) => ({
-              email: String(u.email).toLowerCase().trim(),
-              name: String(u.full_name || u.name || u.email.split('@')[0]).trim(),
+        const [{ data: profs }, { data: cfg }] = await Promise.all([
+          supabase.from('profiles').select('*'),
+          supabase.from('system_config').select('value').eq('key', 'app_users_registry').maybeSingle(),
+        ]);
+        const mergedMap = new Map<string, InboxDirectoryUser>();
+        const pushList = (arr: any[]) => {
+          arr.forEach((u) => {
+            const st = String(u?.status || u?.permissions?.status || 'ACTIVO').toUpperCase();
+            if (!u?.email || st === 'INACTIVO' || st === 'SUSPENDED') return;
+            const em = String(u.email).toLowerCase().trim();
+            mergedMap.set(em, {
+              email: em,
+              name:
+                String(u.full_name || u.name || '').trim() ||
+                em.split('@')[0].replace(/[._-]+/g, ' '),
               role: String(u.role || 'operativo').toUpperCase(),
-            }))
-            .sort((a, b) => a.name.localeCompare(b.name));
-          setDirectoryUsers(mapped);
+            });
+          });
+        };
+        if (Array.isArray(cfg?.value)) pushList(cfg.value as any[]);
+        if (Array.isArray(profs)) pushList(profs);
+        if (!cancelled && mergedMap.size > 0) {
+          setDirectoryUsers(Array.from(mergedMap.values()).sort((a, b) => a.name.localeCompare(b.name)));
         }
       } catch {
         // ignore
@@ -222,7 +239,7 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [userEmail]);
+  }, [userEmail, isAdmin, role]);
 
   const selectedThreadIdRef = useRef<string | null>(null);
   useEffect(() => {

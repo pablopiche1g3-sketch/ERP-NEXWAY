@@ -292,7 +292,15 @@ export async function evaluateWithEmployeeLlm(
     return buildDeterministicFallback(employee, snapshot);
   }
 
-  const modelName = (process.env.QA_GEMINI_MODEL || 'gemini-flash-latest').trim();
+  const modelCandidates = Array.from(
+    new Set(
+      [
+        (process.env.QA_GEMINI_MODEL || '').trim(),
+        'gemini-flash-lite-latest',
+        'gemini-flash-latest',
+      ].filter(Boolean)
+    )
+  );
   const prompt = `
 ${employee.personaPrompt}
 
@@ -335,74 +343,79 @@ Reglas estrictas:
 - Si el texto de la pantalla indica que la tarea principal falló, repórtalo como ALTA o MEDIA.
 `.trim();
 
-  try {
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({
-      model: modelName,
-      generationConfig: {
-        temperature: 0.25,
-        maxOutputTokens: 900,
-        responseMimeType: 'application/json',
-      },
-    });
-
-    const result = await Promise.race([
-      model.generateContent(prompt),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Gemini QA timeout (28s)')), 28_000)
-      ),
-    ]);
-
-    const rawText = result.response.text();
-    const parsed = parseJsonResponse(rawText);
-    if (!parsed || typeof parsed !== 'object') {
-      return buildDeterministicFallback(employee, snapshot);
-    }
-
-    const validFindings: LlmEmployeeFinding[] = Array.isArray(parsed.findings)
-      ? parsed.findings
-          .filter((f: any) => f && f.title && f.description)
-          .slice(0, 3)
-          .map((f: any) => ({
-            severity:
-              f.severity === 'ALTA' || f.severity === 'MEDIA' || f.severity === 'BAJA'
-                ? f.severity
-                : 'MEDIA',
-            category:
-              f.category === 'Error / Proceso' ||
-              f.category === 'Botones o Funciones Duplicadas' ||
-              f.category === 'Acortar Proceso / UX' ||
-              f.category === 'Seguridad / Permisos'
-                ? f.category
-                : 'Criterio Empleado IA',
-            title: `[${employee.name} · ${employee.roleLabel}] ${String(f.title).slice(0, 120)}`,
-            description: String(f.description).slice(0, 600),
-            recommendation: String(f.recommendation || 'Revisar flujo del puesto en rama test.').slice(0, 450),
-          }))
-      : [];
-
-    // Asegurar que errores reales HTTP/JS nunca se pierdan aunque el LLM los omita
-    if (snapshot.httpErrors.length > 0 && !validFindings.some((f) => f.severity === 'ALTA')) {
-      validFindings.unshift({
-        severity: 'ALTA',
-        category: 'Error / Proceso',
-        title: `[${employee.name}] ${snapshot.httpErrors.length} error(es) HTTP en ${snapshot.route}`,
-        description: snapshot.httpErrors.join(' | ').slice(0, 500),
-        recommendation: 'Corregir las consultas 4xx/5xx observadas en consola de red.',
+  let lastErr: unknown = null;
+  const genAI = new GoogleGenerativeAI(apiKey);
+  for (const modelName of modelCandidates) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: modelName,
+        generationConfig: {
+          temperature: 0.25,
+          maxOutputTokens: 900,
+          responseMimeType: 'application/json',
+        },
       });
-    }
 
-    const uxScore = Math.max(1, Math.min(10, Math.round(Number(parsed.uxScore) || 8)));
-    return {
-      engine: 'gemini',
-      thought: String(parsed.thought || `Evalué ${snapshot.route} (${uxScore}/10).`).slice(0, 260),
-      uxScore,
-      summary: String(parsed.summary || `${employee.name} evaluó ${snapshot.route} (${uxScore}/10).`).slice(0, 260),
-      findings: validFindings,
-    };
-  } catch (err) {
-    const fallback = buildDeterministicFallback(employee, snapshot);
-    fallback.thought = `${fallback.thought} (LLM fallback: ${err instanceof Error ? err.message.slice(0, 60) : 'red'})`;
-    return fallback;
+      const result = await Promise.race([
+        model.generateContent(prompt),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`Gemini QA timeout (22s · ${modelName})`)), 22_000)
+        ),
+      ]);
+
+      const rawText = result.response.text();
+      const parsed = parseJsonResponse(rawText);
+      if (!parsed || typeof parsed !== 'object') {
+        lastErr = new Error(`Invalid JSON from ${modelName}`);
+        continue;
+      }
+
+      const validFindings: LlmEmployeeFinding[] = Array.isArray(parsed.findings)
+        ? parsed.findings
+            .filter((f: any) => f && f.title && f.description)
+            .slice(0, 3)
+            .map((f: any) => ({
+              severity:
+                f.severity === 'ALTA' || f.severity === 'MEDIA' || f.severity === 'BAJA'
+                  ? f.severity
+                  : 'MEDIA',
+              category:
+                f.category === 'Error / Proceso' ||
+                f.category === 'Botones o Funciones Duplicadas' ||
+                f.category === 'Acortar Proceso / UX' ||
+                f.category === 'Seguridad / Permisos'
+                  ? f.category
+                  : 'Criterio Empleado IA',
+              title: `[${employee.name} · ${employee.roleLabel}] ${String(f.title).slice(0, 120)}`,
+              description: String(f.description).slice(0, 600),
+              recommendation: String(f.recommendation || 'Revisar flujo del puesto en rama test.').slice(0, 450),
+            }))
+        : [];
+
+      if (snapshot.httpErrors.length > 0 && !validFindings.some((f) => f.severity === 'ALTA')) {
+        validFindings.unshift({
+          severity: 'ALTA',
+          category: 'Error / Proceso',
+          title: `[${employee.name}] ${snapshot.httpErrors.length} error(es) HTTP en ${snapshot.route}`,
+          description: snapshot.httpErrors.join(' | ').slice(0, 500),
+          recommendation: 'Corregir las consultas 4xx/5xx observadas en consola de red.',
+        });
+      }
+
+      const uxScore = Math.max(1, Math.min(10, Math.round(Number(parsed.uxScore) || 8)));
+      return {
+        engine: 'gemini',
+        thought: String(parsed.thought || `Evalué ${snapshot.route} (${uxScore}/10).`).slice(0, 260),
+        uxScore,
+        summary: String(parsed.summary || `${employee.name} evaluó ${snapshot.route} (${uxScore}/10).`).slice(0, 260),
+        findings: validFindings,
+      };
+    } catch (err) {
+      lastErr = err;
+    }
   }
+
+  const fallback = buildDeterministicFallback(employee, snapshot);
+  fallback.thought = `${fallback.thought} (LLM fallback: ${lastErr instanceof Error ? lastErr.message.slice(0, 60) : 'red'})`;
+  return fallback;
 }

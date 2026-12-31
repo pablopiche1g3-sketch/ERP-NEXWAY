@@ -253,7 +253,7 @@ async function updateQaDteQueueStatus(
  *   razona con Gemini sobre la pantalla real y reporta en vivo a Supabase Realtime.
  * - Soporta 5 cuentas reales por rol (E2E_VENDEDOR_*, E2E_CAJERO_*, etc.) o cae a E2E_EMAIL.
  */
-test.describe.serial('Oficina Virtual QA — 5 Empleados Virtuales con IA (Gemini LLM)', () => {
+test.describe('Oficina Virtual QA — 5 Empleados Virtuales con IA (Gemini LLM)', () => {
   test.describe.configure({ timeout: 90_000 });
 
   test.skip(
