@@ -979,20 +979,10 @@ export function AsistenteGuiaERP() {
 
             <Button
               type="button"
-              size="sm"
-              onClick={() => window.dispatchEvent(new CustomEvent('nexway:open-nexbot'))}
-              className="h-7 px-3 text-[11px] font-bold rounded-full gap-1 bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm"
-              title="Hablar con NexBot IA sobre las alertas del BMS"
-            >
-              <Sparkles size={12} /> NexBot
-            </Button>
-
-            <Button
-              type="button"
               variant="outline"
               size="sm"
               onClick={() => setIsOpen(!isOpen)}
-              className="h-7 px-3 text-[11px] font-bold rounded-full gap-1 bg-white/70 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/15"
+              className="h-8 px-3 text-[11px] font-bold rounded-full gap-1 bg-white/70 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/15"
             >
               {isOpen ? 'Ocultar' : 'Ver Panel'}
               {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}

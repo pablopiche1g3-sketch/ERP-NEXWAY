@@ -801,9 +801,6 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
           >
             <Store size={13} /> Abrir Hoja Sala de Ventas
           </Button>
-          <Button type="button" size="sm" variant="outline" onClick={loadAll} disabled={loading} className="h-8 rounded-xl text-xs font-bold gap-1.5">
-            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Actualizar
-          </Button>
         </div>
       </div>
 

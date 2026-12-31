@@ -805,9 +805,6 @@ export default function CRMPage() {
                 <SelectItem value="BAJA">Prioridad Baja 💤</SelectItem>
               </SelectContent>
             </Select>
-            <Button onClick={loadData} variant="outline" size="sm" className="rounded-lg h-9 font-bold text-xs" disabled={loading}>
-              {loading ? <Loader2 size={12} className="animate-spin" /> : '↺ Actualizar'}
-            </Button>
           </div>
         </div>
 

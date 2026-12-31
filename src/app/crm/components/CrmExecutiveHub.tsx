@@ -103,6 +103,13 @@ export function CrmExecutiveHub() {
 
   useEffect(() => {
     void loadAll();
+    const onGlobalRefresh = () => {
+      void loadAll();
+    };
+    window.addEventListener('nexway:global-refresh', onGlobalRefresh);
+    return () => {
+      window.removeEventListener('nexway:global-refresh', onGlobalRefresh);
+    };
   }, [loadAll]);
 
   const handleConfirmReassign = async () => {
@@ -281,9 +288,6 @@ export function CrmExecutiveHub() {
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => setIsConfigOpen(true)} className="h-9 rounded-xl text-xs font-bold gap-1.5">
             <Settings2 size={14} /> Promociones y Reglas ({promosList.filter((p) => p.activa).length})
-          </Button>
-          <Button variant="outline" size="sm" onClick={loadAll} className="h-9 rounded-xl text-xs font-bold gap-1.5">
-            <RefreshCw size={14} /> Actualizar
           </Button>
         </div>
       </div>
