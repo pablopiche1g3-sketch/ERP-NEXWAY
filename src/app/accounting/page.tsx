@@ -247,10 +247,14 @@ export default function AccountingPage() {
 
       const custData = custRes.data || [];
       const suppData = suppRes.data || [];
+      const custById = new Map<string, any>();
+      custData.forEach((c: any) => { if (c?.id) custById.set(c.id, c); });
+      const suppById = new Map<string, any>();
+      suppData.forEach((sp: any) => { if (sp?.id) suppById.set(sp.id, sp); });
 
       if (!salesRes.error) {
         setSales((salesRes.data || []).map(s => {
-          const cust = custData.find(c => c.id === s.customer_id);
+          const cust = s.customer_id ? custById.get(s.customer_id) : undefined;
           return {
             id: s.id,
             correlative: s.correlative,
@@ -272,7 +276,7 @@ export default function AccountingPage() {
 
       if (!purchasesRes.error) {
         setPurchases((purchasesRes.data || []).map(p => {
-          const supp = suppData.find(sp => sp.id === p.supplier_id);
+          const supp = p.supplier_id ? suppById.get(p.supplier_id) : undefined;
           return {
             id: p.id,
             orderId: p.order_id,
@@ -307,17 +311,25 @@ export default function AccountingPage() {
 
       if (!journalRes.error) {
         const linesData = linesRes.data || [];
+        const linesByJournalId = new Map<string, any[]>();
+        linesData.forEach((l: any) => {
+          if (!l?.journal_id) return;
+          const bucket = linesByJournalId.get(l.journal_id);
+          if (bucket) bucket.push(l);
+          else linesByJournalId.set(l.journal_id, [l]);
+        });
+        const accNameByCode = new Map<string, string>();
+        DEFAULT_CATALOG.forEach((a) => accNameByCode.set(a.code, a.name));
+        catalogAccounts.forEach((a) => accNameByCode.set(a.code, a.name));
+
         const mappedJournal = (journalRes.data || []).map(j => {
           const jLines = !linesRes.error
-            ? linesData.filter(l => l.journal_id === j.id).map(l => {
-                const acc = catalogAccounts.find(a => a.code === l.account_code) || DEFAULT_CATALOG.find(a => a.code === l.account_code);
-                return {
-                  accountCode: l.account_code,
-                  accountName: acc ? acc.name : 'Cuenta Desconocida',
-                  debit: parseFloat(l.debit) || 0,
-                  credit: parseFloat(l.credit) || 0
-                };
-              })
+            ? (linesByJournalId.get(j.id) || []).map(l => ({
+                accountCode: l.account_code,
+                accountName: accNameByCode.get(l.account_code) || 'Cuenta Desconocida',
+                debit: parseFloat(l.debit) || 0,
+                credit: parseFloat(l.credit) || 0
+              }))
             : [];
 
           return {

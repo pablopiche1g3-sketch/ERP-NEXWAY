@@ -41,6 +41,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { supabase } from '@/supabase/client';
+import { useUser } from '@/supabase/use-user';
 import { fetchAllSupabaseRows } from '@/lib/supabase-pagination';
 import { useToast } from '@/hooks/use-toast';
 import { smartFilterAndSort } from '@/lib/smart-search';
@@ -108,6 +109,7 @@ export default function PurchasesTab({
   onConsumeFormalPo,
 }: PurchasesTabProps = {}) {
   const router = useRouter();
+  const { user } = useUser();
   const { toast } = useToast();
   const { auditSystem } = useBms();
   const [loading, setLoading] = useState(false);
@@ -128,6 +130,23 @@ export default function PurchasesTab({
   const [enteredBy, setEnteredBy] = useState(() =>
     typeof window !== 'undefined' ? localStorage.getItem('nexway_session_operator') || '' : ''
   );
+
+  // Autocompletar el Encargado de Ingreso con el usuario autenticado (ej. rol compras) si no está fijado
+  useEffect(() => {
+    if (enteredBy && enteredBy.trim().length > 0) return;
+    const fromStorage = typeof window !== 'undefined' ? localStorage.getItem('nexway_session_operator') || '' : '';
+    const fromMeta = String(
+      (user as any)?.user_metadata?.full_name ||
+        (user as any)?.user_metadata?.name ||
+        (user as any)?.full_name ||
+        ''
+    ).trim();
+    const fromEmail = String(user?.email || '').trim();
+    const resolved = fromStorage.trim() || fromMeta || fromEmail;
+    if (resolved) {
+      setEnteredBy(resolved);
+    }
+  }, [enteredBy, user]);
   const [systemUsers, setSystemUsers] = useState<SystemUserOption[]>([]);
   const [usersLoaded, setUsersLoaded] = useState(false);
   const [loadingUsers, setLoadingUsers] = useState(false);
@@ -421,13 +440,7 @@ export default function PurchasesTab({
     try {
       setLoadingData(true);
 
-      let whQuery = supabase.from('warehouses').select('id, name, branch_id').order('name');
-      if (activeBranchId) {
-        whQuery = whQuery.eq('branch_id', activeBranchId);
-      }
-
-      const [whRes, allWhRes, branchesRes, supRes, invRows, mapRes, gmailDteRes] = await Promise.all([
-        whQuery,
+      const [allWhRes, branchesRes, supRes, invRows, mapRes, gmailDteRes] = await Promise.all([
         supabase.from('warehouses').select('id, name, branch_id').order('name'),
         supabase.from('branches').select('id, name').order('name'),
         supabase
@@ -444,8 +457,11 @@ export default function PurchasesTab({
       ]);
       const invRes = { data: invRows };
 
-      const whData = whRes.data || [];
-      setWarehouses(whData);
+      const allWhData = allWhRes.data || [];
+      const whData = activeBranchId
+        ? allWhData.filter((w: any) => w.branch_id === activeBranchId)
+        : allWhData;
+      setWarehouses(whData.length > 0 ? whData : allWhData);
 
       const branchMap = new Map<string, string>();
       (branchesRes.data || []).forEach((b: any) => branchMap.set(b.id, b.name || 'Sucursal'));
@@ -1520,9 +1536,16 @@ export default function PurchasesTab({
       toast({ variant: "destructive", title: "Error", description: "No hay productos en la compra." });
       return;
     }
-    if (!enteredBy) {
+    const effectiveEnteredBy =
+      String(enteredBy || '').trim() ||
+      (typeof window !== 'undefined' ? (localStorage.getItem('nexway_session_operator') || '').trim() : '') ||
+      String((user as any)?.user_metadata?.full_name || (user as any)?.user_metadata?.name || user?.email || '').trim();
+    if (!effectiveEnteredBy) {
       toast({ variant: "destructive", title: "Encargado Requerido", description: "Por favor seleccione o ingrese el encargado de ingreso." });
       return;
+    }
+    if (!enteredBy && effectiveEnteredBy) {
+      setEnteredBy(effectiveEnteredBy);
     }
     if (!warehouse) {
       toast({ variant: "destructive", title: "Bodega Requerida", description: "Seleccione una bodega de destino." });
@@ -1630,7 +1653,7 @@ export default function PurchasesTab({
         const updatePayload: any = {
           supplier_id: selectedSup ? selectedSup.id : null,
           supplier_name: resolvedSupplierName,
-          entered_by: enteredBy,
+          entered_by: effectiveEnteredBy,
           warehouse_id: selectedWh.id,
           total: totalPurchase,
           status: status,
@@ -1666,7 +1689,7 @@ export default function PurchasesTab({
           order_id: pedidoId,
           supplier_id: selectedSup ? selectedSup.id : null,
           supplier_name: resolvedSupplierName,
-          entered_by: enteredBy,
+          entered_by: effectiveEnteredBy,
           warehouse_id: selectedWh.id,
           total: totalPurchase,
           status: status,

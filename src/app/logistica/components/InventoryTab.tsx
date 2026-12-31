@@ -581,30 +581,6 @@ export default function InventoryTab({
       setLoadingInv(true);
       setLoadingCompMappings(true);
 
-      // 1. Obtener bodegas
-      const { data: whData, error: whErr } = await supabase
-        .from('warehouses')
-        .select('*')
-        .order('name');
-      
-      if (whErr) throw whErr;
-      const whList = whData || [];
-      setWarehouses(whList);
-
-      // Obtener sucursales
-      const { data: branchesData } = await supabase
-        .from('branches')
-        .select('*')
-        .order('name');
-      setBranches(branchesData || []);
-
-      // Obtener proveedores
-      const { data: supData } = await supabase
-        .from('suppliers')
-        .select('*')
-        .order('name');
-      setSuppliersList(supData || []);
-
       // Helper function to bypass Supabase 1000-row limit with JWT error handling
       const fetchAllRows = async (table: string, orderByCol?: string) => {
         let allData: any[] = [];
@@ -634,8 +610,46 @@ export default function InventoryTab({
         return allData;
       };
 
-      // 2. Obtener productos maestro desde Supabase (sin inyectar productos demo fantasma en bases nuevas)
-      let invList = await fetchAllRows('inventory', 'sku');
+      // Cargar todas las consultas independientes en paralelo para reducir tiempo de carga en /logistica
+      const [
+        whRes,
+        branchesRes,
+        supRes,
+        invList,
+        stockList,
+        purchCostRes,
+        costCfgRes,
+        supMapRes,
+        compMapRes,
+        transitRes,
+      ] = await Promise.all([
+        supabase.from('warehouses').select('*').order('name'),
+        supabase.from('branches').select('*').order('name'),
+        supabase.from('suppliers').select('*').order('name'),
+        fetchAllRows('inventory', 'sku'),
+        fetchAllRows('inventory_stock'),
+        supabase
+          .from('purchase_items')
+          .select('sku, cost, quantity, subtotal, id')
+          .order('id', { ascending: false })
+          .limit(3000),
+        supabase
+          .from('system_config')
+          .select('value')
+          .eq('key', 'product_costs_registry')
+          .maybeSingle(),
+        supabase.from('supplier_mappings').select('*'),
+        supabase.from('company_mappings').select('*'),
+        typeof navigator === 'undefined' || navigator.onLine
+          ? supabase.from('purchases').select('*, purchase_items(*)').eq('status', 'PRE-PAGADO_EN_TRANSITO')
+          : Promise.resolve({ data: null, error: null }),
+      ]);
+
+      if (whRes.error) throw whRes.error;
+      const whList = whRes.data || [];
+      setWarehouses(whList);
+      setBranches(branchesRes.data || []);
+      setSuppliersList(supRes.data || []);
 
       if ((!invList || invList.length === 0) && typeof window !== 'undefined') {
         try {
@@ -656,21 +670,6 @@ export default function InventoryTab({
         }
       }
 
-      // 3. Obtener existencias por bodega + último costo de compras (para sincronizar Precios y BMS)
-      const [stockList, purchCostRes, costCfgRes] = await Promise.all([
-        fetchAllRows('inventory_stock'),
-        supabase
-          .from('purchase_items')
-          .select('sku, cost, quantity, subtotal, id')
-          .order('id', { ascending: false })
-          .limit(3000),
-        supabase
-          .from('system_config')
-          .select('value')
-          .eq('key', 'product_costs_registry')
-          .maybeSingle(),
-      ]);
-
       const lastPurchaseCostBySku: Record<string, number> = {};
       if (costCfgRes?.data?.value && typeof costCfgRes.data.value === 'object') {
         Object.entries(costCfgRes.data.value as Record<string, any>).forEach(([k, v]) => {
@@ -686,14 +685,21 @@ export default function InventoryTab({
         if (unitCost > 0) lastPurchaseCostBySku[key] = Number(unitCost.toFixed(4));
       });
 
-      // Mapear existencias al formato que espera el componente
+      // Indexar existencias por SKU en O(M) en lugar de O(N*M)
       const whMap: Record<string, string> = {};
       whList.forEach(w => {
         whMap[w.id] = w.name;
       });
+      const stockBySkuMap = new Map<string, any[]>();
+      (stockList || []).forEach((s: any) => {
+        if (!s?.sku) return;
+        const arr = stockBySkuMap.get(s.sku);
+        if (arr) arr.push(s);
+        else stockBySkuMap.set(s.sku, [s]);
+      });
 
       const mappedInventory = invList.map(item => {
-        const itemStocks = stockList.filter(s => s.sku === item.sku);
+        const itemStocks = stockBySkuMap.get(item.sku) || [];
         const bodegasMap: Record<string, number> = {};
         
         itemStocks.forEach(s => {
@@ -738,13 +744,8 @@ export default function InventoryTab({
         setOfflineSnapshotTime(null);
       } catch {}
 
-      // 4. Obtener vinculaciones de proveedores
-      const { data: supMapData, error: supMapErr } = await supabase
-        .from('supplier_mappings')
-        .select('*');
-      
-      if (!supMapErr) {
-        const mappingsList = supMapData || [];
+      if (!supMapRes.error) {
+        const mappingsList = supMapRes.data || [];
         setSavedMappings(mappingsList.map(m => ({
           id: m.supplier_code,
           supplierCode: m.supplier_code,
@@ -753,13 +754,8 @@ export default function InventoryTab({
         })));
       }
 
-      // 5. Obtener vinculaciones de empresas
-      const { data: compMapData, error: compMapErr } = await supabase
-        .from('company_mappings')
-        .select('*');
-      
-      if (!compMapErr) {
-        setCompanyMappings((compMapData || []).map(m => ({
+      if (!compMapRes.error) {
+        setCompanyMappings((compMapRes.data || []).map(m => ({
           id: m.id,
           masterSku: m.master_sku,
           productName: m.product_name,
@@ -767,6 +763,10 @@ export default function InventoryTab({
           companySku: m.company_sku,
           createdAt: m.created_at
         })));
+      }
+
+      if (!transitRes.error && transitRes.data) {
+        setTransitPurchases(transitRes.data);
       }
 
     } catch (err: any) {
@@ -793,20 +793,6 @@ export default function InventoryTab({
         });
       }
     } finally {
-      // 5. Obtener compras en tránsito (BMS) solo si hay red
-      try {
-        if (typeof navigator === 'undefined' || navigator.onLine) {
-          const { data: transitData, error: transitErr } = await supabase
-            .from('purchases')
-            .select('*, purchase_items(*)')
-            .eq('status', 'PRE-PAGADO_EN_TRANSITO');
-
-          if (!transitErr && transitData) {
-            setTransitPurchases(transitData);
-          }
-        }
-      } catch {}
-
       setLoadingInv(false);
       setLoadingCompMappings(false);
     }

@@ -4088,6 +4088,12 @@ export default function BillingPage() {
       const salesData = Array.from(salesMapById.values()).sort(
         (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
       );
+      if (salesData.length > 0 && typeof window !== 'undefined') {
+        try {
+          const hasPayDetailsCol = Object.prototype.hasOwnProperty.call(salesData[0], 'payment_details');
+          window.sessionStorage.setItem('nexway_sales_has_payment_details_v1', hasPayDetailsCol ? '1' : '0');
+        } catch {}
+      }
       const customerById = new Map<string, any>();
       enrichedCustomers.forEach((c: any) => {
         if (c?.id) customerById.set(c.id, c);
@@ -6315,6 +6321,15 @@ export default function BillingPage() {
       const saleHasCreditBalance =
         paymentMethod === 'Credito' || (paymentMethod === 'Mixto' && (parseFloat(splitAmounts.credit) || 0) > 0);
 
+      const includePaymentDetailsCol = (() => {
+        if (typeof window === 'undefined') return true;
+        try {
+          return window.sessionStorage.getItem('nexway_sales_has_payment_details_v1') !== '0';
+        } catch {
+          return true;
+        }
+      })();
+
       if (selectedPendingSaleId && !isPreFacturaOnly) {
         // Actualizar la Pre-Factura existente a Factura DTE formal
         const updatePayload: any = {
@@ -6324,7 +6339,7 @@ export default function BillingPage() {
           total: payableTarget,
           status: saleHasCreditBalance ? 'PENDIENTE' : 'ACTIVA',
           payment_method: paymentMethod,
-          payment_details: paymentDetails,
+          ...(includePaymentDetailsCol ? { payment_details: paymentDetails } : {}),
           customer_name: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
           seller_email: sanitizeVisibleEmail(selectedSellerEmail || user?.email) || null,
           station_name: activeStation?.name || null,
@@ -6339,6 +6354,7 @@ export default function BillingPage() {
           .single();
 
         if (updateErr && (updateErr.message?.includes('payment_details') || updateErr.code === 'PGRST204')) {
+          try { window.sessionStorage.setItem('nexway_sales_has_payment_details_v1', '0'); } catch {}
           delete updatePayload.payment_details;
           const retry = await supabase.from('sales').update(updatePayload).eq('id', selectedPendingSaleId).select().single();
           updatedSale = retry.data;
@@ -6359,7 +6375,7 @@ export default function BillingPage() {
           total: payableTarget,
           status: isPreFacturaOnly ? 'PENDIENTE_COBRO' : (saleHasCreditBalance ? 'PENDIENTE' : 'ACTIVA'),
           payment_method: paymentMethod,
-          payment_details: paymentDetails,
+          ...(includePaymentDetailsCol ? { payment_details: paymentDetails } : {}),
           customer_name: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
           seller_email: sanitizeVisibleEmail(selectedSellerEmail || user?.email) || null,
           station_name: activeStation?.name || null,
@@ -6373,6 +6389,7 @@ export default function BillingPage() {
           .single();
 
         if (saleErr && (saleErr.message?.includes('payment_details') || saleErr.code === 'PGRST204')) {
+          try { window.sessionStorage.setItem('nexway_sales_has_payment_details_v1', '0'); } catch {}
           delete insertPayload.payment_details;
           const retry = await supabase.from('sales').insert(insertPayload).select().single();
           newSale = retry.data;
@@ -6551,25 +6568,43 @@ export default function BillingPage() {
         }
 
         const stockUpdates = Array.from(stockUpdatesMap.values());
-        
-        try {
-          const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {
-            p_stock_updates: stockUpdates,
-            p_kardex_inserts: kardexInserts
-          });
-          if (rpcErr) throw rpcErr;
-        } catch (rpcFallbackErr) {
-          console.warn('RPC process_inventory_transaction fallback execution:', rpcFallbackErr);
-          for (const update of stockUpdates) {
-            await supabase.from('inventory_stock').upsert({
-              sku: update.sku,
-              warehouse_id: update.warehouse_id,
-              quantity: update.quantity
-            }, { onConflict: 'sku,warehouse_id' });
+        const canUseInvRpc = (() => {
+          if (typeof window === 'undefined') return true;
+          try {
+            return window.sessionStorage.getItem('nexway_rpc_inv_tx_v1') !== '0';
+          } catch {
+            return true;
           }
-          for (const kItem of kardexInserts) {
-            await supabase.from('kardex').insert(kItem);
+        })();
+
+        let rpcSucceeded = false;
+        if (canUseInvRpc) {
+          try {
+            const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {
+              p_stock_updates: stockUpdates,
+              p_kardex_inserts: kardexInserts
+            });
+            if (rpcErr) {
+              if (rpcErr.code === 'PGRST202' || String(rpcErr.message || '').includes('Could not find the function')) {
+                try { window.sessionStorage.setItem('nexway_rpc_inv_tx_v1', '0'); } catch {}
+              }
+              throw rpcErr;
+            }
+            rpcSucceeded = true;
+          } catch (rpcFallbackErr) {
+            console.warn('RPC process_inventory_transaction fallback execution:', rpcFallbackErr);
           }
+        }
+        if (!rpcSucceeded) {
+          await Promise.all([
+            ...stockUpdates.map((update) =>
+              supabase.from('inventory_stock').upsert(
+                { sku: update.sku, warehouse_id: update.warehouse_id, quantity: update.quantity },
+                { onConflict: 'sku,warehouse_id' }
+              )
+            ),
+            ...(kardexInserts.length > 0 ? [supabase.from('kardex').insert(kardexInserts)] : []),
+          ]);
         }
       }
 
@@ -7315,24 +7350,45 @@ export default function BillingPage() {
         }
         
         if (stockUpdates.length > 0) {
-          try {
-            const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {
-              p_stock_updates: stockUpdates,
-              p_kardex_inserts: kardexInserts
-            });
-            if (rpcErr) throw rpcErr;
-          } catch (rpcFallbackErr) {
-            console.warn('RPC process_inventory_transaction fallback execution (NC/ND):', rpcFallbackErr);
-            for (const update of stockUpdates) {
-              const { error: stockErr } = await supabase.from('inventory_stock').upsert({
-                sku: update.sku,
-                warehouse_id: update.warehouse_id,
-                quantity: update.quantity
-              }, { onConflict: 'sku,warehouse_id' });
-              if (stockErr) throw stockErr;
+          const canUseInvRpcNc = (() => {
+            if (typeof window === 'undefined') return true;
+            try {
+              return window.sessionStorage.getItem('nexway_rpc_inv_tx_v1') !== '0';
+            } catch {
+              return true;
             }
-            for (const kItem of kardexInserts) {
-              const { error: kardexErr } = await supabase.from('kardex').insert(kItem);
+          })();
+          let ncRpcOk = false;
+          if (canUseInvRpcNc) {
+            try {
+              const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {
+                p_stock_updates: stockUpdates,
+                p_kardex_inserts: kardexInserts
+              });
+              if (rpcErr) {
+                if (rpcErr.code === 'PGRST202' || String(rpcErr.message || '').includes('Could not find the function')) {
+                  try { window.sessionStorage.setItem('nexway_rpc_inv_tx_v1', '0'); } catch {}
+                }
+                throw rpcErr;
+              }
+              ncRpcOk = true;
+            } catch (rpcFallbackErr) {
+              console.warn('RPC process_inventory_transaction fallback execution (NC/ND):', rpcFallbackErr);
+            }
+          }
+          if (!ncRpcOk) {
+            const stockResults = await Promise.all(
+              stockUpdates.map((update) =>
+                supabase.from('inventory_stock').upsert(
+                  { sku: update.sku, warehouse_id: update.warehouse_id, quantity: update.quantity },
+                  { onConflict: 'sku,warehouse_id' }
+                )
+              )
+            );
+            const firstErr = stockResults.find((r) => r.error)?.error;
+            if (firstErr) throw firstErr;
+            if (kardexInserts.length > 0) {
+              const { error: kardexErr } = await supabase.from('kardex').insert(kardexInserts);
               if (kardexErr) console.warn('Kardex insert warning (NC/ND):', kardexErr);
             }
           }
