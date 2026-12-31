@@ -5,6 +5,14 @@ import { useSearchParams } from 'next/navigation';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import InventoryTab from './components/InventoryTab';
 import ProductCombosTab from './components/ProductCombosTab';
 import WarehousesAndRegistersTab from './components/WarehousesAndRegistersTab';
@@ -17,7 +25,7 @@ import InventoryInsightsTab from './components/InventoryInsightsTab';
 import ProcurementRequisitionSheet from '@/components/ProcurementRequisitionSheet';
 import { useUser, hasTabPermission } from '@/supabase/use-user';
 import { useTenantPlan } from '@/contexts/TenantPlanContext';
-import { Package, Factory, Scissors, ArrowLeftRight, BarChart3, Warehouse, Gift, Shield, ClipboardList, FileJson, TrendingDown } from 'lucide-react';
+import { Package, Factory, Scissors, ArrowLeftRight, BarChart3, Warehouse, Gift, Shield, ClipboardList, FileJson, TrendingDown, ChevronDown, SlidersHorizontal } from 'lucide-react';
 import { ModeToggle } from '@/components/mode-toggle';
 import { ModuleManualButton } from '@/components/ModuleManualButton';
 
@@ -123,80 +131,100 @@ function LogisticaContent() {
         </div>
       ) : (
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5 w-full">
-          <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap w-fit max-w-full justify-start gap-1">
-            {canTab('inventario') && (
-              <TabsTrigger
-                value="inventario"
-                className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-              >
-                <Package size={14} /> {tabNum('inventario')}Inventario & Catálogo
-              </TabsTrigger>
-            )}
-            {canTab('bodegas') && (
-              <TabsTrigger
-                value="bodegas"
-                className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-              >
-                <Warehouse size={14} /> {tabNum('bodegas')}Bodegas, Sucursales y Cajas
-              </TabsTrigger>
-            )}
-            {canTab('fraccionamiento') && (
-              <TabsTrigger
-                value="fraccionamiento"
-                className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-              >
-                <Scissors size={14} /> {tabNum('fraccionamiento')}Fraccionamiento & Envasado
-              </TabsTrigger>
-            )}
-            {canTab('produccion') && (
-              <TabsTrigger
-                value="produccion"
-                className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-              >
-                <Factory size={14} /> {tabNum('produccion')}Producción & Fórmulas
-              </TabsTrigger>
-            )}
-            {canTab('traslados') && (
-              <TabsTrigger
-                value="traslados"
-                className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-              >
-                <ArrowLeftRight size={14} /> {tabNum('traslados')}Traslados entre Bodegas
-              </TabsTrigger>
-            )}
-            {canTab('kardex-valued') && (
-              <TabsTrigger
-                value="kardex-valued"
-                className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-              >
-                <BarChart3 size={14} /> {tabNum('kardex-valued')}{canSeeCostsAndPrices ? 'Kardex Valorizado' : 'Kardex de Existencias'}
-              </TabsTrigger>
-            )}
-            {canTab('hoja-pedido') && (
-              <TabsTrigger
-                value="hoja-pedido"
-                className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-teal-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-              >
-                <ClipboardList size={14} /> {tabNum('hoja-pedido')}Hoja de Pedido (Bodega)
-              </TabsTrigger>
-            )}
-            {canTab('descargos-dte') && (
-              <TabsTrigger
-                value="descargos-dte"
-                className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-amber-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-              >
-                <FileJson size={14} /> {tabNum('descargos-dte')}Descargos DTE Externos
-              </TabsTrigger>
-            )}
-            {canTab('analisis-stock') && (
-              <TabsTrigger
-                value="analisis-stock"
-                className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
-              >
-                <TrendingDown size={14} /> {tabNum('analisis-stock')}Análisis y Rotación
-              </TabsTrigger>
-            )}
-          </TabsList>
+          {(() => {
+            const SECONDARY_IDS: LogisticsTabId[] = ['bodegas', 'fraccionamiento', 'produccion', 'descargos-dte', 'analisis-stock'];
+            const visibleSecondary = allowedTabs.filter((t) => SECONDARY_IDS.includes(t.id));
+            const activeSecondary = visibleSecondary.find((t) => t.id === activeTab);
+
+            return (
+              <div className="flex flex-wrap items-center gap-2">
+                <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap w-fit max-w-full justify-start gap-1">
+                  {canTab('inventario') && (
+                    <TabsTrigger
+                      value="inventario"
+                      className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
+                    >
+                      <Package size={14} /> Inventario & Catálogo
+                    </TabsTrigger>
+                  )}
+                  {canTab('hoja-pedido') && (
+                    <TabsTrigger
+                      value="hoja-pedido"
+                      className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-teal-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
+                    >
+                      <ClipboardList size={14} /> Hoja de Pedido
+                    </TabsTrigger>
+                  )}
+                  {canTab('traslados') && (
+                    <TabsTrigger
+                      value="traslados"
+                      className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
+                    >
+                      <ArrowLeftRight size={14} /> Traslados
+                    </TabsTrigger>
+                  )}
+                  {canTab('kardex-valued') && (
+                    <TabsTrigger
+                      value="kardex-valued"
+                      className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5"
+                    >
+                      <BarChart3 size={14} /> {canSeeCostsAndPrices ? 'Kardex Valorizado' : 'Kardex'}
+                    </TabsTrigger>
+                  )}
+                </TabsList>
+
+                {visibleSecondary.length > 0 && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={activeSecondary ? 'default' : 'outline'}
+                        className={`h-9 rounded-full px-4 text-xs font-bold gap-1.5 shadow-sm ${
+                          activeSecondary ? 'bg-indigo-600 hover:bg-indigo-700 text-white' : 'exec-glass-card'
+                        }`}
+                      >
+                        <SlidersHorizontal size={13} />
+                        {activeSecondary ? activeSecondary.label : `Más herramientas (${visibleSecondary.length})`}
+                        <ChevronDown size={13} />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-64 rounded-xl p-1.5">
+                      <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                        Herramientas y Configuración de Bodega
+                      </DropdownMenuLabel>
+                      <DropdownMenuSeparator />
+                      {canTab('bodegas') && (
+                        <DropdownMenuItem onClick={() => setActiveTab('bodegas')} className="gap-2 text-xs font-semibold cursor-pointer rounded-lg">
+                          <Warehouse size={14} className="text-indigo-500" /> Bodegas, Sucursales y Cajas
+                        </DropdownMenuItem>
+                      )}
+                      {canTab('fraccionamiento') && (
+                        <DropdownMenuItem onClick={() => setActiveTab('fraccionamiento')} className="gap-2 text-xs font-semibold cursor-pointer rounded-lg">
+                          <Scissors size={14} className="text-violet-500" /> Fraccionamiento & Envasado
+                        </DropdownMenuItem>
+                      )}
+                      {canTab('produccion') && (
+                        <DropdownMenuItem onClick={() => setActiveTab('produccion')} className="gap-2 text-xs font-semibold cursor-pointer rounded-lg">
+                          <Factory size={14} className="text-emerald-500" /> Producción & Fórmulas
+                        </DropdownMenuItem>
+                      )}
+                      {canTab('descargos-dte') && (
+                        <DropdownMenuItem onClick={() => setActiveTab('descargos-dte')} className="gap-2 text-xs font-semibold cursor-pointer rounded-lg">
+                          <FileJson size={14} className="text-amber-500" /> Descargos DTE Externos
+                        </DropdownMenuItem>
+                      )}
+                      {canTab('analisis-stock') && (
+                        <DropdownMenuItem onClick={() => setActiveTab('analisis-stock')} className="gap-2 text-xs font-semibold cursor-pointer rounded-lg">
+                          <TrendingDown size={14} className="text-sky-500" /> Análisis y Rotación
+                        </DropdownMenuItem>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+              </div>
+            );
+          })()}
 
           {canTab('inventario') && (
             <TabsContent value="inventario" className="space-y-4 outline-none">

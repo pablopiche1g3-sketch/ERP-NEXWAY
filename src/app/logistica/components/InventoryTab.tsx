@@ -2763,7 +2763,7 @@ export default function InventoryTab({
                   <button
                     type="button"
                     onClick={() => setSelectedCategoryFilter('ALL')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap border transition-colors ${
+                    className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap border transition-colors ${
                       selectedCategoryFilter === 'ALL'
                         ? 'bg-primary text-primary-foreground border-primary'
                         : 'bg-background text-muted-foreground border-border hover:text-foreground'
@@ -2776,7 +2776,7 @@ export default function InventoryTab({
                       key={cat}
                       type="button"
                       onClick={() => setSelectedCategoryFilter(cat)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap border transition-colors ${
+                      className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
                         selectedCategoryFilter === cat
                           ? 'bg-primary text-primary-foreground border-primary'
                           : 'bg-background text-muted-foreground border-border hover:text-foreground'

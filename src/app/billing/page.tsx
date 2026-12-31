@@ -2,7 +2,16 @@
 'use client';
 
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { 
+  ChevronDown,
   Search, 
   Plus, 
   Trash2, 
@@ -8601,67 +8610,85 @@ export default function BillingPage() {
 
       <div className="w-full max-w-[1920px] mx-auto px-2 sm:px-4 md:px-6 print:hidden relative z-10">
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6 w-full">
-          <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap w-fit max-w-full justify-start gap-1">
-            {config?.['billing_facturacion'] !== false && isTabVisible('billing_facturacion') && (
-              <TabsTrigger data-tour-id="tab-pos" value="facturacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <ShoppingCart size={14} /> Venta
-              </TabsTrigger>
+          <div className="flex flex-wrap items-center gap-2">
+            <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap w-fit max-w-full justify-start gap-1">
+              {config?.['billing_facturacion'] !== false && isTabVisible('billing_facturacion') && (
+                <TabsTrigger data-tour-id="tab-pos" value="facturacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                  <ShoppingCart size={14} /> Venta
+                </TabsTrigger>
+              )}
+              {isTabVisible('cotizacion') && (
+                <TabsTrigger value="cotizacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                  <FileText size={14} /> Cotización
+                </TabsTrigger>
+              )}
+              {config?.['billing_historial'] !== false && isTabVisible('billing_historial') && (
+                <TabsTrigger data-tour-id="tab-history" value="historial" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                  <History size={14} /> Historial
+                </TabsTrigger>
+              )}
+              {config?.['billing_arqueo'] !== false && isTabVisible('billing_arqueo') && (
+                <TabsTrigger data-tour-id="tab-arqueo" value="arqueo" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                  <Calculator size={14} /> Arqueo / Cierre
+                </TabsTrigger>
+              )}
+              {config?.['billing_creditos'] !== false && isTabVisible('billing_creditos') && (
+                <TabsTrigger data-tour-id="tab-creditos" value="creditos" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                  <Wallet size={14} /> Créditos / Abonos
+                </TabsTrigger>
+              )}
+              {config?.['billing_ajustes'] !== false && isTabVisible('billing_ajustes') && (
+                <TabsTrigger value="ajustes_devoluciones" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                  <ArrowDownCircle size={14} /> Ajustes
+                </TabsTrigger>
+              )}
+            </TabsList>
+
+            {(isSubTabVisible('billing_conteo_rutinario') || isTabVisible('rutas_moto')) && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="exec-glass-card rounded-full px-3.5 h-9 font-bold text-xs flex items-center gap-1.5 shadow-sm"
+                  >
+                    <SlidersHorizontal size={13} />
+                    Más POS
+                    {motoLiveBadgeCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9.5px] font-black">
+                        {motoLiveBadgeCount}
+                      </span>
+                    )}
+                    <ChevronDown size={13} />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-60 rounded-xl p-1.5">
+                  <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                    Herramientas de Sala de Ventas
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  {isSubTabVisible('billing_conteo_rutinario') && (
+                    <DropdownMenuItem onClick={() => setIsRoutineCountOpen(true)} className="gap-2 text-xs font-semibold cursor-pointer rounded-lg">
+                      <ClipboardCheck size={14} className="text-emerald-600" /> Conteo Rutinario
+                    </DropdownMenuItem>
+                  )}
+                  {isTabVisible('rutas_moto') && (
+                    <DropdownMenuItem onClick={() => setIsMotoSyncOpen(true)} className="gap-2 text-xs font-semibold cursor-pointer rounded-lg justify-between">
+                      <span className="flex items-center gap-2">
+                        <Bike size={14} className="text-red-600" /> Rutas Motoristas
+                      </span>
+                      {motoLiveBadgeCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9.5px] font-black">
+                          {motoLiveBadgeCount}
+                        </span>
+                      )}
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
-            {config?.['billing_historial'] !== false && isTabVisible('billing_historial') && (
-              <TabsTrigger data-tour-id="tab-history" value="historial" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <History size={14} /> Historial
-              </TabsTrigger>
-            )}
-            {config?.['billing_ajustes'] !== false && isTabVisible('billing_ajustes') && (
-              <TabsTrigger value="ajustes_devoluciones" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <ArrowDownCircle size={14} /> Ajustes y Devoluciones
-              </TabsTrigger>
-            )}
-            {config?.['billing_arqueo'] !== false && isTabVisible('billing_arqueo') && (
-              <TabsTrigger data-tour-id="tab-arqueo" value="arqueo" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <Calculator size={14} /> Arqueo / Cierre
-              </TabsTrigger>
-            )}
-            {config?.['billing_creditos'] !== false && isTabVisible('billing_creditos') && (
-              <TabsTrigger data-tour-id="tab-creditos" value="creditos" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <Wallet size={14} /> Créditos / Abonos
-              </TabsTrigger>
-            )}
-            {isTabVisible('cotizacion') && (
-              <TabsTrigger value="cotizacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <FileText size={14} /> Cotización
-              </TabsTrigger>
-            )}
-            {isSubTabVisible('billing_conteo_rutinario') && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setIsRoutineCountOpen(true)}
-                className="rounded-full px-3.5 h-8 font-bold text-xs border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 flex items-center gap-1.5 ml-1"
-                title="Conteo rutinario de revisión en Sala de Ventas (conectado a Toma Física de Logística)"
-              >
-                <ClipboardCheck size={14} /> Conteo Rutinario
-              </Button>
-            )}
-            {isTabVisible('rutas_moto') && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setIsMotoSyncOpen(true)}
-                className="rounded-full px-3.5 h-8 font-bold text-xs border-red-500/40 text-red-700 dark:text-red-300 bg-red-500/10 hover:bg-red-500/20 flex items-center gap-1.5 ml-1"
-                title="Sincronización en vivo con Motociclistas y Motoristas: trayectoria, estado y diligencias"
-              >
-                <Bike size={14} /> Rutas Motoristas
-                {motoLiveBadgeCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-red-600 text-white text-[9.5px] font-black">
-                    {motoLiveBadgeCount}
-                  </span>
-                )}
-              </Button>
-            )}
-          </TabsList>
+          </div>
 
           {/* TAB VENTA (Responsive optimizado para Tablet y Desktop) */}
           <TabsContent value="facturacion" className="outline-none animate-in fade-in duration-300">

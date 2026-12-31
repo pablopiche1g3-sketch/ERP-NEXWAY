@@ -6,6 +6,7 @@ import {
   ArrowRight,
   Building2,
   CheckCircle2,
+  ChevronDown,
   ClipboardList,
   Download,
   FileCheck2,
@@ -19,6 +20,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Store,
   Trash2,
   Warehouse,
@@ -28,6 +30,14 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   Dialog,
   DialogContent,
@@ -750,28 +760,12 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
         })}
       </div>
 
-      {/* BARRA DE ACCIONES RÁPIDAS */}
+      {/* BARRA DE ACCIONES RÁPIDAS COMPACTA */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-black">
-            🛡️ OC CON RESPALDO PDF · EXPRÉS: PEDIDO → PIN → PDF → FACTURA (DIRECTA / DTE)
-          </Badge>
-          <button
-            type="button"
-            onClick={() => setIncludePricesInPo((v) => !v)}
-            className={`px-2.5 py-1 rounded-xl border text-[10.5px] font-bold transition-all ${
-              !includePricesInPo
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                : 'border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
-            }`}
-            title="Cambia entre OC ágil (solo productos y cantidades; el precio se toma de la factura del proveedor) o incluir costos referenciales"
-          >
-            {!includePricesInPo
-              ? '✓ Modo Ágil: Solo Productos y Cantidades (Precio según DTE)'
-              : '💲 Incluyendo Costos Referenciales en OC'}
-          </button>
-        </div>
         <div className="flex items-center gap-2">
+          <Badge variant="outline" className="border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+            {!includePricesInPo ? 'OC Ágil (precios según DTE)' : 'OC con costos referenciales'}
+          </Badge>
           {duplicatePendingCount > 0 && (
             <Button
               type="button"
@@ -779,28 +773,47 @@ export default function ProcurementHubTab({ onReceiveFormalPo, onSwitchTab }: Pr
               variant="outline"
               onClick={handleCleanDuplicateReqs}
               disabled={busyPoActionId === 'dedup'}
-              className="h-8 rounded-xl text-xs font-bold gap-1.5 border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20"
+              className="h-9 rounded-xl text-xs font-bold gap-1.5 border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20"
             >
               <Trash2 size={13} /> Limpiar {duplicatePendingCount} duplicado(s)
             </Button>
           )}
+        </div>
+
+        <div className="flex items-center gap-2">
           <Button
             type="button"
             size="sm"
             onClick={openNewDirectPoModal}
-            className="h-8 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black gap-1.5 shadow-sm"
+            className="h-9 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black gap-1.5 shadow-sm"
           >
-            <Plus size={13} /> Nueva OC Directa
+            <Plus size={14} /> Nueva OC Directa
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => setShowSalaSheetModal(true)}
-            className="h-8 rounded-xl text-xs font-bold gap-1.5 border-indigo-500/40 text-indigo-700 dark:text-indigo-300"
-          >
-            <Store size={13} /> Abrir Hoja Sala de Ventas
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-9 rounded-xl text-xs font-bold gap-1.5"
+              >
+                <SlidersHorizontal size={13} /> Más opciones <ChevronDown size={13} />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64 rounded-xl p-1.5">
+              <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                Acciones y Preferencias de OC
+              </DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => setShowSalaSheetModal(true)} className="gap-2 text-xs font-semibold cursor-pointer rounded-lg">
+                <Store size={14} className="text-indigo-500" /> Abrir Hoja Sala de Ventas
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setIncludePricesInPo((v) => !v)} className="gap-2 text-xs font-semibold cursor-pointer rounded-lg">
+                <CheckCircle2 size={14} className={!includePricesInPo ? 'text-emerald-500' : 'text-amber-500'} />
+                {!includePricesInPo ? 'Cambiar a incluir costos en OC' : 'Cambiar a Modo Ágil (precio DTE)'}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
