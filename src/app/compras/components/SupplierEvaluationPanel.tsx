@@ -37,7 +37,7 @@ export default function SupplierEvaluationPanel() {
       const [purchasesRows, purchaseItemsRows, poRes] = await Promise.all([
         fetchAllSupabaseRows<any>('purchases', 'id, supplier_name, total, created_at, status'),
         fetchAllSupabaseRows<any>('purchase_items', 'purchase_id, sku, cost, quantity, subtotal, id', { pageSize: 1000, maxPages: 8 }),
-        supabase.from('purchase_order_items').select('discrepancy_flag, purchase_order_id').limit(1000),
+        supabase.from('purchase_order_items').select('discrepancy_flag, po_id').limit(1000),
       ]);
 
       const purchById = new Map<string, any>();

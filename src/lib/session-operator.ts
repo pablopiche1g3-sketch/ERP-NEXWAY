@@ -176,26 +176,44 @@ export async function fetchSystemAppUsers(): Promise<SystemUserOption[]> {
   };
 
   try {
-    // 1. Si estamos en el navegador, consultar endpoint de reconciliación /api/users/create (GET)
-    // que sincroniza auth.users con public.profiles automáticamente.
-    if (typeof window !== 'undefined') {
-      try {
-        const res = await fetch('/api/users/create', { method: 'GET', cache: 'no-store' });
-        if (res.ok) {
-          const json = await res.json();
-          if (Array.isArray(json?.users)) {
-            json.users.forEach((u: any) => registerUser(u));
-          }
-        }
-      } catch {
-        // Ignorar fallo de red y continuar con consulta directa a Supabase
-      }
-    }
-
-    // 2. Cargar directamente desde public.profiles (select('*') para evitar error de columna full_name)
+    // 1. Cargar directamente desde public.profiles (200 OK para todos los roles sin disparar 403)
     const { data: profs } = await supabase.from('profiles').select('*');
     if (Array.isArray(profs)) {
       profs.forEach((p: any) => registerUser(p));
+    }
+
+    // 2. Consultar endpoint administrativo /api/users/create (GET) SOLO si el usuario actual es Admin/Encargado
+    if (typeof window !== 'undefined') {
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        const meEmail = String(authData?.user?.email || '').toLowerCase().trim();
+        const myProfile = (Array.isArray(profs) ? profs : []).find(
+          (p: any) => String(p?.email || '').toLowerCase().trim() === meEmail
+        );
+        const myRole = String(myProfile?.role || '').toLowerCase().trim();
+        const isElevated = [
+          'admin',
+          'administrador',
+          'gerente',
+          'gerencia',
+          'encargado',
+          'supervisor',
+          'superadmin',
+          'super_admin',
+        ].includes(myRole);
+
+        if (isElevated) {
+          const res = await fetch('/api/users/create', { method: 'GET', cache: 'no-store' });
+          if (res.ok) {
+            const json = await res.json();
+            if (Array.isArray(json?.users)) {
+              json.users.forEach((u: any) => registerUser(u));
+            }
+          }
+        }
+      } catch {
+        // Ignorar fallo de red y continuar con perfiles ya cargados
+      }
     }
 
     // 3. Cargar desde system_config (app_users_registry y preassigned_roles)

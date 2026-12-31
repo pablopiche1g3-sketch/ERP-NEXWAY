@@ -113,7 +113,7 @@ export async function loadBmsCreditDueAlerts(): Promise<{
         .limit(250),
       supabase
         .from('purchases')
-        .select('id, document_number, order_id, supplier_name, total, payment_method, payment_status, credit_days, created_at, suppliers(name, credit_days)')
+        .select('id, document_number, order_id, supplier_name, total, payment_method, payment_status, credit_days, created_at, suppliers(name)')
         .order('created_at', { ascending: false })
         .limit(250),
       supabase

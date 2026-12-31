@@ -362,7 +362,7 @@ export default function InstitutionalModulePage() {
               type="button"
               size="sm"
               onClick={() => excelNewProjectRef.current?.click()}
-              className="h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black gap-1.5 hidden sm:inline-flex"
+              className="h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black gap-1.5 inline-flex"
             >
               <FileSpreadsheet size={14} /> Importar Excel OC
             </Button>

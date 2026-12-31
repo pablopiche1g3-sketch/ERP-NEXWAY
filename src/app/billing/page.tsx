@@ -2,7 +2,16 @@
 'use client';
 
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { 
+  ChevronDown,
   Search, 
   Plus, 
   Trash2, 
@@ -2401,7 +2410,7 @@ export default function BillingPage() {
 
   useEffect(() => {
     supabase
-      .from('sale_items')
+      .from('sales_items')
       .select('sale_id, sku')
       .limit(1500)
       .then(({ data }) => {
@@ -4079,6 +4088,12 @@ export default function BillingPage() {
       const salesData = Array.from(salesMapById.values()).sort(
         (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
       );
+      if (salesData.length > 0 && typeof window !== 'undefined') {
+        try {
+          const hasPayDetailsCol = Object.prototype.hasOwnProperty.call(salesData[0], 'payment_details');
+          window.sessionStorage.setItem('nexway_sales_has_payment_details_v1', hasPayDetailsCol ? '1' : '0');
+        } catch {}
+      }
       const customerById = new Map<string, any>();
       enrichedCustomers.forEach((c: any) => {
         if (c?.id) customerById.set(c.id, c);
@@ -4449,7 +4464,12 @@ export default function BillingPage() {
   }, []);
 
   useEffect(() => {
-    loadBillingData();
+    // Evitar múltiples disparos solapados al hidratar estación/sucursal y priorizar render inmediato en ?tab=cotizacion
+    const delayMs = activeTab === 'cotizacion' ? 650 : 120;
+    const timer = setTimeout(() => {
+      void loadBillingData();
+    }, delayMs);
+    return () => clearTimeout(timer);
   }, [activeBranchId, activeWarehouse?.id, userAssignedBranchId, restrictedWarehouseId, canSeeAllBranches]);
 
   const openAbonoModalForSale = (sale: any) => {
@@ -6301,6 +6321,15 @@ export default function BillingPage() {
       const saleHasCreditBalance =
         paymentMethod === 'Credito' || (paymentMethod === 'Mixto' && (parseFloat(splitAmounts.credit) || 0) > 0);
 
+      const includePaymentDetailsCol = (() => {
+        if (typeof window === 'undefined') return true;
+        try {
+          return window.sessionStorage.getItem('nexway_sales_has_payment_details_v1') !== '0';
+        } catch {
+          return true;
+        }
+      })();
+
       if (selectedPendingSaleId && !isPreFacturaOnly) {
         // Actualizar la Pre-Factura existente a Factura DTE formal
         const updatePayload: any = {
@@ -6310,7 +6339,7 @@ export default function BillingPage() {
           total: payableTarget,
           status: saleHasCreditBalance ? 'PENDIENTE' : 'ACTIVA',
           payment_method: paymentMethod,
-          payment_details: paymentDetails,
+          ...(includePaymentDetailsCol ? { payment_details: paymentDetails } : {}),
           customer_name: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
           seller_email: sanitizeVisibleEmail(selectedSellerEmail || user?.email) || null,
           station_name: activeStation?.name || null,
@@ -6325,6 +6354,7 @@ export default function BillingPage() {
           .single();
 
         if (updateErr && (updateErr.message?.includes('payment_details') || updateErr.code === 'PGRST204')) {
+          try { window.sessionStorage.setItem('nexway_sales_has_payment_details_v1', '0'); } catch {}
           delete updatePayload.payment_details;
           const retry = await supabase.from('sales').update(updatePayload).eq('id', selectedPendingSaleId).select().single();
           updatedSale = retry.data;
@@ -6345,7 +6375,7 @@ export default function BillingPage() {
           total: payableTarget,
           status: isPreFacturaOnly ? 'PENDIENTE_COBRO' : (saleHasCreditBalance ? 'PENDIENTE' : 'ACTIVA'),
           payment_method: paymentMethod,
-          payment_details: paymentDetails,
+          ...(includePaymentDetailsCol ? { payment_details: paymentDetails } : {}),
           customer_name: customerName || (docType === 'CF' ? 'Consumidor Final' : 'Cliente CCF'),
           seller_email: sanitizeVisibleEmail(selectedSellerEmail || user?.email) || null,
           station_name: activeStation?.name || null,
@@ -6359,6 +6389,7 @@ export default function BillingPage() {
           .single();
 
         if (saleErr && (saleErr.message?.includes('payment_details') || saleErr.code === 'PGRST204')) {
+          try { window.sessionStorage.setItem('nexway_sales_has_payment_details_v1', '0'); } catch {}
           delete insertPayload.payment_details;
           const retry = await supabase.from('sales').insert(insertPayload).select().single();
           newSale = retry.data;
@@ -6537,25 +6568,43 @@ export default function BillingPage() {
         }
 
         const stockUpdates = Array.from(stockUpdatesMap.values());
-        
-        try {
-          const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {
-            p_stock_updates: stockUpdates,
-            p_kardex_inserts: kardexInserts
-          });
-          if (rpcErr) throw rpcErr;
-        } catch (rpcFallbackErr) {
-          console.warn('RPC process_inventory_transaction fallback execution:', rpcFallbackErr);
-          for (const update of stockUpdates) {
-            await supabase.from('inventory_stock').upsert({
-              sku: update.sku,
-              warehouse_id: update.warehouse_id,
-              quantity: update.quantity
-            }, { onConflict: 'sku,warehouse_id' });
+        const canUseInvRpc = (() => {
+          if (typeof window === 'undefined') return true;
+          try {
+            return window.sessionStorage.getItem('nexway_rpc_inv_tx_v1') !== '0';
+          } catch {
+            return true;
           }
-          for (const kItem of kardexInserts) {
-            await supabase.from('kardex').insert(kItem);
+        })();
+
+        let rpcSucceeded = false;
+        if (canUseInvRpc) {
+          try {
+            const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {
+              p_stock_updates: stockUpdates,
+              p_kardex_inserts: kardexInserts
+            });
+            if (rpcErr) {
+              if (rpcErr.code === 'PGRST202' || String(rpcErr.message || '').includes('Could not find the function')) {
+                try { window.sessionStorage.setItem('nexway_rpc_inv_tx_v1', '0'); } catch {}
+              }
+              throw rpcErr;
+            }
+            rpcSucceeded = true;
+          } catch (rpcFallbackErr) {
+            console.warn('RPC process_inventory_transaction fallback execution:', rpcFallbackErr);
           }
+        }
+        if (!rpcSucceeded) {
+          await Promise.all([
+            ...stockUpdates.map((update) =>
+              supabase.from('inventory_stock').upsert(
+                { sku: update.sku, warehouse_id: update.warehouse_id, quantity: update.quantity },
+                { onConflict: 'sku,warehouse_id' }
+              )
+            ),
+            ...(kardexInserts.length > 0 ? [supabase.from('kardex').insert(kardexInserts)] : []),
+          ]);
         }
       }
 
@@ -7301,24 +7350,45 @@ export default function BillingPage() {
         }
         
         if (stockUpdates.length > 0) {
-          try {
-            const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {
-              p_stock_updates: stockUpdates,
-              p_kardex_inserts: kardexInserts
-            });
-            if (rpcErr) throw rpcErr;
-          } catch (rpcFallbackErr) {
-            console.warn('RPC process_inventory_transaction fallback execution (NC/ND):', rpcFallbackErr);
-            for (const update of stockUpdates) {
-              const { error: stockErr } = await supabase.from('inventory_stock').upsert({
-                sku: update.sku,
-                warehouse_id: update.warehouse_id,
-                quantity: update.quantity
-              }, { onConflict: 'sku,warehouse_id' });
-              if (stockErr) throw stockErr;
+          const canUseInvRpcNc = (() => {
+            if (typeof window === 'undefined') return true;
+            try {
+              return window.sessionStorage.getItem('nexway_rpc_inv_tx_v1') !== '0';
+            } catch {
+              return true;
             }
-            for (const kItem of kardexInserts) {
-              const { error: kardexErr } = await supabase.from('kardex').insert(kItem);
+          })();
+          let ncRpcOk = false;
+          if (canUseInvRpcNc) {
+            try {
+              const { error: rpcErr } = await supabase.rpc('process_inventory_transaction', {
+                p_stock_updates: stockUpdates,
+                p_kardex_inserts: kardexInserts
+              });
+              if (rpcErr) {
+                if (rpcErr.code === 'PGRST202' || String(rpcErr.message || '').includes('Could not find the function')) {
+                  try { window.sessionStorage.setItem('nexway_rpc_inv_tx_v1', '0'); } catch {}
+                }
+                throw rpcErr;
+              }
+              ncRpcOk = true;
+            } catch (rpcFallbackErr) {
+              console.warn('RPC process_inventory_transaction fallback execution (NC/ND):', rpcFallbackErr);
+            }
+          }
+          if (!ncRpcOk) {
+            const stockResults = await Promise.all(
+              stockUpdates.map((update) =>
+                supabase.from('inventory_stock').upsert(
+                  { sku: update.sku, warehouse_id: update.warehouse_id, quantity: update.quantity },
+                  { onConflict: 'sku,warehouse_id' }
+                )
+              )
+            );
+            const firstErr = stockResults.find((r) => r.error)?.error;
+            if (firstErr) throw firstErr;
+            if (kardexInserts.length > 0) {
+              const { error: kardexErr } = await supabase.from('kardex').insert(kardexInserts);
               if (kardexErr) console.warn('Kardex insert warning (NC/ND):', kardexErr);
             }
           }
@@ -8601,67 +8671,85 @@ export default function BillingPage() {
 
       <div className="w-full max-w-[1920px] mx-auto px-2 sm:px-4 md:px-6 print:hidden relative z-10">
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6 w-full">
-          <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap w-fit max-w-full justify-start gap-1">
-            {config?.['billing_facturacion'] !== false && isTabVisible('billing_facturacion') && (
-              <TabsTrigger data-tour-id="tab-pos" value="facturacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <ShoppingCart size={14} /> Venta
-              </TabsTrigger>
+          <div className="flex flex-wrap items-center gap-2">
+            <TabsList className="exec-glass-card p-1.5 h-auto rounded-full flex flex-wrap w-fit max-w-full justify-start gap-1">
+              {config?.['billing_facturacion'] !== false && isTabVisible('billing_facturacion') && (
+                <TabsTrigger data-tour-id="tab-pos" value="facturacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                  <ShoppingCart size={14} /> Venta
+                </TabsTrigger>
+              )}
+              {isTabVisible('cotizacion') && (
+                <TabsTrigger value="cotizacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                  <FileText size={14} /> Cotización
+                </TabsTrigger>
+              )}
+              {config?.['billing_historial'] !== false && isTabVisible('billing_historial') && (
+                <TabsTrigger data-tour-id="tab-history" value="historial" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                  <History size={14} /> Historial
+                </TabsTrigger>
+              )}
+              {config?.['billing_arqueo'] !== false && isTabVisible('billing_arqueo') && (
+                <TabsTrigger data-tour-id="tab-arqueo" value="arqueo" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                  <Calculator size={14} /> Arqueo / Cierre
+                </TabsTrigger>
+              )}
+              {config?.['billing_creditos'] !== false && isTabVisible('billing_creditos') && (
+                <TabsTrigger data-tour-id="tab-creditos" value="creditos" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                  <Wallet size={14} /> Créditos / Abonos
+                </TabsTrigger>
+              )}
+              {config?.['billing_ajustes'] !== false && isTabVisible('billing_ajustes') && (
+                <TabsTrigger value="ajustes_devoluciones" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
+                  <ArrowDownCircle size={14} /> Ajustes
+                </TabsTrigger>
+              )}
+            </TabsList>
+
+            {(isSubTabVisible('billing_conteo_rutinario') || isTabVisible('rutas_moto')) && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="exec-glass-card rounded-full px-3.5 h-9 font-bold text-xs flex items-center gap-1.5 shadow-sm"
+                  >
+                    <SlidersHorizontal size={13} />
+                    Más POS
+                    {motoLiveBadgeCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9.5px] font-black">
+                        {motoLiveBadgeCount}
+                      </span>
+                    )}
+                    <ChevronDown size={13} />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-60 rounded-xl p-1.5">
+                  <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                    Herramientas de Sala de Ventas
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  {isSubTabVisible('billing_conteo_rutinario') && (
+                    <DropdownMenuItem onClick={() => setIsRoutineCountOpen(true)} className="gap-2 text-xs font-semibold cursor-pointer rounded-lg">
+                      <ClipboardCheck size={14} className="text-emerald-600" /> Conteo Rutinario
+                    </DropdownMenuItem>
+                  )}
+                  {isTabVisible('rutas_moto') && (
+                    <DropdownMenuItem onClick={() => setIsMotoSyncOpen(true)} className="gap-2 text-xs font-semibold cursor-pointer rounded-lg justify-between">
+                      <span className="flex items-center gap-2">
+                        <Bike size={14} className="text-red-600" /> Rutas Motoristas
+                      </span>
+                      {motoLiveBadgeCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9.5px] font-black">
+                          {motoLiveBadgeCount}
+                        </span>
+                      )}
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
-            {config?.['billing_historial'] !== false && isTabVisible('billing_historial') && (
-              <TabsTrigger data-tour-id="tab-history" value="historial" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <History size={14} /> Historial
-              </TabsTrigger>
-            )}
-            {config?.['billing_ajustes'] !== false && isTabVisible('billing_ajustes') && (
-              <TabsTrigger value="ajustes_devoluciones" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <ArrowDownCircle size={14} /> Ajustes y Devoluciones
-              </TabsTrigger>
-            )}
-            {config?.['billing_arqueo'] !== false && isTabVisible('billing_arqueo') && (
-              <TabsTrigger data-tour-id="tab-arqueo" value="arqueo" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <Calculator size={14} /> Arqueo / Cierre
-              </TabsTrigger>
-            )}
-            {config?.['billing_creditos'] !== false && isTabVisible('billing_creditos') && (
-              <TabsTrigger data-tour-id="tab-creditos" value="creditos" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <Wallet size={14} /> Créditos / Abonos
-              </TabsTrigger>
-            )}
-            {isTabVisible('cotizacion') && (
-              <TabsTrigger value="cotizacion" className="rounded-full px-4 py-1.5 font-bold text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-sm transition-all flex items-center gap-1.5">
-                <FileText size={14} /> Cotización
-              </TabsTrigger>
-            )}
-            {isSubTabVisible('billing_conteo_rutinario') && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setIsRoutineCountOpen(true)}
-                className="rounded-full px-3.5 h-8 font-bold text-xs border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 flex items-center gap-1.5 ml-1"
-                title="Conteo rutinario de revisión en Sala de Ventas (conectado a Toma Física de Logística)"
-              >
-                <ClipboardCheck size={14} /> Conteo Rutinario
-              </Button>
-            )}
-            {isTabVisible('rutas_moto') && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setIsMotoSyncOpen(true)}
-                className="rounded-full px-3.5 h-8 font-bold text-xs border-red-500/40 text-red-700 dark:text-red-300 bg-red-500/10 hover:bg-red-500/20 flex items-center gap-1.5 ml-1"
-                title="Sincronización en vivo con Motociclistas y Motoristas: trayectoria, estado y diligencias"
-              >
-                <Bike size={14} /> Rutas Motoristas
-                {motoLiveBadgeCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-red-600 text-white text-[9.5px] font-black">
-                    {motoLiveBadgeCount}
-                  </span>
-                )}
-              </Button>
-            )}
-          </TabsList>
+          </div>
 
           {/* TAB VENTA (Responsive optimizado para Tablet y Desktop) */}
           <TabsContent value="facturacion" className="outline-none animate-in fade-in duration-300">

@@ -357,7 +357,7 @@ export function RoleOperationalAssistant({
             const [poRes, bodegaSheetItems] = await Promise.all([
               supabase
                 .from('purchase_orders')
-                .select('id, code, supplier_name, destination_warehouse, items, status, created_at')
+                .select('*')
                 .in('status', ['PENDIENTE', 'ENVIADA', 'APROBADA'])
                 .order('created_at', { ascending: false })
                 .limit(50),
@@ -368,7 +368,7 @@ export function RoleOperationalAssistant({
               next.pendingOrders = poRes.data.length;
               ordersFeed = poRes.data.slice(0, 5).map((po: any) => ({
                 id: String(po.id),
-                code: String(po.code || 'OC-PEND'),
+                code: String(po.code || po.po_number || po.order_number || `OC-${String(po.id || '').slice(0, 6).toUpperCase()}`),
                 supplier: String(po.supplier_name || 'Proveedor'),
                 destination: String(po.destination_warehouse || 'Bodega Central'),
                 itemsCount: Array.isArray(po.items) ? po.items.length : 0,

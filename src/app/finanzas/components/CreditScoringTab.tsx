@@ -30,15 +30,19 @@ export default function CreditScoringTab() {
     setLoading(true);
     try {
       const [salesRows, cfgRes, custRows] = await Promise.all([
-        fetchAllSupabaseRows<any>('sales', 'id, customer_id, customer_name, total, status, payment_method, credit_days, created_at'),
+        fetchAllSupabaseRows<any>('sales', 'id, customer_id, customer_name, total, status, payment_method, created_at'),
         supabase.from('system_config').select('value').eq('key', 'cxc_payments_registry').maybeSingle(),
-        fetchAllSupabaseRows<any>('customers', 'id, name, credit_limit'),
+        fetchAllSupabaseRows<any>('customers', 'id, name, credit_limit, credit_days'),
       ]);
 
       const cxcMap: Record<string, any[]> =
         cfgRes.data?.value && typeof cfgRes.data.value === 'object' ? (cfgRes.data.value as any) : {};
       const custLimitMap = new Map<string, number>();
-      custRows.forEach((c: any) => custLimitMap.set(c.id, Number(c.credit_limit || 0)));
+      const custCreditDaysMap = new Map<string, number>();
+      custRows.forEach((c: any) => {
+        custLimitMap.set(c.id, Number(c.credit_limit || 0));
+        custCreditDaysMap.set(c.id, Number(c.credit_days || 30));
+      });
 
       const creditSales = salesRows.filter((s: any) => {
         const pm = String(s.payment_method || '').toLowerCase();
@@ -69,7 +73,7 @@ export default function CreditScoringTab() {
           : 0;
         const balance = Math.max(0, total - abonos);
         const createdMs = new Date(s.created_at || nowMs).getTime();
-        const creditDays = Number(s.credit_days || 30);
+        const creditDays = Number(custCreditDaysMap.get(s.customer_id) || 30);
         const ageDays = Math.max(0, Math.floor((nowMs - createdMs) / 86400000));
         const isOverdue = balance > 0.01 && ageDays > creditDays;
 

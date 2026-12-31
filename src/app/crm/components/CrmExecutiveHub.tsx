@@ -38,6 +38,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { useToast } from '@/hooks/use-toast';
 import { fetchSystemAppUsers, type SystemUserOption } from '@/lib/session-operator';
 import {
@@ -103,6 +111,13 @@ export function CrmExecutiveHub() {
 
   useEffect(() => {
     void loadAll();
+    const onGlobalRefresh = () => {
+      void loadAll();
+    };
+    window.addEventListener('nexway:global-refresh', onGlobalRefresh);
+    return () => {
+      window.removeEventListener('nexway:global-refresh', onGlobalRefresh);
+    };
   }, [loadAll]);
 
   const handleConfirmReassign = async () => {
@@ -279,11 +294,86 @@ export function CrmExecutiveHub() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" className="h-9 rounded-xl text-xs font-bold gap-1.5">
+                <Download size={14} /> Exportar Reportes
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-60 rounded-xl">
+              <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                Exportar Excel (.xlsx)
+              </DropdownMenuLabel>
+              <DropdownMenuItem
+                onClick={() =>
+                  exportFlatTableToExcel(
+                    openQuotes.map((q) => ({
+                      Cotizacion: q.quote_number,
+                      Version: q.version_num,
+                      Cliente: q.customer_name,
+                      Vendedor: q.vendedor_nombre,
+                      Estado: q.estado_comercial,
+                      TotalUSD: q.total,
+                      DiasAbierta: q.days_open,
+                      HorasSinMovimiento: q.hours_idle,
+                      Estancada: q.is_stagnant ? 'SI' : 'NO',
+                      Vencida: q.is_expired ? 'SI' : 'NO',
+                    })),
+                    'Cotizaciones_Abiertas',
+                    'CRM_Cotizaciones_Abiertas'
+                  )
+                }
+              >
+                <FileSpreadsheet size={13} className="mr-2 text-emerald-600" /> Cotizaciones Abiertas (.xlsx)
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => exportFlatTableToExcel(sellersPerf, 'Vendedores', 'CRM_Vendedores')}>
+                <FileSpreadsheet size={13} className="mr-2 text-emerald-600" /> Rendimiento Vendedores (.xlsx)
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => exportFlatTableToExcel(retentionRows, 'Retencion_Riesgo', 'CRM_Retencion_Riesgo')}>
+                <FileSpreadsheet size={13} className="mr-2 text-emerald-600" /> Retención y Riesgo (.xlsx)
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => exportFlatTableToExcel(lossRows, 'Motivos_Perdida', 'CRM_Motivos_Perdida')}>
+                <FileSpreadsheet size={13} className="mr-2 text-emerald-600" /> Motivos de Pérdida (.xlsx)
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                Exportar CSV (.csv)
+              </DropdownMenuLabel>
+              <DropdownMenuItem
+                onClick={() =>
+                  exportFlatTableToCsv(
+                    openQuotes.map((q) => ({
+                      Cotizacion: q.quote_number,
+                      Version: q.version_num,
+                      Cliente: q.customer_name,
+                      Vendedor: q.vendedor_nombre,
+                      Estado: q.estado_comercial,
+                      TotalUSD: q.total,
+                      DiasAbierta: q.days_open,
+                      Estancada: q.is_stagnant ? 'SI' : 'NO',
+                    })),
+                    'CRM_Cotizaciones_Abiertas'
+                  )
+                }
+              >
+                <Download size={13} className="mr-2" /> Cotizaciones Abiertas (.csv)
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => exportFlatTableToCsv(sellersPerf, 'CRM_Vendedores')}>
+                <Download size={13} className="mr-2" /> Rendimiento Vendedores (.csv)
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => exportFlatTableToCsv(promosPerf, 'CRM_Promociones')}>
+                <Download size={13} className="mr-2" /> Desempeño Promociones (.csv)
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => exportFlatTableToCsv(retentionRows, 'CRM_Retencion_Riesgo')}>
+                <Download size={13} className="mr-2" /> Retención y Riesgo (.csv)
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => exportFlatTableToCsv(lossRows, 'CRM_Motivos_Perdida')}>
+                <Download size={13} className="mr-2" /> Motivos de Pérdida (.csv)
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Button variant="outline" size="sm" onClick={() => setIsConfigOpen(true)} className="h-9 rounded-xl text-xs font-bold gap-1.5">
             <Settings2 size={14} /> Promociones y Reglas ({promosList.filter((p) => p.activa).length})
-          </Button>
-          <Button variant="outline" size="sm" onClick={loadAll} className="h-9 rounded-xl text-xs font-bold gap-1.5">
-            <RefreshCw size={14} /> Actualizar
           </Button>
         </div>
       </div>
@@ -336,55 +426,6 @@ export function CrmExecutiveHub() {
             <CardDescription className="text-xs">
               Identifica cuellos de botella por vendedor y reasigna en 1 clic con trazabilidad en auditoría.
             </CardDescription>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-8 rounded-lg text-[11px] font-bold gap-1"
-              onClick={() =>
-                exportFlatTableToExcel(
-                  openQuotes.map((q) => ({
-                    Cotizacion: q.quote_number,
-                    Version: q.version_num,
-                    Cliente: q.customer_name,
-                    Vendedor: q.vendedor_nombre,
-                    Estado: q.estado_comercial,
-                    TotalUSD: q.total,
-                    DiasAbierta: q.days_open,
-                    HorasSinMovimiento: q.hours_idle,
-                    Estancada: q.is_stagnant ? 'SI' : 'NO',
-                    Vencida: q.is_expired ? 'SI' : 'NO',
-                  })),
-                  'Cotizaciones_Abiertas',
-                  'CRM_Cotizaciones_Abiertas'
-                )
-              }
-            >
-              <FileSpreadsheet size={12} className="text-emerald-600" /> .xlsx
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-8 rounded-lg text-[11px] font-bold gap-1"
-              onClick={() =>
-                exportFlatTableToCsv(
-                  openQuotes.map((q) => ({
-                    Cotizacion: q.quote_number,
-                    Version: q.version_num,
-                    Cliente: q.customer_name,
-                    Vendedor: q.vendedor_nombre,
-                    Estado: q.estado_comercial,
-                    TotalUSD: q.total,
-                    DiasAbierta: q.days_open,
-                    Estancada: q.is_stagnant ? 'SI' : 'NO',
-                  })),
-                  'CRM_Cotizaciones_Abiertas'
-                )
-              }
-            >
-              <Download size={12} /> .csv
-            </Button>
           </div>
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
@@ -464,14 +505,6 @@ export function CrmExecutiveHub() {
               </CardTitle>
               <CardDescription className="text-[11px]">Creadas vs. Facturadas, tasa de cierre y overrides PIN.</CardDescription>
             </div>
-            <div className="flex gap-1">
-              <Button size="sm" variant="outline" className="h-7 px-2 text-[10.5px]" onClick={() => exportFlatTableToExcel(sellersPerf, 'Vendedores', 'CRM_Vendedores')}>
-                .xlsx
-              </Button>
-              <Button size="sm" variant="outline" className="h-7 px-2 text-[10.5px]" onClick={() => exportFlatTableToCsv(sellersPerf, 'CRM_Vendedores')}>
-                .csv
-              </Button>
-            </div>
           </CardHeader>
           <CardContent className="p-0 overflow-x-auto">
             <Table>
@@ -513,9 +546,6 @@ export function CrmExecutiveHub() {
               </CardTitle>
               <CardDescription className="text-[11px]">Ventas cerradas vs. margen cedido.</CardDescription>
             </div>
-            <Button size="sm" variant="outline" className="h-7 px-2 text-[10.5px]" onClick={() => exportFlatTableToCsv(promosPerf, 'CRM_Promociones')}>
-              .csv
-            </Button>
           </CardHeader>
           <CardContent className="p-0 overflow-x-auto">
             <Table>
@@ -554,14 +584,6 @@ export function CrmExecutiveHub() {
             <CardDescription className="text-xs">
               Calculado con la frecuencia real de recompra de cada cliente, promesas de pago CXC y verificación previa de stock/mora antes de reactivar.
             </CardDescription>
-          </div>
-          <div className="flex gap-1.5">
-            <Button size="sm" variant="outline" className="h-8 rounded-lg text-[11px] font-bold gap-1" onClick={() => exportFlatTableToExcel(retentionRows, 'Retencion_Riesgo', 'CRM_Retencion_Riesgo')}>
-              <FileSpreadsheet size={12} className="text-emerald-600" /> .xlsx
-            </Button>
-            <Button size="sm" variant="outline" className="h-8 rounded-lg text-[11px] font-bold gap-1" onClick={() => exportFlatTableToCsv(retentionRows, 'CRM_Retencion_Riesgo')}>
-              <Download size={12} /> .csv
-            </Button>
           </div>
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
@@ -630,14 +652,6 @@ export function CrmExecutiveHub() {
           <div>
             <CardTitle className="text-sm font-black">4. Motivos de Pérdida ($ Perdido por Causa)</CardTitle>
             <CardDescription className="text-xs">Conecta directamente con decisiones de Compras (Sin Stock) y Precios.</CardDescription>
-          </div>
-          <div className="flex gap-1.5">
-            <Button size="sm" variant="outline" className="h-8 rounded-lg text-[11px] font-bold gap-1" onClick={() => exportFlatTableToExcel(lossRows, 'Motivos_Perdida', 'CRM_Motivos_Perdida')}>
-              <FileSpreadsheet size={12} className="text-emerald-600" /> .xlsx
-            </Button>
-            <Button size="sm" variant="outline" className="h-8 rounded-lg text-[11px] font-bold gap-1" onClick={() => exportFlatTableToCsv(lossRows, 'CRM_Motivos_Perdida')}>
-              <Download size={12} /> .csv
-            </Button>
           </div>
         </CardHeader>
         <CardContent className="p-4">

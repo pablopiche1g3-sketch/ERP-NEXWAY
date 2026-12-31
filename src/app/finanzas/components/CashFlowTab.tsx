@@ -32,9 +32,9 @@ export default function CashFlowTab() {
     setLoading(true);
     try {
       const [salesRows, purchasesRows, quedanRes, cfgRes, unifiedHr] = await Promise.all([
-        fetchAllSupabaseRows<any>('sales', 'id, total, status, payment_method, created_at, credit_days'),
+        fetchAllSupabaseRows<any>('sales', 'id, total, status, payment_method, created_at'),
         fetchAllSupabaseRows<any>('purchases', 'id, total, status, payment_status, payment_method, created_at, credit_days'),
-        supabase.from('quedan').select('total_amount, status, payment_date, created_at'),
+        supabase.from('quedan').select('total_amount, status, due_date, created_at'),
         supabase
           .from('system_config')
           .select('key, value')
@@ -140,7 +140,7 @@ export default function CashFlowTab() {
         .forEach((q: any) => {
           const amt = parseFloat(q.total_amount) || 0;
           if (amt <= 0) return;
-          const dueMs = new Date(q.payment_date || q.created_at || startOfToday).getTime();
+          const dueMs = new Date(q.due_date || q.created_at || startOfToday).getTime();
           const wk = Math.min(12, Math.max(0, Math.floor((dueMs - startOfToday) / weekMs)));
           // Quedan representa obligación de pago a proveedor (egreso futuro)
           outByWeek[wk] += amt;

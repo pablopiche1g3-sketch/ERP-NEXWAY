@@ -72,7 +72,7 @@ export default function HrExecutiveAnalyticsTab({
         const [salesRes, att, ov, goalsRes] = await Promise.all([
           supabase
             .from('sales')
-            .select('id, total, status, branch_id, created_at, seller_email, seller_name, cashier_email, created_by')
+            .select('id, total, status, branch_id, created_at, seller_email')
             .gte('created_at', startIso)
             .lt('created_at', endIso)
             .limit(2000),

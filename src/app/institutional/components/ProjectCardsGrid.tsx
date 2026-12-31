@@ -174,14 +174,6 @@ export default function ProjectCardsGrid({
           <Button
             type="button"
             size="sm"
-            onClick={onTriggerExcelImport}
-            className="h-9 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 shadow-sm"
-          >
-            <FileSpreadsheet size={14} /> Importar Excel OC
-          </Button>
-          <Button
-            type="button"
-            size="sm"
             onClick={onOpenNewProjectModal}
             className="h-9 rounded-xl text-xs font-black bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5 shadow-sm"
           >
