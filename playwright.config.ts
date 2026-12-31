@@ -1,4 +1,8 @@
+import dotenv from 'dotenv';
 import { defineConfig, devices } from '@playwright/test';
+
+dotenv.config({ path: '.env.local' });
+dotenv.config({ path: '.env' });
 
 const STUDIO_DEFAULT_URL =
   'https://studio--studio-8389574161-3faaf.us-central1.hosted.app';

@@ -1,9 +1,10 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
 import { buildSimulatedSupplierDte, type PendingDteEnvelope } from './helpers/dte-supplier-simulator';
 
-const AUTH_STATE_PATH = '/tmp/nexway-studio-autoparts-auth.json';
+const AUTH_STATE_PATH = path.join(os.tmpdir(), 'nexway-studio-autoparts-auth.json');
 const SUPABASE_URL = (process.env.QA_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://imbjkqhcoctzjfgaofnn.supabase.co').replace(/\/$/, '');
 const SUPABASE_ANON_KEY = process.env.QA_SUPABASE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 

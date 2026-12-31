@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test, expect, type BrowserContext, type Page, type Request, type Response } from '@playwright/test';
 
 interface ModuleAuditTarget {
@@ -31,7 +33,7 @@ interface FailedNetworkRequest {
   errorText: string;
 }
 
-const AUTH_STATE_PATH = '/tmp/nexway-studio-auth.json';
+const AUTH_STATE_PATH = path.join(os.tmpdir(), 'nexway-studio-auth.json');
 
 const ERP_MODULES: ModuleAuditTarget[] = [
   { name: 'Panel Principal', route: '/dashboard', maxExpectedLoadMs: 5000 },

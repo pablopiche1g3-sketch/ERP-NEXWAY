@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test, expect } from '@playwright/test';
 
 interface UxFinding {
@@ -11,7 +13,7 @@ interface UxFinding {
   recommendation: string;
 }
 
-const AUTH_STATE_PATH = '/tmp/nexway-studio-ux-auth.json';
+const AUTH_STATE_PATH = path.join(os.tmpdir(), 'nexway-studio-ux-auth.json');
 
 const MODULES = [
   { name: 'Panel Principal', route: '/dashboard' },

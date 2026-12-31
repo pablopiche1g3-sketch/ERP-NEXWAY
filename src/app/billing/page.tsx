@@ -4458,7 +4458,12 @@ export default function BillingPage() {
   }, []);
 
   useEffect(() => {
-    loadBillingData();
+    // Evitar múltiples disparos solapados al hidratar estación/sucursal y priorizar render inmediato en ?tab=cotizacion
+    const delayMs = activeTab === 'cotizacion' ? 650 : 120;
+    const timer = setTimeout(() => {
+      void loadBillingData();
+    }, delayMs);
+    return () => clearTimeout(timer);
   }, [activeBranchId, activeWarehouse?.id, userAssignedBranchId, restrictedWarehouseId, canSeeAllBranches]);
 
   const openAbonoModalForSale = (sale: any) => {

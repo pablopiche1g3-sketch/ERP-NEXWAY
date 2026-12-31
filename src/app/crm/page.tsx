@@ -770,10 +770,10 @@ export default function CRMPage() {
                       });
                       setIsOppModalOpen(true);
                     }}
-                    variant="link" 
-                    className="text-amber-400 hover:text-amber-300 text-[10px] p-0 h-auto self-start mt-3 font-bold"
+                    variant="outline" 
+                    className="h-9 min-h-[36px] px-3 mt-3 self-start rounded-lg text-xs font-bold border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
                   >
-                    Crear Campaña de Venta <ArrowRight size={10} className="ml-1" />
+                    Promocionar {prod.sku} <ArrowRight size={12} className="ml-1.5" />
                   </Button>
                 </div>
               ))}

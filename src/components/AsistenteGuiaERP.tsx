@@ -844,7 +844,7 @@ export function AsistenteGuiaERP() {
                 setOnlyZeroStockFilter(true);
                 setPriorityModalTab('criticos');
               }}
-              className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 min-h-[34px] rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                 outOfStockCount > 0
                   ? 'bg-red-600 hover:bg-red-700 border-red-500 text-white shadow-sm shadow-red-600/25'
                   : 'bg-white/60 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-muted-foreground hover:text-foreground'
@@ -862,7 +862,7 @@ export function AsistenteGuiaERP() {
                 setOnlyZeroStockFilter(false);
                 setPriorityModalTab('criticos');
               }}
-              className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 min-h-[34px] rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                 criticalCount > 0
                   ? 'bg-rose-500/12 border-rose-500/30 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300'
                   : 'bg-white/60 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-muted-foreground hover:text-foreground'
@@ -880,7 +880,7 @@ export function AsistenteGuiaERP() {
                 setPanelView('agenda');
                 setIsOpen(true);
               }}
-              className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 min-h-[34px] rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                 remindersCount > 0
                   ? 'bg-indigo-500/15 border-indigo-400/35 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300'
                   : 'bg-white/60 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-muted-foreground hover:text-foreground'
@@ -895,7 +895,7 @@ export function AsistenteGuiaERP() {
             <button
               type="button"
               onClick={() => router.push('/compras?tab=ordenes')}
-              className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 min-h-[34px] rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                 stats.pendingOrdersCount > 0
                   ? 'bg-amber-500/12 border-amber-500/30 hover:bg-amber-500/20 text-amber-600 dark:text-amber-300'
                   : 'bg-white/60 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-muted-foreground hover:text-foreground'
@@ -917,7 +917,7 @@ export function AsistenteGuiaERP() {
                     router.push('/logistica?tab=traslados');
                   }
                 }}
-                className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 min-h-[34px] rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                   totalTransfersActiveCount > 0
                     ? 'bg-sky-500/12 border-sky-500/35 hover:bg-sky-500/20 text-sky-600 dark:text-sky-300'
                     : 'bg-white/60 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-muted-foreground hover:text-foreground'
@@ -933,7 +933,7 @@ export function AsistenteGuiaERP() {
             <button
               type="button"
               onClick={() => setPriorityModalTab('estancados')}
-              className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 min-h-[34px] rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                 stagnantCount > 0
                   ? 'bg-indigo-500/12 border-indigo-400/30 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300'
                   : 'bg-white/60 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-muted-foreground hover:text-foreground'
@@ -949,7 +949,7 @@ export function AsistenteGuiaERP() {
               <button
                 type="button"
                 onClick={() => setIsOpen(true)}
-                className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 min-h-[34px] rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 ${
                   pendingNcAlerts.length > 0
                     ? 'bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300'
                     : 'bg-emerald-500/15 border-emerald-500/40 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300'
@@ -968,7 +968,7 @@ export function AsistenteGuiaERP() {
               <button
                 type="button"
                 onClick={() => setIsOpen(true)}
-                className="px-3 py-1 rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 bg-rose-500/12 border-rose-500/35 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300"
+                className="px-3 py-1.5 min-h-[34px] rounded-full border text-[11px] font-bold transition-all inline-flex items-center gap-1.5 bg-rose-500/12 border-rose-500/35 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300"
                 title="Facturas al crédito vencidas o por vencer (Clientes y Proveedores)"
               >
                 <DollarSign size={12} />
