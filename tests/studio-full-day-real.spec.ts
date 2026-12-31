@@ -251,18 +251,24 @@ async function ensureStationSelectedOnBilling(page: Page): Promise<void> {
 }
 
 async function dismissPostSaleDialogIfOpen(page: Page): Promise<string> {
-  await page.waitForTimeout(1_200);
-  const dialog = page.locator('[role="dialog"]').first();
-  if (!(await dialog.isVisible({ timeout: 3_000 }).catch(() => false))) return '';
+  // Esperar hasta 7s a que aparezca el diálogo "¡Venta Registrada Exitosamente!" (Hacienda Sandbox puede tardar 2-4s)
+  const successDialog = page.locator('[role="dialog"]').filter({ hasText: /Venta Registrada|NUEVA VENTA|DTE Emitido/i }).first();
+  const anyDialog = page.locator('[role="dialog"]').first();
+  const visibleSuccess = await successDialog.isVisible({ timeout: 7_000 }).catch(() => false);
+  const dialog = visibleSuccess ? successDialog : anyDialog;
+  if (!(await dialog.isVisible({ timeout: 1_500 }).catch(() => false))) return '';
   const txt = await dialog.innerText().catch(() => '');
   const corrMatch = txt.match(/(CF-\d{8}-\d+|CCF-\d{8}-\d+|DTE-\d{2}-[A-Z0-9-]+)/);
-  const newSaleBtn = dialog.getByRole('button', { name: /NUEVA VENTA|Cerrar/i }).first();
-  if (await newSaleBtn.isVisible({ timeout: 1_500 }).catch(() => false)) {
-    await newSaleBtn.click();
+  const newSaleBtn = dialog.getByRole('button', { name: /NUEVA VENTA|Cerrar|Close/i }).first();
+  if (await newSaleBtn.isVisible({ timeout: 2_000 }).catch(() => false)) {
+    await newSaleBtn.click({ force: true }).catch(() => {});
   } else {
     await page.keyboard.press('Escape').catch(() => {});
   }
-  await dialog.waitFor({ state: 'hidden', timeout: 3_000 }).catch(() => {});
+  await dialog.waitFor({ state: 'hidden', timeout: 4_000 }).catch(async () => {
+    await page.keyboard.press('Escape').catch(() => {});
+  });
+  await page.waitForTimeout(400);
   return corrMatch?.[1] || '';
 }
 
@@ -1122,6 +1128,21 @@ test.describe('Jornada Completa Real — Tienda de Repuestos (5 Empleados IA en 
         if (await autoRegBtn.isVisible({ timeout: 2_000 }).catch(() => false)) {
           await autoRegBtn.click();
           await elenaPage.waitForTimeout(1_600);
+        }
+
+        // Si falta Encargado de Ingreso (validación obligatoria), asignarlo antes de Guardar Borrador
+        const enteredByInput = elenaPage.locator('input[placeholder*="Buscar usuario"], input[placeholder*="Encargado"]').first();
+        if (await enteredByInput.isVisible({ timeout: 2_000 }).catch(() => false)) {
+          const curVal = await enteredByInput.inputValue().catch(() => '');
+          if (!curVal.trim()) {
+            await enteredByInput.fill('Andres');
+            await elenaPage.waitForTimeout(500);
+            const userOpt = elenaPage.locator('button').filter({ hasText: /Andres|andres@nexway/i }).first();
+            if (await userOpt.isVisible({ timeout: 1_500 }).catch(() => false)) {
+              await userOpt.click();
+              await elenaPage.waitForTimeout(300);
+            }
+          }
         }
 
         // Guardar Borrador real en public.purchases (respeta Regla de Rigor sin saltar PIN de OC)
