@@ -431,34 +431,30 @@ test.describe.serial('Oficina Virtual QA — 5 Empleados Virtuales con IA (Gemin
 
       // 1. Abrir modal "Cargar Cotización" para verificar cruce real con Carlos
       let sawCarlosQuote = false;
-      const loadQuoteBtn = page.getByRole('button', { name: /Cargar Cotizaci|Pre-Factura/i }).first();
+      const loadQuoteBtn = page.getByRole('button', { name: /Cargar Cotización/i }).first();
       if (await loadQuoteBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
         await loadQuoteBtn.click();
-        await page.waitForTimeout(900);
-        const modalText = await page.locator('[role="dialog"]').innerText().catch(() => '');
+        await page.waitForTimeout(1_000);
+        const dialog = page.locator('[role="dialog"]').first();
+        const modalText = await dialog.innerText().catch(() => '');
         sawCarlosQuote =
           modalText.includes(QA_AI_TAG) ||
           (Boolean(createdQuoteNumber) && modalText.includes(createdQuoteNumber));
         await page.keyboard.press('Escape').catch(() => {});
+        await dialog.waitFor({ state: 'hidden', timeout: 3_000 }).catch(() => {});
         await page.waitForTimeout(300);
       }
 
-      // 2. Probar botón "Pedir a Bodega" (directo o dentro de Más POS)
+      // 2. Probar botón "Pedir a Bodega"
       let askWarehouseWorked = false;
-      let askBtn = page.getByRole('button', { name: /Pedir a Bodega/i }).first();
-      if (!(await askBtn.isVisible({ timeout: 1_500 }).catch(() => false))) {
-        const morePos = page.getByRole('button', { name: /Más POS/i }).first();
-        if (await morePos.isVisible({ timeout: 1_500 }).catch(() => false)) {
-          await morePos.click();
-          await page.waitForTimeout(400);
-          askBtn = page.getByRole('menuitem', { name: /Pedir a Bodega/i }).first();
-        }
-      }
-      if (await askBtn.isVisible({ timeout: 2_000 }).catch(() => false)) {
+      const askBtn = page.getByRole('button', { name: /Pedir a Bodega/i }).first();
+      if (await askBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
         await askBtn.click();
-        await page.waitForTimeout(700);
-        askWarehouseWorked = await page.locator('[role="dialog"]').isVisible().catch(() => false);
+        await page.waitForTimeout(800);
+        const askDialog = page.locator('[role="dialog"]').first();
+        askWarehouseWorked = await askDialog.isVisible().catch(() => false);
         await page.keyboard.press('Escape').catch(() => {});
+        await askDialog.waitFor({ state: 'hidden', timeout: 3_000 }).catch(() => {});
         await page.waitForTimeout(300);
       }
 
@@ -523,7 +519,7 @@ test.describe.serial('Oficina Virtual QA — 5 Empleados Virtuales con IA (Gemin
         .isVisible({ timeout: 2_000 })
         .catch(() => false);
 
-      const trasladosTab = page.getByRole('button', { name: /Traslados/i }).first();
+      const trasladosTab = page.getByRole('tab', { name: /Traslados/i }).first();
       let openedTraslados = false;
       if (await trasladosTab.isVisible({ timeout: 2_500 }).catch(() => false)) {
         await trasladosTab.click();

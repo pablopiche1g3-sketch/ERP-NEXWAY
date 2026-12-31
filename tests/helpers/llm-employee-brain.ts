@@ -349,7 +349,7 @@ Reglas estrictas:
     const result = await Promise.race([
       model.generateContent(prompt),
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Gemini QA timeout (18s)')), 18_000)
+        setTimeout(() => reject(new Error('Gemini QA timeout (28s)')), 28_000)
       ),
     ]);
 

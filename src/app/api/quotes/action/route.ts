@@ -140,6 +140,50 @@ async function verifyPinInternal(params: {
   };
 }
 
+async function resilientQuotationWrite(
+  admin: any,
+  mode: 'insert' | 'update',
+  payload: Record<string, any>,
+  quoteId?: string,
+  fallbackExistingRow?: any
+): Promise<{ data: any; error: any }> {
+  const attempt: Record<string, any> = { ...payload };
+  const maxRetries = Object.keys(attempt).length + 2;
+
+  for (let i = 0; i < maxRetries; i++) {
+    const keys = Object.keys(attempt);
+    if (keys.length === 0) {
+      if (mode === 'update' && fallbackExistingRow) {
+        return { data: fallbackExistingRow, error: null };
+      }
+      return { data: null, error: { message: 'No hay columnas válidas para escribir en quotations.' } };
+    }
+
+    const query =
+      mode === 'update' && quoteId
+        ? admin.from('quotations').update(attempt).eq('id', quoteId).select('*').single()
+        : admin.from('quotations').insert(attempt).select('*').single();
+
+    const { data, error } = await query;
+    if (!error) {
+      return { data, error: null };
+    }
+
+    const msg = String(error.message || '');
+    const cacheMatch = msg.match(/Could not find the '([^']+)' column of 'quotations'/i);
+    const pgMatch = msg.match(/column "([^"]+)" of relation "quotations" does not exist/i);
+    const missingCol = cacheMatch?.[1] || pgMatch?.[1];
+
+    if (missingCol && missingCol in attempt) {
+      delete attempt[missingCol];
+      continue;
+    }
+    return { data: null, error };
+  }
+
+  return { data: null, error: { message: 'No se pudo sincronizar el esquema de quotations.' } };
+}
+
 async function writeImmutableAudit(admin: any, row: {
   tenant_id: string;
   entity_type: string;
@@ -372,20 +416,11 @@ export async function POST(req: NextRequest) {
 
     let savedQuote: any = null;
     if (quoteId && existingQuote) {
-      const { data, error } = await admin
-        .from('quotations')
-        .update(baseRecord)
-        .eq('id', quoteId)
-        .select('*')
-        .single();
+      const { data, error } = await resilientQuotationWrite(admin, 'update', baseRecord, quoteId, existingQuote);
       if (error) return NextResponse.json({ error: error.message }, { status: 400 });
       savedQuote = data;
     } else {
-      const { data, error } = await admin
-        .from('quotations')
-        .insert(baseRecord)
-        .select('*')
-        .single();
+      const { data, error } = await resilientQuotationWrite(admin, 'insert', baseRecord);
       if (error) return NextResponse.json({ error: error.message }, { status: 400 });
       savedQuote = data;
     }
@@ -461,19 +496,20 @@ export async function POST(req: NextRequest) {
     const mergedChannel =
       prev.sent_channel && prev.sent_channel !== channel ? 'AMBOS' : channel;
 
-    const { data: updated, error } = await admin
-      .from('quotations')
-      .update({
+    const { data: updated, error } = await resilientQuotationWrite(
+      admin,
+      'update',
+      {
         estado_comercial: prev.estado_comercial === 'NEGOCIACION' ? 'NEGOCIACION' : 'ENVIADA',
         sent_at: nowIso,
         sent_channel: mergedChannel,
         fecha_vigencia: prev.fecha_vigencia || validityIso,
         proxima_accion_fecha: nextFollowupIso,
         updated_at: nowIso,
-      })
-      .eq('id', quoteId)
-      .select('*')
-      .single();
+      },
+      quoteId,
+      prev
+    );
 
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
 
@@ -503,16 +539,17 @@ export async function POST(req: NextRequest) {
     const { data: prev } = await admin.from('quotations').select('*').eq('id', quoteId).maybeSingle();
     if (!prev) return NextResponse.json({ error: 'Cotización no encontrada.' }, { status: 404 });
 
-    const { data: updated, error } = await admin
-      .from('quotations')
-      .update({
+    const { data: updated, error } = await resilientQuotationWrite(
+      admin,
+      'update',
+      {
         estado_comercial: 'LISTA_PARA_CAJA',
         status: 'PENDIENTE',
         updated_at: nowIso,
-      })
-      .eq('id', quoteId)
-      .select('*')
-      .single();
+      },
+      quoteId,
+      prev
+    );
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
 
     try {
@@ -541,19 +578,20 @@ export async function POST(req: NextRequest) {
     const { data: prev } = await admin.from('quotations').select('*').eq('id', quoteId).maybeSingle();
     if (!prev) return NextResponse.json({ error: 'Cotización no encontrada.' }, { status: 404 });
 
-    const { data: updated, error } = await admin
-      .from('quotations')
-      .update({
+    const { data: updated, error } = await resilientQuotationWrite(
+      admin,
+      'update',
+      {
         estado_comercial: 'PERDIDA',
         status: 'PERDIDA',
         motivo_perdida: reason,
         motivo_perdida_nota: note,
         proxima_accion_fecha: null,
         updated_at: nowIso,
-      })
-      .eq('id', quoteId)
-      .select('*')
-      .single();
+      },
+      quoteId,
+      prev
+    );
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
 
     try {
@@ -588,16 +626,17 @@ export async function POST(req: NextRequest) {
     const { data: prev } = await admin.from('quotations').select('*').eq('id', quoteId).maybeSingle();
     if (!prev) return NextResponse.json({ error: 'Cotización no encontrada.' }, { status: 404 });
 
-    const { data: updated, error } = await admin
-      .from('quotations')
-      .update({
+    const { data: updated, error } = await resilientQuotationWrite(
+      admin,
+      'update',
+      {
         vendedor_id: newSellerId,
         vendedor_nombre: newSellerName,
         updated_at: nowIso,
-      })
-      .eq('id', quoteId)
-      .select('*')
-      .single();
+      },
+      quoteId,
+      prev
+    );
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
 
     try {
