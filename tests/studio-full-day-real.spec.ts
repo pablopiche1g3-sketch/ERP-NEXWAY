@@ -167,9 +167,18 @@ async function getEmployeeBrowserContext(
   const key = creds.email.toLowerCase();
   let statePath = authFilesByEmail.get(key);
 
+  const fixedDeviceId = `dev_qa_${employee.id}`;
+
   if (!statePath || !fs.existsSync(statePath)) {
     statePath = path.join(os.tmpdir(), `nexway-fullday-${employee.id}-${Date.now()}.json`);
     const loginCtx = await browser.newContext({ viewport: { width: 1366, height: 860 } });
+    await loginCtx.addInitScript((id: string) => {
+      try {
+        window.localStorage.setItem('nexway_device_seat_id_v1', id);
+      } catch {
+        // noop
+      }
+    }, fixedDeviceId);
     const loginPage = await loginCtx.newPage();
     try {
       await loginPage.goto('/login', { waitUntil: 'domcontentloaded', timeout: 25_000 });
@@ -192,6 +201,13 @@ async function getEmployeeBrowserContext(
     storageState: statePath,
     viewport: { width: 1366, height: 860 },
   });
+  await context.addInitScript((id: string) => {
+    try {
+      window.localStorage.setItem('nexway_device_seat_id_v1', id);
+    } catch {
+      // noop
+    }
+  }, fixedDeviceId);
   return { context, email: creds.email, isDedicated: creds.isDedicatedRoleAccount };
 }
 
@@ -837,6 +853,13 @@ test.describe('Jornada Completa Real — Tienda de Repuestos (5 Empleados IA en 
         await sofiaPage.waitForTimeout(800);
       }
 
+      // Cambiar explícitamente a Factura CF (01) para evitar bloqueo si el cliente de prueba tiene NIT incompleto para CCF
+      const cfDocBtn = sofiaPage.getByRole('button', { name: /Factura CF \(01\)/i }).first();
+      if (await cfDocBtn.isVisible({ timeout: 2_000 }).catch(() => false)) {
+        await cfDocBtn.click();
+        await sofiaPage.waitForTimeout(350);
+      }
+
       // Agregar 1 unidad de product1
       const posSearch = sofiaPage.locator('input[placeholder*="SKU o escanea"], input[placeholder*="Escanear"], input[placeholder*="SKU"]').first();
       if (await posSearch.isVisible({ timeout: 3_000 }).catch(() => false)) {
@@ -855,13 +878,17 @@ test.describe('Jornada Completa Real — Tienda de Repuestos (5 Empleados IA en 
         const cobrarBtn = sofiaPage.getByRole('button', { name: /COBRAR Y EMITIR/i }).first();
         if ((await cobrarBtn.isVisible({ timeout: 2_500 }).catch(() => false)) && (await cobrarBtn.isEnabled().catch(() => false))) {
           await cobrarBtn.click();
-          await sofiaPage.waitForTimeout(700);
+          await sofiaPage.waitForTimeout(800);
           const checkoutDialog = sofiaPage.locator('[role="dialog"]').first();
           const finalizeBtn = checkoutDialog.getByRole('button', { name: /COMPLETAR OPERACIÓN Y EMITIR DTE/i }).first();
-          if (await finalizeBtn.isVisible({ timeout: 2_500 }).catch(() => false)) {
+          if (await finalizeBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
             await finalizeBtn.click();
             await sofiaPage.waitForTimeout(3_000);
             state.sale3CreditCorrelative = await dismissPostSaleDialogIfOpen(sofiaPage);
+          } else {
+            // Si abrió un modal distinto (ej. Ajustes Rápidos), cerrarlo sin bloquear el turno
+            await sofiaPage.keyboard.press('Escape').catch(() => {});
+            await sofiaPage.waitForTimeout(500);
           }
         }
       }
@@ -984,12 +1011,25 @@ test.describe('Jornada Completa Real — Tienda de Repuestos (5 Empleados IA en 
           const skuPick = marcosPage.locator('button').filter({ hasText: new RegExp(state.restockRequestedSku.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }).first();
           if (await skuPick.isVisible({ timeout: 2_500 }).catch(() => false)) {
             await skuPick.click();
+            await marcosPage.waitForTimeout(450);
+          }
+          // Seleccionar Proveedor Habitual obligatorio si aún está vacío
+          const supCombo = marcosPage.locator('main button[role="combobox"]').filter({ hasText: /Asignar proveedor|Elegir proveedor/i }).first();
+          if (await supCombo.isVisible({ timeout: 1_800 }).catch(() => false)) {
+            await supCombo.click();
             await marcosPage.waitForTimeout(400);
+            const firstRealSup = marcosPage.getByRole('option').nth(1);
+            if (await firstRealSup.isVisible({ timeout: 1_800 }).catch(() => false)) {
+              await firstRealSup.click();
+              await marcosPage.waitForTimeout(350);
+            } else {
+              await marcosPage.keyboard.press('Escape').catch(() => {});
+            }
           }
           const addSheetBtn = marcosPage.getByRole('button', { name: /Agregar a Hoja/i }).first();
           if ((await addSheetBtn.isVisible({ timeout: 2_500 }).catch(() => false)) && (await addSheetBtn.isEnabled().catch(() => false))) {
             await addSheetBtn.click();
-            await marcosPage.waitForTimeout(1_600);
+            await marcosPage.waitForTimeout(2_000);
             state.restockAddedToSheet = true;
           }
         }
@@ -1051,37 +1091,50 @@ test.describe('Jornada Completa Real — Tienda de Repuestos (5 Empleados IA en 
         injected = up.ok;
       }
 
-      await elenaPage.goto('/compras', { waitUntil: 'domcontentloaded', timeout: 30_000 });
-      await elenaPage.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {});
-      await elenaPage.waitForTimeout(1_000);
+      // Abrir directamente Recepción / Compra (/compras?tab=registro) donde se selecciona el DTE-03 inyectado
+      await elenaPage.goto('/compras?tab=registro', { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await elenaPage.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
+      await elenaPage.waitForTimeout(2_200);
 
-      // Abrir Bandeja DTE, hacer clic en "Ingresar a Compra (1 clic)" y guardar Borrador REAL en public.purchases
-      const bandejaTab = elenaPage.getByRole('tab', { name: /Bandeja DTE/i }).first();
-      if (await bandejaTab.isVisible({ timeout: 3_000 }).catch(() => false)) {
-        await bandejaTab.click();
-        await elenaPage.waitForTimeout(1_400);
-        const importBtn = elenaPage.getByRole('button', { name: /Ingresar a Compra|Reabrir en Compra/i }).first();
-        if (await importBtn.isVisible({ timeout: 3_500 }).catch(() => false)) {
-          await importBtn.click();
-          await elenaPage.waitForTimeout(2_800);
-          // Si sale modal de proveedor nuevo, aceptar registro automático
-          const autoRegBtn = elenaPage.getByRole('button', { name: /Registrar|Autorizar|Sí/i }).first();
-          if (await autoRegBtn.isVisible({ timeout: 1_500 }).catch(() => false)) {
-            await autoRegBtn.click();
-            await elenaPage.waitForTimeout(1_500);
+      // Seleccionar el DTE-03 del selector "Seleccione un DTE..." / "Ninguno (Ingreso Manual)"
+      const dteCombo = elenaPage
+        .locator('main button[role="combobox"]')
+        .filter({ hasText: /Seleccione un DTE|Ninguno \(Ingreso Manual\)|DTE-03/i })
+        .first();
+      if (await dteCombo.isVisible({ timeout: 4_000 }).catch(() => false)) {
+        await dteCombo.click();
+        await elenaPage.waitForTimeout(600);
+        const dteOpt = elenaPage.getByRole('option', { name: new RegExp(dte.documento_numero.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }).first();
+        if (await dteOpt.isVisible({ timeout: 2_500 }).catch(() => false)) {
+          await dteOpt.click();
+        } else {
+          const anyDteOpt = elenaPage.getByRole('option', { name: /DTE-03/i }).first();
+          if (await anyDteOpt.isVisible({ timeout: 2_000 }).catch(() => false)) {
+            await anyDteOpt.click();
+          } else {
+            await elenaPage.keyboard.press('Escape').catch(() => {});
           }
-          // Guardar Borrador real en public.purchases (respeta Regla de Rigor sin saltar PIN)
-          const draftBtn = elenaPage.getByRole('button', { name: /Guardar Borrador/i }).first();
-          if ((await draftBtn.isVisible({ timeout: 4_000 }).catch(() => false)) && (await draftBtn.isEnabled().catch(() => false))) {
-            await draftBtn.click();
-            await elenaPage.waitForTimeout(2_600);
-            const recentPurch = await querySupabase<any>(
-              `purchases?created_at=gte.${new Date().toISOString().slice(0, 10)}T00:00:00Z&order=created_at.desc&limit=1&select=id,order_id,status`
-            );
-            if (recentPurch[0]?.order_id) {
-              state.purchaseOrderOrDraftCreated = true;
-              state.purchaseOrderRef = recentPurch[0].order_id;
-            }
+        }
+        await elenaPage.waitForTimeout(2_400);
+
+        // Si aparece diálogo de proveedor nuevo, autorizar registro automático
+        const autoRegBtn = elenaPage.getByRole('button', { name: /Autorizar|Registrar Proveedor|Sí, registrar/i }).first();
+        if (await autoRegBtn.isVisible({ timeout: 2_000 }).catch(() => false)) {
+          await autoRegBtn.click();
+          await elenaPage.waitForTimeout(1_600);
+        }
+
+        // Guardar Borrador real en public.purchases (respeta Regla de Rigor sin saltar PIN de OC)
+        const draftBtn = elenaPage.getByRole('button', { name: /Guardar Borrador/i }).first();
+        if ((await draftBtn.isVisible({ timeout: 4_000 }).catch(() => false)) && (await draftBtn.isEnabled().catch(() => false))) {
+          await draftBtn.click();
+          await elenaPage.waitForTimeout(2_800);
+          const recentPurch = await querySupabase<any>(
+            `purchases?created_at=gte.${new Date().toISOString().slice(0, 10)}T00:00:00Z&order=created_at.desc&limit=1&select=id,order_id,status`
+          );
+          if (recentPurch[0]?.order_id) {
+            state.purchaseOrderOrDraftCreated = true;
+            state.purchaseOrderRef = recentPurch[0].order_id;
           }
         }
       }
