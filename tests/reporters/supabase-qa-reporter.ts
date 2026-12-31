@@ -57,6 +57,9 @@ function loadDotEnvIfPresent(): Record<string, string> {
 function inferModuleAndRoute(test: TestCase): { module: string; route: string } {
   const haystack = `${test.location.file} ${test.parent?.title ?? ''} ${test.title}`.toLowerCase();
 
+  if (haystack.includes('/dashboard') || haystack.includes('panel principal')) {
+    return { module: 'Panel Principal', route: '/dashboard' };
+  }
   if (haystack.includes('/billing') || haystack.includes('pos') || haystack.includes('factur')) {
     return { module: 'Facturación y POS', route: '/billing' };
   }
@@ -66,11 +69,29 @@ function inferModuleAndRoute(test: TestCase): { module: string; route: string } 
   if (haystack.includes('/logistica') || haystack.includes('inventar') || haystack.includes('bodega')) {
     return { module: 'Logística e Inventario', route: '/logistica' };
   }
-  if (haystack.includes('/finanzas') || haystack.includes('contab') || haystack.includes('caja')) {
-    return { module: 'Finanzas y Contabilidad', route: '/finanzas' };
+  if (haystack.includes('/finanzas') || haystack.includes('tesorer') || haystack.includes('caja')) {
+    return { module: 'Finanzas y Tesorería', route: '/finanzas' };
+  }
+  if (haystack.includes('/accounting') || haystack.includes('contab')) {
+    return { module: 'Contabilidad', route: '/accounting' };
   }
   if (haystack.includes('/crm') || haystack.includes('cotiz') || haystack.includes('quote')) {
-    return { module: 'Ventas y Cotizaciones', route: '/crm' };
+    return { module: 'CRM y Cotizaciones', route: '/crm' };
+  }
+  if (haystack.includes('/directorio')) {
+    return { module: 'Directorio', route: '/directorio' };
+  }
+  if (haystack.includes('/rrhh') || haystack.includes('planilla') || haystack.includes('recursos humanos')) {
+    return { module: 'Recursos Humanos', route: '/rrhh' };
+  }
+  if (haystack.includes('/management') || haystack.includes('gerencia')) {
+    return { module: 'Gerencia y Dirección', route: '/management' };
+  }
+  if (haystack.includes('/institutional') || haystack.includes('institucional')) {
+    return { module: 'Institucional', route: '/institutional' };
+  }
+  if (haystack.includes('/superadmin')) {
+    return { module: 'Administración', route: '/superadmin' };
   }
   if (haystack.includes('/login') || haystack.includes('sesión') || haystack.includes('sesion') || haystack.includes('auth')) {
     return { module: 'Login y Seguridad', route: '/login' };
@@ -353,8 +374,35 @@ export default class SupabaseQaReporter implements Reporter {
       });
     }
 
+    // Collect structured advisory findings (mejoras de flujo, rendimiento, UX, red) emitted via test.info().annotations
+    let advisoryCount = 0;
+    for (const ann of test.annotations) {
+      if (ann.type !== 'qa-finding' || !ann.description) continue;
+      try {
+        const parsed = JSON.parse(ann.description) as Partial<FindingCandidate>;
+        const severity: QaSeverity =
+          parsed.severity === 'ALTA' || parsed.severity === 'MEDIA' || parsed.severity === 'BAJA'
+            ? parsed.severity
+            : 'MEDIA';
+        this.findings.push({
+          severity,
+          category: parsed.category || 'Mejora / Flujo',
+          module: parsed.module || module,
+          route: parsed.route || route,
+          title: (parsed.title || `Observación en ${module}`).slice(0, 180),
+          description: (parsed.description || '').slice(0, 700),
+          recommendation: (parsed.recommendation || buildRecommendation(route, parsed.description || '')).slice(0, 500),
+        });
+        advisoryCount += 1;
+      } catch {
+        // Ignore malformed annotation payloads
+      }
+    }
+
     const status: QaEventStatus = isPassed
-      ? 'passed'
+      ? advisoryCount > 0
+        ? 'warning'
+        : 'passed'
       : isSkipped
         ? 'warning'
         : 'failed';
