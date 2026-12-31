@@ -2401,7 +2401,7 @@ export default function BillingPage() {
 
   useEffect(() => {
     supabase
-      .from('sale_items')
+      .from('sales_items')
       .select('sale_id, sku')
       .limit(1500)
       .then(({ data }) => {

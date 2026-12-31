@@ -246,11 +246,16 @@ test.describe('NexWay ERP Studio — Auditoría Integral de Solo Lectura', () =>
           });
         }
 
-        // 2. Recorrer de forma segura hasta 6 pestañas visibles con presupuesto máximo de 15s
-        const tabs = page.locator('[role="tab"]:visible');
-        const tabCount = Math.min(await tabs.count(), 6);
+        // 2. Recorrer de forma segura hasta 6 pestañas principales del primer tablist visible
+        const primaryTabList = page.locator('[role="tablist"]:visible').first();
+        const hasTabList = (await primaryTabList.count()) > 0;
+        const tabs = primaryTabList.locator('[role="tab"]:visible');
+        const initialTabCount = hasTabList ? Math.min(await tabs.count(), 6) : 0;
         const tabLoopStart = Date.now();
-        for (let i = 0; i < tabCount; i++) {
+        for (let i = 0; i < initialTabCount; i++) {
+          const liveCount = await tabs.count();
+          if (i >= liveCount) break;
+
           if (Date.now() - tabLoopStart > 15_000) {
             recordFinding({
               severity: 'MEDIA',
@@ -258,16 +263,16 @@ test.describe('NexWay ERP Studio — Auditoría Integral de Solo Lectura', () =>
               module: mod.name,
               route: mod.route,
               title: `Navegación lenta entre pestañas en ${mod.name}`,
-              description: `La exploración de pestañas en ${mod.route} superó 15s al llegar a la pestaña #${i + 1} de ${tabCount}.`,
+              description: `La exploración de pestañas en ${mod.route} superó 15s al llegar a la pestaña #${i + 1} de ${initialTabCount}.`,
               recommendation: `Optimizar carga diferida (lazy load) de datos pesados al cambiar pestañas en ${mod.route}.`,
             });
             break;
           }
 
           const tab = tabs.nth(i);
-          const isDisabled = await tab.isDisabled().catch(() => true);
+          const isDisabled = await tab.isDisabled({ timeout: 2_000 }).catch(() => true);
           if (isDisabled) continue;
-          const label = ((await tab.innerText().catch(() => '')) || `Pestaña ${i + 1}`).trim();
+          const label = ((await tab.innerText({ timeout: 2_000 }).catch(() => '')) || `Pestaña ${i + 1}`).trim();
           const t0 = Date.now();
           let clickTimedOut = false;
           await tab.click({ timeout: 4_000 }).catch(() => {

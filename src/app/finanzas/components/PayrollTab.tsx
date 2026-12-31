@@ -154,7 +154,7 @@ export default function PayrollTab() {
         loadUnifiedHrEmployees().catch(() => []),
         loadHrOvertimeAndLeaves().catch(() => []),
         supabase.from('system_config').select('value').eq('key', 'payroll_hr_registry').maybeSingle(),
-        supabase.from('sales').select('id, total, status, created_at, seller_email, seller_name, cashier_email, created_by, user_id').order('created_at', { ascending: false }).limit(800),
+        supabase.from('sales').select('id, total, status, created_at, seller_email, cashier_email, created_by, user_id').order('created_at', { ascending: false }).limit(800),
       ]);
       setHrOvertimeLeaves(hrNovelties || []);
 
