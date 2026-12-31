@@ -362,8 +362,11 @@ test.describe('Jornada Completa Real — Tienda de Repuestos (5 Empleados IA en 
         };
       }
 
-      // Escoger cliente real con crédito autorizado
-      const bestCreditCust = custs.find((c: any) => Number(c.credit_limit || 0) >= 100) || custs[0];
+      // Escoger cliente real con crédito autorizado (preferir HERCTO LOPEZ por tener cupo limpio sin mora bloqueante)
+      const bestCreditCust =
+        custs.find((c: any) => String(c.name || '').toUpperCase().includes('HERCTO')) ||
+        custs.find((c: any) => Number(c.credit_limit || 0) >= 100) ||
+        custs[0];
       if (bestCreditCust) {
         state.creditCustomer = {
           id: bestCreditCust.id,
@@ -819,13 +822,19 @@ test.describe('Jornada Completa Real — Tienda de Repuestos (5 Empleados IA en 
       await sofiaPage.waitForTimeout(800);
       await ensureStationSelectedOnBilling(sofiaPage);
 
-      // Seleccionar cliente con crédito autorizado (Enter selecciona el primer match exacto del directorio)
+      // Esperar a que cargue catálogo de clientes y seleccionar cliente con crédito autorizado
+      await sofiaPage.waitForTimeout(1_400);
       const custInput = sofiaPage.locator('input[placeholder*="Cliente Consumidor Final"], input[placeholder*="NIT o NRC"]').first();
       if (await custInput.isVisible({ timeout: 3_000 }).catch(() => false)) {
         await custInput.fill(creditCust!.name);
-        await sofiaPage.waitForTimeout(600);
-        await custInput.press('Enter');
-        await sofiaPage.waitForTimeout(600);
+        await sofiaPage.waitForTimeout(900);
+        const matchBtn = sofiaPage.locator('button').filter({ hasText: /Enter ↵/i }).first();
+        if (await matchBtn.isVisible({ timeout: 1_500 }).catch(() => false)) {
+          await matchBtn.click();
+        } else {
+          await custInput.press('Enter');
+        }
+        await sofiaPage.waitForTimeout(800);
       }
 
       // Agregar 1 unidad de product1
@@ -837,21 +846,21 @@ test.describe('Jornada Completa Real — Tienda de Repuestos (5 Empleados IA en 
         await sofiaPage.waitForTimeout(900);
       }
 
-      // Elegir Crédito si está habilitado
-      const creditBtn = sofiaPage.getByRole('button', { name: /Crédito/i }).first();
-      if ((await creditBtn.isVisible({ timeout: 2_500 }).catch(() => false)) && (await creditBtn.isEnabled().catch(() => false))) {
+      // Elegir exactamente el método de pago "Crédito" (NO "Crédito Fiscal")
+      const creditBtn = sofiaPage.getByRole('button', { name: /^Crédito$/i }).first();
+      if ((await creditBtn.isVisible({ timeout: 3_000 }).catch(() => false)) && (await creditBtn.isEnabled().catch(() => false))) {
         await creditBtn.click();
-        await sofiaPage.waitForTimeout(300);
+        await sofiaPage.waitForTimeout(400);
 
         const cobrarBtn = sofiaPage.getByRole('button', { name: /COBRAR Y EMITIR/i }).first();
-        if ((await cobrarBtn.isVisible({ timeout: 2_000 }).catch(() => false)) && (await cobrarBtn.isEnabled().catch(() => false))) {
+        if ((await cobrarBtn.isVisible({ timeout: 2_500 }).catch(() => false)) && (await cobrarBtn.isEnabled().catch(() => false))) {
           await cobrarBtn.click();
           await sofiaPage.waitForTimeout(700);
           const checkoutDialog = sofiaPage.locator('[role="dialog"]').first();
           const finalizeBtn = checkoutDialog.getByRole('button', { name: /COMPLETAR OPERACIÓN Y EMITIR DTE/i }).first();
           if (await finalizeBtn.isVisible({ timeout: 2_500 }).catch(() => false)) {
             await finalizeBtn.click();
-            await sofiaPage.waitForTimeout(2_800);
+            await sofiaPage.waitForTimeout(3_000);
             state.sale3CreditCorrelative = await dismissPostSaleDialogIfOpen(sofiaPage);
           }
         }
@@ -864,25 +873,25 @@ test.describe('Jornada Completa Real — Tienda de Repuestos (5 Empleados IA en 
       }
 
       // Abrir pestaña Créditos / Abonos y COBRAR DEUDA REAL de un cliente pendiente ($1.50)
-      const creditsTab = sofiaPage.getByRole('tab', { name: /Créditos|Abonos/i }).first();
+      const creditsTab = sofiaPage.locator('[data-tour-id="tab-creditos"]').first();
       if (await creditsTab.isVisible({ timeout: 3_000 }).catch(() => false)) {
         await creditsTab.click();
-        await sofiaPage.waitForTimeout(1_400);
+        await sofiaPage.waitForTimeout(1_800);
         const abonarBtn = sofiaPage.getByRole('button', { name: /^Abonar$/i }).first();
-        if (await abonarBtn.isVisible({ timeout: 4_000 }).catch(() => false)) {
+        if (await abonarBtn.isVisible({ timeout: 5_000 }).catch(() => false)) {
           await abonarBtn.click();
-          await sofiaPage.waitForTimeout(900);
+          await sofiaPage.waitForTimeout(1_000);
           const abonoDialog = sofiaPage.locator('[role="dialog"]').first();
           if (await abonoDialog.isVisible({ timeout: 2_500 }).catch(() => false)) {
             state.abonoCustomerName = creditCust!.name;
             const fifoInput = abonoDialog.locator('input[placeholder*="Distribuir automático"], input[type="number"]').first();
             if (await fifoInput.isVisible({ timeout: 2_000 }).catch(() => false)) {
               await fifoInput.fill('1.50');
-              await sofiaPage.waitForTimeout(600);
+              await sofiaPage.waitForTimeout(700);
               const applyBtn = abonoDialog.getByRole('button', { name: /Aplicar Pago/i }).first();
               if ((await applyBtn.isVisible({ timeout: 2_500 }).catch(() => false)) && (await applyBtn.isEnabled().catch(() => false))) {
                 await applyBtn.click();
-                await sofiaPage.waitForTimeout(2_400);
+                await sofiaPage.waitForTimeout(2_600);
                 state.abonoRegistered = true;
                 state.abonoAmount = 1.5;
               }
@@ -894,25 +903,23 @@ test.describe('Jornada Completa Real — Tienda de Repuestos (5 Empleados IA en 
         }
       }
 
-      // Si Marcos despachó traslado, Sofía recepciona físicamente el producto en Sala de Venta desde Pedir a Bodega
-      if (state.transferDispatchedByMarcos) {
-        const ventaTab = sofiaPage.getByRole('tab', { name: /^Venta$/i }).first();
-        if (await ventaTab.isVisible({ timeout: 2_000 }).catch(() => false)) {
-          await ventaTab.click();
-          await sofiaPage.waitForTimeout(500);
+      // Recepcionar traslado DESPACHADO por Marcos desde Pedir a Bodega (verifica pendingIncomingTransfers)
+      const ventaTab = sofiaPage.locator('[data-tour-id="tab-pos"]').first();
+      if (await ventaTab.isVisible({ timeout: 2_000 }).catch(() => false)) {
+        await ventaTab.click();
+        await sofiaPage.waitForTimeout(700);
+      }
+      const askBtn = sofiaPage.getByRole('button', { name: /Pedir a Bodega/i }).first();
+      if (await askBtn.isVisible({ timeout: 2_500 }).catch(() => false)) {
+        await askBtn.click();
+        await sofiaPage.waitForTimeout(2_000);
+        const recBtn = sofiaPage.locator('[role="dialog"]').getByRole('button', { name: /Recepcionar/i }).first();
+        if (await recBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
+          await recBtn.click();
+          await sofiaPage.waitForTimeout(2_000);
+          state.transferReceivedBySofia = true;
         }
-        const askBtn = sofiaPage.getByRole('button', { name: /Pedir a Bodega/i }).first();
-        if (await askBtn.isVisible({ timeout: 2_000 }).catch(() => false)) {
-          await askBtn.click();
-          await sofiaPage.waitForTimeout(900);
-          const recBtn = sofiaPage.locator('[role="dialog"]').getByRole('button', { name: /Recepcionar/i }).first();
-          if (await recBtn.isVisible({ timeout: 2_000 }).catch(() => false)) {
-            await recBtn.click();
-            await sofiaPage.waitForTimeout(1_500);
-            state.transferReceivedBySofia = true;
-          }
-          await sofiaPage.keyboard.press('Escape').catch(() => {});
-        }
+        await sofiaPage.keyboard.press('Escape').catch(() => {});
       }
 
       emitStoreEvent({
@@ -1056,18 +1063,18 @@ test.describe('Jornada Completa Real — Tienda de Repuestos (5 Empleados IA en 
         const importBtn = elenaPage.getByRole('button', { name: /Ingresar a Compra|Reabrir en Compra/i }).first();
         if (await importBtn.isVisible({ timeout: 3_500 }).catch(() => false)) {
           await importBtn.click();
-          await elenaPage.waitForTimeout(1_800);
+          await elenaPage.waitForTimeout(2_800);
           // Si sale modal de proveedor nuevo, aceptar registro automático
           const autoRegBtn = elenaPage.getByRole('button', { name: /Registrar|Autorizar|Sí/i }).first();
           if (await autoRegBtn.isVisible({ timeout: 1_500 }).catch(() => false)) {
             await autoRegBtn.click();
-            await elenaPage.waitForTimeout(1_200);
+            await elenaPage.waitForTimeout(1_500);
           }
           // Guardar Borrador real en public.purchases (respeta Regla de Rigor sin saltar PIN)
           const draftBtn = elenaPage.getByRole('button', { name: /Guardar Borrador/i }).first();
-          if ((await draftBtn.isVisible({ timeout: 3_000 }).catch(() => false)) && (await draftBtn.isEnabled().catch(() => false))) {
+          if ((await draftBtn.isVisible({ timeout: 4_000 }).catch(() => false)) && (await draftBtn.isEnabled().catch(() => false))) {
             await draftBtn.click();
-            await elenaPage.waitForTimeout(2_200);
+            await elenaPage.waitForTimeout(2_600);
             const recentPurch = await querySupabase<any>(
               `purchases?created_at=gte.${new Date().toISOString().slice(0, 10)}T00:00:00Z&order=created_at.desc&limit=1&select=id,order_id,status`
             );
