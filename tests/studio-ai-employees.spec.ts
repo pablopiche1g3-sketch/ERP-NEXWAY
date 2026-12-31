@@ -104,7 +104,7 @@ function attachNetworkAndErrorListeners(page: Page): {
   const httpErrors: string[] = [];
   const pageErrors: string[] = [];
   page.on('pageerror', (e) => pageErrors.push(e.message));
-  page.on('response', (res) => {
+  page.on('response', async (res) => {
     const status = res.status();
     const url = res.url();
     if (
@@ -113,7 +113,8 @@ function attachNetworkAndErrorListeners(page: Page): {
       !url.includes('fonts.googleapis') &&
       (url.includes('supabase.co') || url.includes('/api/'))
     ) {
-      httpErrors.push(`${status} ${res.request().method()} ${url.slice(0, 140)}`);
+      const snippet = await res.text().then((t) => t.replace(/\s+/g, ' ').slice(0, 180)).catch(() => '');
+      httpErrors.push(`${status} ${res.request().method()} ${url.slice(0, 130)}${snippet ? ` -> ${snippet}` : ''}`);
     }
   });
   return { httpErrors, pageErrors };

@@ -292,7 +292,7 @@ export async function evaluateWithEmployeeLlm(
     return buildDeterministicFallback(employee, snapshot);
   }
 
-  const modelName = (process.env.QA_GEMINI_MODEL || 'gemini-2.5-flash').trim();
+  const modelName = (process.env.QA_GEMINI_MODEL || 'gemini-flash-latest').trim();
   const prompt = `
 ${employee.personaPrompt}
 
