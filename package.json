@@ -17,7 +17,8 @@
     "test:studio:live": "QA_SUPABASE_LIVE=1 QA_BRANCH=test E2E_BASE_URL=https://studio--studio-8389574161-3faaf.us-central1.hosted.app playwright test tests/studio-smoke.spec.ts",
     "test:studio:audit": "QA_SUPABASE_LIVE=1 QA_BRANCH=test E2E_BASE_URL=https://studio--studio-8389574161-3faaf.us-central1.hosted.app playwright test tests/studio-audit-readonly.spec.ts",
     "test:studio:ux": "QA_SUPABASE_LIVE=1 QA_BRANCH=test E2E_BASE_URL=https://studio--studio-8389574161-3faaf.us-central1.hosted.app playwright test tests/studio-ux-friction-audit.spec.ts",
-    "test:studio:day": "QA_SUPABASE_LIVE=1 QA_BRANCH=test E2E_BASE_URL=https://studio--studio-8389574161-3faaf.us-central1.hosted.app playwright test tests/studio-autoparts-day.spec.ts"
+    "test:studio:day": "QA_SUPABASE_LIVE=1 QA_BRANCH=test E2E_BASE_URL=https://studio--studio-8389574161-3faaf.us-central1.hosted.app playwright test tests/studio-autoparts-day.spec.ts",
+    "test:studio:ai-employees": "QA_SUPABASE_LIVE=1 QA_BRANCH=test E2E_BASE_URL=https://studio--studio-8389574161-3faaf.us-central1.hosted.app playwright test tests/studio-ai-employees.spec.ts"
   },
   "dependencies": {
     "@genkit-ai/google-genai": "^1.28.0",

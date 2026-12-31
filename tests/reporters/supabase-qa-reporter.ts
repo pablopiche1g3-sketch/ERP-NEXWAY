@@ -374,6 +374,47 @@ export default class SupabaseQaReporter implements Reporter {
       });
     }
 
+    // Collect live employee/custom events emitted via test.info().annotations ({ type: 'qa-event' })
+    const customEvents: Array<{
+      agent_name: QaAgentName;
+      module: string;
+      route: string;
+      action: string;
+      status: QaEventStatus;
+      duration_ms?: number;
+    }> = [];
+    for (const ann of test.annotations) {
+      if (ann.type !== 'qa-event' || !ann.description) continue;
+      try {
+        const parsed = JSON.parse(ann.description) as Partial<{
+          agent_name: QaAgentName;
+          module: string;
+          route: string;
+          action: string;
+          status: QaEventStatus;
+          duration_ms: number;
+        }>;
+        if (!parsed.action) continue;
+        customEvents.push({
+          agent_name: parsed.agent_name === 'auditor' ? 'auditor' : 'playwright',
+          module: parsed.module || module,
+          route: parsed.route || route,
+          action: String(parsed.action).slice(0, 320),
+          status:
+            parsed.status === 'info' ||
+            parsed.status === 'running' ||
+            parsed.status === 'passed' ||
+            parsed.status === 'warning' ||
+            parsed.status === 'failed'
+              ? parsed.status
+              : 'info',
+          duration_ms: parsed.duration_ms ?? result.duration,
+        });
+      } catch {
+        // Ignore malformed custom events
+      }
+    }
+
     // Collect structured advisory findings (mejoras de flujo, rendimiento, UX, red) emitted via test.info().annotations
     let advisoryCount = 0;
     for (const ann of test.annotations) {
@@ -414,6 +455,10 @@ export default class SupabaseQaReporter implements Reporter {
         : `Fallo detectado en: ${test.title}`;
 
     this.enqueue(async () => {
+      for (const ev of customEvents) {
+        await this.emitEvent(ev);
+      }
+
       await this.emitEvent({
         agent_name: 'playwright',
         module,
