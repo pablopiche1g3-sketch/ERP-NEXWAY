@@ -68,7 +68,7 @@ import { Label } from '@/components/ui/label';
 
 export default function PayrollTab() {
   const { toast } = useToast();
-  const { user } = useUser();
+  const { user, loading: authLoading } = useUser();
   const [loading, setLoading] = useState(true);
   const [subTab, setSubTab] = useState<'salaries' | 'loans' | 'bonuses' | 'history'>('salaries');
 
@@ -392,8 +392,9 @@ export default function PayrollTab() {
   };
 
   useEffect(() => {
+    if (authLoading) return;
     loadData();
-  }, []);
+  }, [authLoading, user?.id]);
 
   // Resumen automático de Horas Extras y Permisos sin Goce registrados en RRHH para el período activo
   const hrPeriodSummary = useMemo(() => {
@@ -1586,6 +1587,30 @@ export default function PayrollTab() {
                     </tr>
                   </thead>
                   <tbody>
+                    {employees.length === 0 && !loading && (
+                      <tr>
+                        <td colSpan={10} className="p-8 text-center">
+                          <div className="flex flex-col items-center gap-2 text-muted-foreground">
+                            <Users size={22} className="opacity-50" />
+                            <p className="text-xs font-bold text-foreground">
+                              No se cargaron colaboradores en esta vista.
+                            </p>
+                            <p className="text-[11px] max-w-md">
+                              Pulsa recargar para sincronizar los usuarios activos del ERP y expedientes de RRHH.
+                            </p>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => loadData()}
+                              className="mt-1 h-8 rounded-xl text-xs font-bold gap-1.5"
+                            >
+                              <RotateCcw size={13} /> Recargar colaboradores
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
                     {employees.map((emp, idx) => {
                       const base = Number(baseSalaries[emp.id] || 0);
                       const calc = calculatePayrollRow(emp.id, base);

@@ -10,7 +10,8 @@ import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/supabase/client';
 import { fetchSystemAppUsers, isPlatformOwnerHiddenEmail } from '@/lib/session-operator';
 import { useToast } from '@/hooks/use-toast';
-import { Landmark, Plus, Users, Loader2, CheckCircle2, UserCheck, Calendar } from 'lucide-react';
+import { loadPrintBranding, printHtmlDocument } from '@/lib/print-engine';
+import { Landmark, Plus, Users, Loader2, CheckCircle2, UserCheck, Calendar, Printer } from 'lucide-react';
 
 export default function AdvancesTab() {
   const { toast } = useToast();
@@ -78,6 +79,78 @@ export default function AdvancesTab() {
       toast({ variant: 'destructive', title: 'Error', description: e.message || 'No se pudo guardar el anticipo.' });
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handlePrintAdvanceVoucher = async (loan: any) => {
+    try {
+      const branding = await loadPrintBranding('payroll_slip');
+      const empLabel = loan.profiles?.email || 'Colaborador';
+      const totalNum = parseFloat(loan.amount) || 0;
+      const quotaNum = parseFloat(loan.installment_amount) || 0;
+      const balanceNum = parseFloat(loan.balance) || 0;
+      const createdStr = loan.created_at
+        ? new Date(loan.created_at).toLocaleString('es-SV')
+        : new Date().toLocaleString('es-SV');
+      const folio = `ANT-${String(loan.id || '').slice(0, 8).toUpperCase()}`;
+      const esc = (s: string) =>
+        String(s || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      const html = `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Comprobante de Anticipo ${esc(folio)}</title>
+  <style>
+    body { font-family: Arial, sans-serif; color: #0f172a; margin: 28px; font-size: 12px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1e293b; padding-bottom: 12px; margin-bottom: 18px; }
+    .company { font-size: 16px; font-weight: 800; }
+    .meta { text-align: right; font-size: 11px; color: #475569; }
+    .title { font-size: 15px; font-weight: 800; margin: 0 0 12px 0; text-transform: uppercase; letter-spacing: 0.4px; }
+    .grid { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
+    .grid th, .grid td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; }
+    .grid th { background: #f8fafc; font-size: 10px; text-transform: uppercase; color: #475569; width: 32%; }
+    .num { font-family: monospace; font-weight: 800; font-size: 13px; }
+    .note { border: 1px dashed #94a3b8; background: #f8fafc; padding: 10px 12px; border-radius: 6px; margin-bottom: 28px; font-size: 11px; }
+    .signs { display: flex; justify-content: space-between; gap: 36px; margin-top: 48px; }
+    .sign-box { flex: 1; text-align: center; border-top: 1px solid #334155; padding-top: 6px; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <div class="company">${esc(branding.companyName || 'Empresa')}</div>
+      <div style="font-size:11px;color:#475569;">${esc(branding.address || '')} ${branding.nit ? `· NIT: ${esc(branding.nit)}` : ''}</div>
+    </div>
+    <div class="meta">
+      <div><strong>COMPROBANTE DE ANTICIPO</strong></div>
+      <div>Folio: <strong>${esc(folio)}</strong></div>
+      <div>Fecha: ${esc(createdStr)}</div>
+    </div>
+  </div>
+  <h2 class="title">Constancia de Entrega de Anticipo / Adelanto de Sueldo</h2>
+  <table class="grid">
+    <tr><th>Colaborador</th><td>${esc(empLabel)}</td></tr>
+    <tr><th>Concepto / Motivo</th><td>${esc(loan.reason || 'Adelanto de salario')}</td></tr>
+    <tr><th>Monto del Adelanto</th><td class="num">$${totalNum.toFixed(2)}</td></tr>
+    <tr><th>Cuota Descuento Planilla</th><td class="num">$${quotaNum.toFixed(2)}</td></tr>
+    <tr><th>Saldo Pendiente Actual</th><td class="num">$${balanceNum.toFixed(2)}</td></tr>
+    <tr><th>Estado</th><td><strong>${balanceNum > 0 ? 'ACTIVO (En descuento)' : 'SALDADO / LIQUIDADO'}</strong></td></tr>
+  </table>
+  <div class="note">
+    El colaborador declara haber recibido a entera satisfacción el monto detallado arriba y autoriza su descuento automático en las cuotas acordadas de planilla conforme al Código de Trabajo vigente.
+  </div>
+  <div class="signs">
+    <div class="sign-box">Autorizado por Administración / Tesorería</div>
+    <div class="sign-box">Recibido Conforme · ${esc(empLabel)}<br/>DUI / Firma</div>
+  </div>
+</body>
+</html>`;
+      printHtmlDocument(html, `Comprobante_Anticipo_${folio}`);
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'No se pudo generar el comprobante de anticipo.' });
     }
   };
 
@@ -157,9 +230,81 @@ export default function AdvancesTab() {
           const balanceNum = parseFloat(loan.balance) || 0;
           const totalNum = parseFloat(loan.amount) || 0;
 
-          return (
+          const handlePrintAdvanceVoucher = async (loan: any) => {
+    try {
+      const branding = await loadPrintBranding('payroll_slip');
+      const empLabel = loan.profiles?.email || 'Colaborador';
+      const totalNum = parseFloat(loan.amount) || 0;
+      const quotaNum = parseFloat(loan.installment_amount) || 0;
+      const balanceNum = parseFloat(loan.balance) || 0;
+      const createdStr = loan.created_at
+        ? new Date(loan.created_at).toLocaleString('es-SV')
+        : new Date().toLocaleString('es-SV');
+      const folio = `ANT-${String(loan.id || '').slice(0, 8).toUpperCase()}`;
+      const esc = (s: string) =>
+        String(s || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      const html = `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Comprobante de Anticipo ${esc(folio)}</title>
+  <style>
+    body { font-family: Arial, sans-serif; color: #0f172a; margin: 28px; font-size: 12px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1e293b; padding-bottom: 12px; margin-bottom: 18px; }
+    .company { font-size: 16px; font-weight: 800; }
+    .meta { text-align: right; font-size: 11px; color: #475569; }
+    .title { font-size: 15px; font-weight: 800; margin: 0 0 12px 0; text-transform: uppercase; letter-spacing: 0.4px; }
+    .grid { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
+    .grid th, .grid td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; }
+    .grid th { background: #f8fafc; font-size: 10px; text-transform: uppercase; color: #475569; width: 32%; }
+    .num { font-family: monospace; font-weight: 800; font-size: 13px; }
+    .note { border: 1px dashed #94a3b8; background: #f8fafc; padding: 10px 12px; border-radius: 6px; margin-bottom: 28px; font-size: 11px; }
+    .signs { display: flex; justify-content: space-between; gap: 36px; margin-top: 48px; }
+    .sign-box { flex: 1; text-align: center; border-top: 1px solid #334155; padding-top: 6px; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <div class="company">${esc(branding.companyName || 'Empresa')}</div>
+      <div style="font-size:11px;color:#475569;">${esc(branding.address || '')} ${branding.nit ? `· NIT: ${esc(branding.nit)}` : ''}</div>
+    </div>
+    <div class="meta">
+      <div><strong>COMPROBANTE DE ANTICIPO</strong></div>
+      <div>Folio: <strong>${esc(folio)}</strong></div>
+      <div>Fecha: ${esc(createdStr)}</div>
+    </div>
+  </div>
+  <h2 class="title">Constancia de Entrega de Anticipo / Adelanto de Sueldo</h2>
+  <table class="grid">
+    <tr><th>Colaborador</th><td>${esc(empLabel)}</td></tr>
+    <tr><th>Concepto / Motivo</th><td>${esc(loan.reason || 'Adelanto de salario')}</td></tr>
+    <tr><th>Monto del Adelanto</th><td class="num">$${totalNum.toFixed(2)}</td></tr>
+    <tr><th>Cuota Descuento Planilla</th><td class="num">$${quotaNum.toFixed(2)}</td></tr>
+    <tr><th>Saldo Pendiente Actual</th><td class="num">$${balanceNum.toFixed(2)}</td></tr>
+    <tr><th>Estado</th><td><strong>${balanceNum > 0 ? 'ACTIVO (En descuento)' : 'SALDADO / LIQUIDADO'}</strong></td></tr>
+  </table>
+  <div class="note">
+    El colaborador declara haber recibido a entera satisfacción el monto detallado arriba y autoriza su descuento automático en las cuotas acordadas de planilla conforme al Código de Trabajo vigente.
+  </div>
+  <div class="signs">
+    <div class="sign-box">Autorizado por Administración / Tesorería</div>
+    <div class="sign-box">Recibido Conforme · ${esc(empLabel)}<br/>DUI / Firma</div>
+  </div>
+</body>
+</html>`;
+      printHtmlDocument(html, `Comprobante_Anticipo_${folio}`);
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'No se pudo generar el comprobante de anticipo.' });
+    }
+  };
+
+  return (
             <Card key={loan.id} className="border shadow-sm p-5 rounded-2xl bg-card">
-              <div className="flex justify-between items-start">
+              <div className="flex justify-between items-start gap-2">
                 <div>
                   <Badge className={`border-0 text-[9px] font-black uppercase mb-1 ${balanceNum > 0 ? 'bg-amber-500/10 text-amber-500' : 'bg-emerald-500/10 text-emerald-500'}`}>
                     {balanceNum > 0 ? 'Anticipo Activo' : 'Saldado / Liquidado'}
@@ -170,6 +315,16 @@ export default function AdvancesTab() {
                   </h4>
                   <p className="text-[11px] text-slate-400 mt-1">{loan.reason}</p>
                 </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handlePrintAdvanceVoucher(loan)}
+                  className="h-8 px-2.5 rounded-lg text-[11px] font-bold gap-1 shrink-0"
+                  title="Imprimir comprobante de anticipo"
+                >
+                  <Printer size={13} /> Imprimir
+                </Button>
               </div>
 
               <div className="mt-4 pt-3 border-t grid grid-cols-3 gap-2 text-center">

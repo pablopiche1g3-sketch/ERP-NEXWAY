@@ -7,6 +7,7 @@ import { useTenantPlan } from '@/contexts/TenantPlanContext';
 import { useToast } from '@/hooks/use-toast';
 import { ToastAction } from '@/components/ui/toast';
 import { getAuthHeadersClient } from '@/lib/mail/client-mail';
+import { isAdminEmail } from '@/lib/admin-emails';
 import {
   canUserSeeThread,
   createInboxThread,
@@ -172,6 +173,7 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
     const roleLower = String(role || '').toLowerCase().trim();
     const canCallAdminUsersApi =
       isAdmin ||
+      isAdminEmail(userEmail) ||
       ['admin', 'administrador', 'gerente', 'gerencia', 'encargado', 'supervisor', 'superadmin', 'super_admin'].includes(
         roleLower
       );

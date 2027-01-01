@@ -1,5 +1,6 @@
 import { supabase } from '@/supabase/client';
 import { hasPermission } from '@/supabase/use-user';
+import { isAdminEmail } from '@/lib/admin-emails';
 
 const PLATFORM_OWNER_HIDDEN_EMAILS = new Set(['pablopiche1g3@gmail.com']);
 
@@ -182,28 +183,66 @@ export async function fetchSystemAppUsers(): Promise<SystemUserOption[]> {
       profs.forEach((p: any) => registerUser(p));
     }
 
-    // 2. Consultar endpoint administrativo /api/users/create (GET) SOLO si el usuario actual es Admin/Encargado
+    // 2. Consultar endpoint administrativo /api/users/create (GET) para Admin/Encargado/Gerencia/RRHH
+    // Incluye isAdminEmail (admin-emails.ts), user_metadata.role, match por id/email y Bearer token para móvil.
     if (typeof window !== 'undefined') {
       try {
-        const { data: authData } = await supabase.auth.getUser();
-        const meEmail = String(authData?.user?.email || '').toLowerCase().trim();
+        const { data: sessionData } = await supabase.auth.getSession();
+        let authUser = sessionData?.session?.user || null;
+        const accessToken = sessionData?.session?.access_token || '';
+        if (!authUser) {
+          const { data: userData } = await supabase.auth.getUser();
+          authUser = userData?.user || null;
+        }
+        const meId = String(authUser?.id || '').trim();
+        const meEmail = String(authUser?.email || '').toLowerCase().trim();
         const myProfile = (Array.isArray(profs) ? profs : []).find(
-          (p: any) => String(p?.email || '').toLowerCase().trim() === meEmail
+          (p: any) =>
+            (meId && String(p?.id || '').trim() === meId) ||
+            (meEmail && String(p?.email || '').toLowerCase().trim() === meEmail)
         );
-        const myRole = String(myProfile?.role || '').toLowerCase().trim();
-        const isElevated = [
-          'admin',
-          'administrador',
-          'gerente',
-          'gerencia',
-          'encargado',
-          'supervisor',
-          'superadmin',
-          'super_admin',
+        const myRole = String(
+          myProfile?.role || authUser?.user_metadata?.role || authUser?.app_metadata?.role || ''
+        )
+          .toLowerCase()
+          .trim();
+
+        const isExplicitNonAdminRole = [
+          'cajero',
+          'bodeguero',
+          'vendedor',
+          'compras',
+          'motociclista',
+          'atencion_cliente',
         ].includes(myRole);
 
+        const isElevated =
+          (Boolean(meEmail) && isAdminEmail(meEmail)) ||
+          [
+            'admin',
+            'administrador',
+            'gerente',
+            'gerencia',
+            'encargado',
+            'supervisor',
+            'superadmin',
+            'super_admin',
+            'rrhh',
+            'contador',
+            'contabilidad',
+          ].includes(myRole) ||
+          (!isExplicitNonAdminRole && Boolean(authUser) && userMap.size === 0);
+
         if (isElevated) {
-          const res = await fetch('/api/users/create', { method: 'GET', cache: 'no-store' });
+          const reqHeaders: Record<string, string> = {};
+          if (accessToken) {
+            reqHeaders['Authorization'] = `Bearer ${accessToken}`;
+          }
+          const res = await fetch('/api/users/create', {
+            method: 'GET',
+            cache: 'no-store',
+            headers: reqHeaders,
+          });
           if (res.ok) {
             const json = await res.json();
             if (Array.isArray(json?.users)) {
