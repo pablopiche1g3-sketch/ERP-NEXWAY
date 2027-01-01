@@ -468,6 +468,48 @@ export default function CxcTab() {
     }
   };
 
+  const handlePrintAbonoHistoryItem = async (ab: any) => {
+    if (!historySale) return;
+    const refText = String(ab?.reference || '').trim();
+    const notesText = String(ab?.notes || '').trim();
+    const matched = receiptsLog.find(
+      (r) =>
+        (refText && (r.correlative === refText || r.reference === refText)) ||
+        (notesText && notesText.includes(r.correlative))
+    );
+    if (matched) {
+      await handlePrintTreasuryReceipt(matched);
+      return;
+    }
+    const amt = parseFloat(ab?.amount) || 0;
+    const saleTotal = Number(historySale?.total || 0);
+    const currentBal = Number(historySale?.saldoPendiente ?? Math.max(0, saleTotal - amt));
+    const fallbackReceipt: TreasuryReceiptRecord = {
+      id: String(ab?.id || `rec_${Date.now()}`),
+      correlative: refText && /^(REC|AB)-/i.test(refText) ? refText : `REC-AB-${String(ab?.id || '').slice(-6).toUpperCase() || Date.now().toString().slice(-6)}`,
+      type: 'CXC_RECIBO',
+      entityName: historySale?.customer || 'Cliente',
+      entityNit: historySale?.nit || undefined,
+      totalAmount: amt,
+      paymentMethod: ab?.payment_method || ab?.method || 'Efectivo',
+      reference: refText || '',
+      notes: notesText || `Abono aplicado a ${historySale?.correlative || 'documento CXC'}`,
+      authorizedBy: 'Tesorería / Caja',
+      createdAt: ab?.created_at || new Date().toISOString(),
+      appliedDocs: [
+        {
+          docId: String(historySale?.id || ''),
+          docLabel: historySale?.correlative || String(historySale?.id || ''),
+          previousBalance: Number((currentBal + amt).toFixed(2)),
+          appliedAmount: amt,
+          newBalance: Number(currentBal.toFixed(2)),
+          statusAfter: currentBal <= 0.01 ? 'PAGADO' : 'PARCIAL',
+        },
+      ],
+    };
+    await handlePrintTreasuryReceipt(fallbackReceipt);
+  };
+
   const handleSavePromise = async () => {
     if (!activeClientSummary) return;
     if (!promiseDateInput && !promiseNoteInput.trim()) {
@@ -2128,18 +2170,29 @@ export default function CxcTab() {
             ) : (
               <div className="space-y-2 max-h-64 overflow-y-auto">
                 {(paymentsMap[historySale?.id] || []).map((ab: any) => (
-                  <div key={ab.id} className="p-3 rounded-xl border border-border flex justify-between items-center bg-muted/30">
-                    <div>
+                  <div key={ab.id} className="p-3 rounded-xl border border-border flex justify-between items-center gap-3 bg-muted/30">
+                    <div className="min-w-0 flex-1">
                       <div className="font-bold text-xs text-emerald-600 dark:text-emerald-400">
-                        +${parseFloat(ab.amount).toFixed(2)} ({ab.payment_method})
+                        +${parseFloat(ab.amount).toFixed(2)} ({ab.payment_method || ab.method || 'Efectivo'})
                       </div>
-                      <div className="text-[10px] text-muted-foreground">
+                      <div className="text-[10px] text-muted-foreground break-words">
                         Ref: {ab.reference || 'N/A'} {ab.notes ? `— ${ab.notes}` : ''}
                       </div>
+                      <div className="text-[10px] text-muted-foreground font-mono mt-0.5">
+                        {new Date(ab.created_at).toLocaleDateString('es-SV')}
+                      </div>
                     </div>
-                    <div className="text-[10px] text-muted-foreground font-mono">
-                      {new Date(ab.created_at).toLocaleDateString('es-SV')}
-                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handlePrintAbonoHistoryItem(ab)}
+                      className="h-8 px-2.5 rounded-lg text-[11px] font-bold gap-1 shrink-0 border-indigo-500/35 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10"
+                      title="Imprimir comprobante de este abono"
+                    >
+                      <Printer size={13} />
+                      Imprimir
+                    </Button>
                   </div>
                 ))}
               </div>

@@ -321,6 +321,46 @@ export default function CxpTab() {
     }
   };
 
+  const handlePrintPagoHistoryItem = async (ab: any) => {
+    if (!historyPurchase) return;
+    const refText = String(ab?.reference || '').trim();
+    const notesText = String(ab?.notes || '').trim();
+    const matched = egresosLog.find(
+      (r) =>
+        (refText && (r.correlative === refText || r.reference === refText)) ||
+        (notesText && notesText.includes(r.correlative))
+    );
+    if (matched) {
+      await handlePrintEgresoReceipt(matched);
+      return;
+    }
+    const amt = parseFloat(ab?.amount) || 0;
+    const currentBal = Number(historyPurchase?.saldoPendiente ?? 0);
+    const fallbackReceipt: TreasuryReceiptRecord = {
+      id: String(ab?.id || `egr_${Date.now()}`),
+      correlative: refText && /^EGR-/i.test(refText) ? refText : `EGR-${String(ab?.id || '').slice(-6).toUpperCase() || Date.now().toString().slice(-6)}`,
+      type: 'CXP_EGRESO',
+      entityName: historyPurchase?.supplierName || historyPurchase?.supplier || 'Proveedor',
+      totalAmount: amt,
+      paymentMethod: ab?.payment_method || ab?.method || 'Transferencia',
+      reference: refText || '',
+      notes: notesText || `Pago aplicado a ${historyPurchase?.docLabel || 'documento CXP'}`,
+      authorizedBy: 'Tesorería / Finanzas',
+      createdAt: ab?.created_at || new Date().toISOString(),
+      appliedDocs: [
+        {
+          docId: String(historyPurchase?.id || ''),
+          docLabel: historyPurchase?.docLabel || String(historyPurchase?.id || ''),
+          previousBalance: Number((currentBal + amt).toFixed(2)),
+          appliedAmount: amt,
+          newBalance: Number(currentBal.toFixed(2)),
+          statusAfter: currentBal <= 0.01 ? 'PAGADO' : 'PARCIAL',
+        },
+      ],
+    };
+    await handlePrintEgresoReceipt(fallbackReceipt);
+  };
+
   const openBatchPaymentForIds = (ids: string[]) => {
     if (ids.length === 0) return;
     setSelectedBatchIds(ids);
@@ -1381,18 +1421,29 @@ export default function CxpTab() {
             ) : (
               <div className="space-y-2 max-h-64 overflow-y-auto">
                 {(paymentsMap[historyPurchase?.id] || []).map((ab: any) => (
-                  <div key={ab.id} className="p-3 rounded-xl border border-border flex justify-between items-center bg-muted/30">
-                    <div>
+                  <div key={ab.id} className="p-3 rounded-xl border border-border flex justify-between items-center gap-3 bg-muted/30">
+                    <div className="min-w-0 flex-1">
                       <div className="font-bold text-xs text-emerald-600 dark:text-emerald-400">
-                        -${parseFloat(ab.amount).toFixed(2)} ({ab.payment_method})
+                        -${parseFloat(ab.amount).toFixed(2)} ({ab.payment_method || ab.method || 'Transferencia'})
                       </div>
-                      <div className="text-[10px] text-muted-foreground">
+                      <div className="text-[10px] text-muted-foreground break-words">
                         Ref: {ab.reference || 'N/A'} {ab.notes ? `— ${ab.notes}` : ''}
                       </div>
+                      <div className="text-[10px] text-muted-foreground font-mono mt-0.5">
+                        {new Date(ab.created_at).toLocaleDateString('es-SV')}
+                      </div>
                     </div>
-                    <div className="text-[10px] text-muted-foreground font-mono">
-                      {new Date(ab.created_at).toLocaleDateString('es-SV')}
-                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handlePrintPagoHistoryItem(ab)}
+                      className="h-8 px-2.5 rounded-lg text-[11px] font-bold gap-1 shrink-0 border-amber-500/35 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10"
+                      title="Imprimir comprobante de egreso"
+                    >
+                      <Printer size={13} />
+                      Imprimir
+                    </Button>
                   </div>
                 ))}
               </div>
