@@ -138,6 +138,8 @@ export default function AttendanceAndOvertimeTab({ employees }: AttendanceAndOve
         employerPaidDays = isssCalc.employerPaidDays;
         isssSubsidyDays = isssCalc.isssSubsidyDays;
         employerCostUsd = isssCalc.employerCostUsd;
+        // Ajuste a descontar en planilla: 25% días 1-3 + 100% días 4+ que cubre directamente el ISSS
+        deductionUsd = Number(Math.max(0, daily * daysNum - employerCostUsd).toFixed(2));
       } else if (lvType === 'PERMISO_SIN_GOCE') {
         deductionUsd = Number((daily * daysNum).toFixed(2));
       } else {
@@ -228,7 +230,7 @@ export default function AttendanceAndOvertimeTab({ employees }: AttendanceAndOve
               <CalendarClock size={16} className="text-indigo-600" /> Horas Extras y Asuetos
             </CardTitle>
             <CardDescription className="text-xs">
-              Cálculo automático según recargos de ley: Diurna (2.0×), Nocturna (2.5×) y Asueto/Descanso (2.0×).
+              Cálculo automático según recargos de ley SV: Diurna (2.0×), Nocturna (2.5×), Descanso (+50% · 1.5×) y Asueto (2.0×).
             </CardDescription>
           </CardHeader>
           <CardContent className="p-4">
@@ -261,7 +263,8 @@ export default function AttendanceAndOvertimeTab({ employees }: AttendanceAndOve
                   >
                     <option value="DIURNA_2X">Diurna (+100% · 2.0×)</option>
                     <option value="NOCTURNA_2_5X">Nocturna (2.5×)</option>
-                    <option value="ASUETO_2X">Asueto / Descanso (2.0×)</option>
+                    <option value="DESCANSO_1_5X">Día de Descanso (+50% · 1.5× Art. 175 CT)</option>
+                    <option value="ASUETO_2X">Asueto Laborado (+100% · 2.0× Art. 192 CT)</option>
                   </select>
                 </div>
                 <div>

@@ -18,6 +18,7 @@ import {
 } from '@/lib/print-engine';
 import {
   buildLoanSchedule,
+  calculateElSalvadorEmployerCost,
   calculateElSalvadorStatutory,
   formatFriendlyDateEs,
   getNextQuincenaDate,
@@ -33,6 +34,7 @@ import {
   type PayrollRunRecord,
 } from '@/lib/payroll-helpers';
 import {
+  getActiveHrLegalParams,
   loadEditableHrLegalParams,
   loadUnifiedHrEmployees,
   loadHrOvertimeAndLeaves,
@@ -420,11 +422,37 @@ export default function PayrollTab() {
         deductionByEmp[r.employeeId] = Number(((deductionByEmp[r.employeeId] || 0) + ded).toFixed(2));
         totalDeductionUsd = Number((totalDeductionUsd + ded).toFixed(2));
         count += 1;
+      } else if (r.kind === 'LEAVE' && r.leaveType === 'INCAPACIDAD_ISSS') {
+        // Ajuste patronal en incapacidad ISSS: descontar porción cubierta por ISSS / 25% días 1-3
+        const rawDed = Number(r.deductionUsd || 0);
+        const computedDed =
+          rawDed > 0
+            ? rawDed
+            : (() => {
+                const baseMonthlyEmp = Number(baseSalaries[r.employeeId] || 0);
+                const daily = baseMonthlyEmp / 30;
+                const days = Math.max(1, Number(r.days || 1));
+                const empPaid = Number(r.employerCostUsd || 0);
+                return Math.max(0, Number((daily * days - empPaid).toFixed(2)));
+              })();
+        if (computedDed > 0) {
+          deductionByEmp[r.employeeId] = Number(((deductionByEmp[r.employeeId] || 0) + computedDed).toFixed(2));
+          totalDeductionUsd = Number((totalDeductionUsd + computedDed).toFixed(2));
+          count += 1;
+        }
       }
     });
 
     return { overtimeByEmp, deductionByEmp, totalOvertimeUsd, totalDeductionUsd, count };
-  }, [hrOvertimeLeaves, payrollPeriod, bonuses]);
+  }, [hrOvertimeLeaves, payrollPeriod, bonuses, baseSalaries]);
+
+  const planillaActiveCountForIncaf = useMemo(() => {
+    return employees.filter((emp) => {
+      const reg = employeeFiscalRegime[emp.id] || 'PLANILLA';
+      const base = Number(baseSalaries[emp.id] || 0);
+      return reg === 'PLANILLA' && base > 0;
+    }).length;
+  }, [employees, employeeFiscalRegime, baseSalaries]);
 
   // Cálculo por colaborador para la corrida actual (baseSalaries almacena salario base MENSUAL)
   const calculatePayrollRow = (empId: string, baseMonthly: number) => {
@@ -441,8 +469,32 @@ export default function PayrollTab() {
       payrollFrequency === 'QUINCENAL'
         ? Number((baseMonthly / 2).toFixed(2))
         : Number(baseMonthly.toFixed(2));
-    const grossTaxable = Math.max(0, periodBase + overtime);
-    const { isss, afp, renta } = calculateElSalvadorStatutory(grossTaxable, payrollFrequency);
+    // Comisiones/bonificaciones habituales en planilla forman parte del salario cotizable y gravable SV
+    const grossTaxable = Math.max(0, Number((periodBase + overtime + bonusTotal).toFixed(2)));
+    const fiscalRegime = employeeFiscalRegime[empId] || 'PLANILLA';
+
+    let isss = 0;
+    let afp = 0;
+    let renta = 0;
+    let employerIsss = 0;
+    let employerAfp = 0;
+    let employerIncaf = 0;
+
+    if (fiscalRegime === 'SUJETO_EXCLUIDO') {
+      // Sujeto Excluido (DTE-14 · Art. 156 CT): retención fija 10% ISR, sin ISSS/AFP ni cuotas patronales
+      renta = Number((grossTaxable * 0.1).toFixed(2));
+    } else {
+      const stat = calculateElSalvadorStatutory(grossTaxable, payrollFrequency);
+      isss = stat.isss;
+      afp = stat.afp;
+      renta = stat.renta;
+      const cfg = getActiveHrLegalParams();
+      const applyIncaf = planillaActiveCountForIncaf >= Number(cfg.incafMinEmployeesThreshold || 10);
+      const empCost = calculateElSalvadorEmployerCost(grossTaxable, payrollFrequency, applyIncaf);
+      employerIsss = empCost.isssEmployer;
+      employerAfp = empCost.afpEmployer;
+      employerIncaf = empCost.incafEmployer;
+    }
 
     // Buscar todos los préstamos activos del empleado
     const empLoans = loans.filter((l) => l.profile_id === empId && l.status === 'ACTIVO' && Number(l.balance) > 0);
@@ -451,10 +503,11 @@ export default function PayrollTab() {
       0
     );
 
-    const grossTotal = grossTaxable + bonusTotal;
+    const grossTotal = grossTaxable;
     const netPaid = Math.max(0, grossTotal - isss - afp - renta - loanDeduction - otherDeductions);
 
     return {
+      fiscalRegime,
       periodBase,
       overtime,
       autoOvertime,
@@ -463,6 +516,10 @@ export default function PayrollTab() {
       isss,
       afp,
       renta,
+      employerIsss,
+      employerAfp,
+      employerIncaf,
+      employerTotal: Number((employerIsss + employerAfp + employerIncaf).toFixed(2)),
       loanDeduction: Number(loanDeduction.toFixed(2)),
       bonusTotal: Number(bonusTotal.toFixed(2)),
       grossTotal: Number(grossTotal.toFixed(2)),
@@ -470,7 +527,7 @@ export default function PayrollTab() {
     };
   };
 
-  // Totales de la planilla actual
+  // Totales de la planilla actual (incluyendo aportes patronales de ley)
   const currentPayrollTotals = useMemo(() => {
     let gross = 0;
     let overtime = 0;
@@ -481,6 +538,9 @@ export default function PayrollTab() {
     let loansDed = 0;
     let otherDed = 0;
     let net = 0;
+    let employerIsss = 0;
+    let employerAfp = 0;
+    let employerIncaf = 0;
     let activeCount = 0;
 
     employees.forEach((emp) => {
@@ -497,9 +557,13 @@ export default function PayrollTab() {
         loansDed += calc.loanDeduction;
         otherDed += calc.otherDeductions;
         net += calc.netPaid;
+        employerIsss += calc.employerIsss;
+        employerAfp += calc.employerAfp;
+        employerIncaf += calc.employerIncaf;
       }
     });
 
+    const empTotal = Number((employerIsss + employerAfp + employerIncaf).toFixed(2));
     return {
       gross: Number(gross.toFixed(2)),
       overtime: Number(overtime.toFixed(2)),
@@ -511,8 +575,12 @@ export default function PayrollTab() {
       otherDeductions: Number(otherDed.toFixed(2)),
       net: Number(net.toFixed(2)),
       employeesCount: activeCount,
+      employerIsss: Number(employerIsss.toFixed(2)),
+      employerAfp: Number(employerAfp.toFixed(2)),
+      employerIncaf: Number(employerIncaf.toFixed(2)),
+      employerTotal: empTotal,
     };
-  }, [employees, baseSalaries, overtimeMap, otherDedMap, loans, bonuses, payrollFrequency, includeHrExtrasAuto, hrPeriodSummary]);
+  }, [employees, baseSalaries, overtimeMap, otherDedMap, loans, bonuses, payrollFrequency, includeHrExtrasAuto, hrPeriodSummary, employeeFiscalRegime, planillaActiveCountForIncaf]);
 
   const totalBaseSalary = employees.reduce((sum, e) => sum + (Number(baseSalaries[e.id]) || 0), 0);
   const totalActiveLoans = loans
@@ -696,7 +764,7 @@ export default function PayrollTab() {
         };
       });
 
-      // Asiento contable en partida doble (6103 vs 2105 + 1103 + 1102/1101)
+      // Asiento contable en partida doble (6103 Sueldos + 6104 Cuotas Patronales vs 2105 + 1103 + 1102/1101)
       let journalId: string | null = null;
       if (postToAccounting) {
         journalId = await postPayrollAccountingEntry({
@@ -709,6 +777,9 @@ export default function PayrollTab() {
           loansTotal: currentPayrollTotals.loans,
           otherDeductionsTotal: currentPayrollTotals.otherDeductions,
           netPaidTotal: currentPayrollTotals.net,
+          employerIsssTotal: currentPayrollTotals.employerIsss,
+          employerAfpTotal: currentPayrollTotals.employerAfp,
+          employerIncafTotal: currentPayrollTotals.employerIncaf,
         });
       }
 
