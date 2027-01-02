@@ -11,12 +11,14 @@ import {
   Clock,
   Gift,
   Loader2,
+  Shield,
   Users,
 } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ModeToggle } from '@/components/mode-toggle';
 import { ModuleManualButton } from '@/components/ModuleManualButton';
 import { supabase } from '@/supabase/client';
+import { useUser, hasPermission } from '@/supabase/use-user';
 import {
   HR_UPDATED_EVENT,
   loadEditableHrLegalParams,
@@ -41,6 +43,8 @@ const PayrollTab = dynamic(() => import('@/app/finanzas/components/PayrollTab'),
 });
 
 function RrhhContent() {
+  const { user, role, isAdmin, permissions, loading: authLoading } = useUser();
+  const canAccessRrhh = isAdmin || hasPermission(role, 'rrhh', permissions) || hasPermission(role, 'finanzas', permissions);
   const searchParams = useSearchParams();
   const queryTab = searchParams?.get('tab');
   const [activeTab, setActiveTab] = useState(queryTab || 'expedientes');
@@ -94,6 +98,7 @@ function RrhhContent() {
   }, []);
 
   useEffect(() => {
+    if (authLoading || !canAccessRrhh) return;
     void loadAll();
     const onUpd = () => {
       void loadAll();
@@ -104,12 +109,34 @@ function RrhhContent() {
       window.removeEventListener(HR_UPDATED_EVENT, onUpd);
       window.removeEventListener('nexway:global-refresh', onUpd);
     };
-  }, [loadAll]);
+  }, [loadAll, authLoading, canAccessRrhh, user?.id]);
 
   const activeCount = useMemo(
     () => employees.filter((e) => e.status === 'ACTIVO').length,
     [employees]
   );
+
+  if (authLoading) {
+    return (
+      <div className="p-10 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin text-emerald-500" /> Validando sesión y permisos de RRHH...
+      </div>
+    );
+  }
+
+  if (!canAccessRrhh) {
+    return (
+      <div className="flex-1 p-6 flex items-center justify-center">
+        <div className="exec-glass-shell max-w-md w-full rounded-3xl p-8 text-center space-y-2">
+          <Shield className="h-9 w-9 mx-auto text-rose-500/80" />
+          <h2 className="text-base font-black text-foreground">Acceso Restringido a RRHH y Planilla</h2>
+          <p className="text-xs text-muted-foreground">
+            Tu rol actual no tiene permisos para consultar expedientes salariales ni nómina. Solicita autorización a Gerencia.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 w-full space-y-4 p-3 sm:p-5 md:p-6 animate-in fade-in duration-200">

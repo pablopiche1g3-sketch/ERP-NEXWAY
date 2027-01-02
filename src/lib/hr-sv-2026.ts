@@ -545,7 +545,7 @@ export interface HrAttendanceRecord {
   createdAt: string;
 }
 
-export type HrOvertimeType = 'DIURNA_2X' | 'NOCTURNA_2_5X' | 'ASUETO_2X';
+export type HrOvertimeType = 'DIURNA_2X' | 'NOCTURNA_2_5X' | 'DESCANSO_1_5X' | 'ASUETO_2X';
 export type HrLeaveType = 'INCAPACIDAD_ISSS' | 'PERMISO_CON_GOCE' | 'PERMISO_SIN_GOCE' | 'VACACION_GOZADA';
 
 export interface HrOvertimeOrLeaveRecord {
@@ -594,10 +594,11 @@ export interface SeveranceSv2026Result {
 }
 
 /**
- * Horas extras y recargos de ley Código de Trabajo El Salvador (Art. 168, 169, 192):
- * - Diurna: 2.0× valor hora ordinaria
+ * Horas extras y recargos de ley Código de Trabajo El Salvador (Art. 168, 169, 175, 192):
+ * - Diurna: 2.0× valor hora ordinaria (+100%)
  * - Nocturna: 2.5× (hora ordinaria + 25% nocturnidad, luego +100%)
- * - Asueto / Descanso laborado: 2.0×
+ * - Día de descanso laborado: 1.5× (+50% recargo + día compensatorio, Art. 175 CT)
+ * - Asueto laborado: 2.0× (+100%, Art. 192 CT)
  */
 export function calculateOvertimeSv(
   monthlySalary: number,
@@ -607,7 +608,12 @@ export function calculateOvertimeSv(
   const safeSalary = Math.max(0, Number(monthlySalary) || 0);
   const safeHours = Math.max(0, Number(hours) || 0);
   const hourlyRate = safeSalary / 30 / 8;
-  const multiplier = type === 'NOCTURNA_2_5X' ? 2.5 : 2.0;
+  const multiplier =
+    type === 'NOCTURNA_2_5X'
+      ? 2.5
+      : type === 'DESCANSO_1_5X'
+      ? 1.5
+      : 2.0;
   const totalUsd = Number((hourlyRate * multiplier * safeHours).toFixed(2));
   return {
     hourlyRate: Number(hourlyRate.toFixed(4)),
@@ -719,11 +725,12 @@ export function calculateSeveranceSv2026(params: {
     ((fullAguinaldoScale * Math.min(365, daysSinceLastDec12)) / 365).toFixed(2)
   );
   const proportionalAguinaldoAmount = Number((dailySalary * proportionalAguinaldoDays).toFixed(2));
+  const aguinaldoCap = Number(cfg.aguinaldoIsrExemptCap ?? SV_2026_LEGAL_PARAMS.aguinaldoIsrExemptCap);
   const aguinaldoExemptAmount = Number(
-    Math.min(proportionalAguinaldoAmount, SV_2026_LEGAL_PARAMS.aguinaldoIsrExemptCap).toFixed(2)
+    Math.min(proportionalAguinaldoAmount, aguinaldoCap).toFixed(2)
   );
   const aguinaldoTaxableExcess = Number(
-    Math.max(0, proportionalAguinaldoAmount - SV_2026_LEGAL_PARAMS.aguinaldoIsrExemptCap).toFixed(2)
+    Math.max(0, proportionalAguinaldoAmount - aguinaldoCap).toFixed(2)
   );
 
   const grossTotal = Number(

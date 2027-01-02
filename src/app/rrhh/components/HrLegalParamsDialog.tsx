@@ -37,6 +37,11 @@ export default function HrLegalParamsDialog() {
   const [incafPct, setIncafPct] = useState(String(SV_2026_LEGAL_PARAMS.incafEmployerRate * 100));
   const [incafMinEmp, setIncafMinEmp] = useState(String(SV_2026_LEGAL_PARAMS.incafMinEmployeesThreshold));
   const [isrExempt, setIsrExempt] = useState(String(SV_2026_LEGAL_PARAMS.isrMonthlyExemptThreshold));
+  const [isrT2Max, setIsrT2Max] = useState(String(SV_2026_LEGAL_PARAMS.isrTramo2MaxMonthly ?? 895.24));
+  const [isrT2Fixed, setIsrT2Fixed] = useState(String(SV_2026_LEGAL_PARAMS.isrTramo2FixedMonthly ?? 17.67));
+  const [isrT3Max, setIsrT3Max] = useState(String(SV_2026_LEGAL_PARAMS.isrTramo3MaxMonthly ?? 2038.1));
+  const [isrT3Fixed, setIsrT3Fixed] = useState(String(SV_2026_LEGAL_PARAMS.isrTramo3FixedMonthly ?? 60.0));
+  const [isrT4Fixed, setIsrT4Fixed] = useState(String(SV_2026_LEGAL_PARAMS.isrTramo4FixedMonthly ?? 288.57));
   const [aguinaldoCap, setAguinaldoCap] = useState(String(SV_2026_LEGAL_PARAMS.aguinaldoIsrExemptCap));
 
   useEffect(() => {
@@ -54,6 +59,11 @@ export default function HrLegalParamsDialog() {
         setIncafPct(String(Number(((p.incafEmployerRate ?? 0.01) * 100).toFixed(4))));
         setIncafMinEmp(String(p.incafMinEmployeesThreshold ?? 10));
         setIsrExempt(String(p.isrMonthlyExemptThreshold ?? 550));
+        setIsrT2Max(String(p.isrTramo2MaxMonthly ?? 895.24));
+        setIsrT2Fixed(String(p.isrTramo2FixedMonthly ?? 17.67));
+        setIsrT3Max(String(p.isrTramo3MaxMonthly ?? 2038.1));
+        setIsrT3Fixed(String(p.isrTramo3FixedMonthly ?? 60.0));
+        setIsrT4Fixed(String(p.isrTramo4FixedMonthly ?? 288.57));
         setAguinaldoCap(String(p.aguinaldoIsrExemptCap ?? 1500));
       })
       .finally(() => setLoading(false));
@@ -70,6 +80,11 @@ export default function HrLegalParamsDialog() {
     setIncafPct('1');
     setIncafMinEmp('10');
     setIsrExempt('550');
+    setIsrT2Max('895.24');
+    setIsrT2Fixed('17.67');
+    setIsrT3Max('2038.1');
+    setIsrT3Fixed('60');
+    setIsrT4Fixed('288.57');
     setAguinaldoCap('1500');
   };
 
@@ -106,6 +121,11 @@ export default function HrLegalParamsDialog() {
         incafEmployerRate: Math.max(0, (Number(incafPct) || 1) / 100),
         incafMinEmployeesThreshold: Math.max(1, Math.round(Number(incafMinEmp) || 10)),
         isrMonthlyExemptThreshold: Math.max(0, Number(isrExempt) || 550),
+        isrTramo2MaxMonthly: Math.max(0, Number(isrT2Max) || 895.24),
+        isrTramo2FixedMonthly: Math.max(0, Number(isrT2Fixed) || 0),
+        isrTramo3MaxMonthly: Math.max(0, Number(isrT3Max) || 2038.1),
+        isrTramo3FixedMonthly: Math.max(0, Number(isrT3Fixed) || 0),
+        isrTramo4FixedMonthly: Math.max(0, Number(isrT4Fixed) || 0),
         aguinaldoIsrExemptCap: Math.max(0, Number(aguinaldoCap) || 1500),
       };
 
@@ -193,6 +213,36 @@ export default function HrLegalParamsDialog() {
             <div className="space-y-1 sm:col-span-2">
               <Label className="text-[11px] font-bold">Tope Exento de ISR en Aguinaldo ($)</Label>
               <Input type="number" step="1" value={aguinaldoCap} onChange={(e) => setAguinaldoCap(e.target.value)} className="h-9 font-mono" />
+            </div>
+            <div className="sm:col-span-2 pt-2 mt-1 border-t border-border">
+              <p className="text-[11px] font-black text-foreground uppercase tracking-wide">
+                Tramos Mensuales ISR (Tabla MH El Salvador · Quincenal = ÷2)
+              </p>
+              <p className="text-[10px] text-muted-foreground mb-2">
+                Valida cuotas fijas y límites de cada tramo con tu contador conforme al decreto MH vigente.
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="space-y-1">
+                  <Label className="text-[10px] font-bold">T2 Hasta ($)</Label>
+                  <Input type="number" step="0.01" value={isrT2Max} onChange={(e) => setIsrT2Max(e.target.value)} className="h-8 font-mono text-xs" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[10px] font-bold">T2 Cuota Fija</Label>
+                  <Input type="number" step="0.01" value={isrT2Fixed} onChange={(e) => setIsrT2Fixed(e.target.value)} className="h-8 font-mono text-xs" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[10px] font-bold">T3 Hasta ($)</Label>
+                  <Input type="number" step="0.01" value={isrT3Max} onChange={(e) => setIsrT3Max(e.target.value)} className="h-8 font-mono text-xs" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[10px] font-bold">T3 Cuota Fija</Label>
+                  <Input type="number" step="0.01" value={isrT3Fixed} onChange={(e) => setIsrT3Fixed(e.target.value)} className="h-8 font-mono text-xs" />
+                </div>
+                <div className="space-y-1 col-span-2 sm:col-span-1">
+                  <Label className="text-[10px] font-bold">T4 Cuota Fija</Label>
+                  <Input type="number" step="0.01" value={isrT4Fixed} onChange={(e) => setIsrT4Fixed(e.target.value)} className="h-8 font-mono text-xs" />
+                </div>
+              </div>
             </div>
           </div>
         )}

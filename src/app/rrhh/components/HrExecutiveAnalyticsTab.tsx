@@ -27,6 +27,7 @@ import {
 import { supabase } from '@/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import {
+  getActiveHrLegalParams,
   SV_2026_LEGAL_PARAMS,
   calculateAguinaldo2026,
   calculateSv2026FullCost,
@@ -126,7 +127,7 @@ export default function HrExecutiveAnalyticsTab({
   const applyIncaf = useMemo(
     () =>
       activeEmployees.filter((e) => e.fiscalRegime === 'PLANILLA').length >=
-      SV_2026_LEGAL_PARAMS.incafMinEmployeesThreshold,
+      Number(getActiveHrLegalParams().incafMinEmployeesThreshold ?? SV_2026_LEGAL_PARAMS.incafMinEmployeesThreshold),
     [activeEmployees]
   );
 

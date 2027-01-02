@@ -28,6 +28,14 @@ export interface HrLegalParamsConfig {
   incafEmployerRate: number;
   incafMinEmployeesThreshold: number;
   isrMonthlyExemptThreshold: number;
+  isrTramo2MaxMonthly?: number;
+  isrTramo2Rate?: number;
+  isrTramo2FixedMonthly?: number;
+  isrTramo3MaxMonthly?: number;
+  isrTramo3Rate?: number;
+  isrTramo3FixedMonthly?: number;
+  isrTramo4Rate?: number;
+  isrTramo4FixedMonthly?: number;
   aguinaldoWindowLabel: string;
   aguinaldoReferenceMonthDay: string;
   aguinaldoIsrExemptCap: number;
@@ -59,6 +67,14 @@ export const SV_2026_LEGAL_PARAMS: HrLegalParamsConfig = {
   incafEmployerRate: 0.01,
   incafMinEmployeesThreshold: 10,
   isrMonthlyExemptThreshold: 550.0,
+  isrTramo2MaxMonthly: 895.24,
+  isrTramo2Rate: 0.1,
+  isrTramo2FixedMonthly: 17.67,
+  isrTramo3MaxMonthly: 2038.1,
+  isrTramo3Rate: 0.2,
+  isrTramo3FixedMonthly: 60.0,
+  isrTramo4Rate: 0.3,
+  isrTramo4FixedMonthly: 288.57,
   aguinaldoWindowLabel: '1 de octubre al 20 de diciembre',
   aguinaldoReferenceMonthDay: '12-12',
   aguinaldoIsrExemptCap: 1500.0,

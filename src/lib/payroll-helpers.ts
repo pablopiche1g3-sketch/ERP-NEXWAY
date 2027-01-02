@@ -60,6 +60,10 @@ export interface PayrollRunRecord {
     otherDeductions: number;
     net: number;
     employeesCount: number;
+    employerIsss?: number;
+    employerAfp?: number;
+    employerIncaf?: number;
+    employerTotal?: number;
   };
   loanDeductionsApplied: Array<{ loanId: string; amount: number }>;
   bonusIdsPaid: string[];
@@ -200,28 +204,32 @@ export function calculateElSalvadorStatutory(grossTaxable: number, frequency: Pa
   const afp = roundMoney2(safeGross * Number(cfg.afpEmployeeRate || 0.0725));
   const taxableRenta = Math.max(0, roundMoney2(safeGross - isss - afp));
 
-  const exemptMonthly = Number(cfg.isrMonthlyExemptThreshold || 550);
-  const exemptBiweekly = roundMoney2(exemptMonthly / 2);
+  const exemptMonthly = Number(cfg.isrMonthlyExemptThreshold ?? 550);
+  const tramo2MaxMonthly = Number(cfg.isrTramo2MaxMonthly ?? 895.24);
+  const tramo2Rate = Number(cfg.isrTramo2Rate ?? 0.10);
+  const tramo2FixedMonthly = Number(cfg.isrTramo2FixedMonthly ?? 17.67);
+  const tramo3MaxMonthly = Number(cfg.isrTramo3MaxMonthly ?? 2038.1);
+  const tramo3Rate = Number(cfg.isrTramo3Rate ?? 0.20);
+  const tramo3FixedMonthly = Number(cfg.isrTramo3FixedMonthly ?? 60.0);
+  const tramo4Rate = Number(cfg.isrTramo4Rate ?? 0.30);
+  const tramo4FixedMonthly = Number(cfg.isrTramo4FixedMonthly ?? 288.57);
+
+  const div = frequency === 'QUINCENAL' ? 2 : 1;
+  const t1Max = roundMoney2(exemptMonthly / div);
+  const t2Max = roundMoney2(tramo2MaxMonthly / div);
+  const t3Max = roundMoney2(tramo3MaxMonthly / div);
+  const t2Fixed = roundMoney2(tramo2FixedMonthly / div);
+  const t3Fixed = roundMoney2(tramo3FixedMonthly / div);
+  const t4Fixed = roundMoney2(tramo4FixedMonthly / div);
 
   let renta = 0;
-  if (frequency === 'QUINCENAL') {
-    // Tabla Oficial MH El Salvador — Pago Quincenal
-    if (taxableRenta > 1019.05) {
-      renta = 144.28 + (taxableRenta - 1019.05) * 0.30;
-    } else if (taxableRenta > 447.62) {
-      renta = 30.0 + (taxableRenta - 447.62) * 0.20;
-    } else if (taxableRenta > exemptBiweekly) {
-      renta = 8.83 + (taxableRenta - exemptBiweekly) * 0.10;
-    }
-  } else {
-    // Tabla Oficial MH El Salvador — Pago Mensual
-    if (taxableRenta > 2038.1) {
-      renta = 288.57 + (taxableRenta - 2038.1) * 0.30;
-    } else if (taxableRenta > 895.24) {
-      renta = 60.0 + (taxableRenta - 895.24) * 0.20;
-    } else if (taxableRenta > exemptMonthly) {
-      renta = 17.67 + (taxableRenta - exemptMonthly) * 0.10;
-    }
+  // Tabla MH El Salvador (tramos editables en Parámetros de Ley; quincenal = mensual / 2)
+  if (taxableRenta > t3Max) {
+    renta = t4Fixed + (taxableRenta - t3Max) * tramo4Rate;
+  } else if (taxableRenta > t2Max) {
+    renta = t3Fixed + (taxableRenta - t2Max) * tramo3Rate;
+  } else if (taxableRenta > t1Max) {
+    renta = t2Fixed + (taxableRenta - t1Max) * tramo2Rate;
   }
 
   return {
@@ -275,9 +283,10 @@ export async function isAccountingPeriodClosedForDate(dateLike: Date = new Date(
 }
 
 /**
- * Asiento Contable en Partida Doble al procesar Planilla de Nómina.
- * Debe: 6103 (Sueldos y Prestaciones) = Bruto + Horas Extra + Comisiones/Bonos
- * Haber: 2105 (Retenciones Laborales e ISR) = ISSS + AFP + ISR
+ * Asiento Contable en Partida Doble al procesar Planilla de Nómina (incluyendo Aportes Patronales SV).
+ * Debe: 6103 (Sueldos y Salarios) = Bruto + Horas Extra + Comisiones/Bonos
+ * Debe: 6104 (Cuotas Patronales ISSS/AFP/INCAF) = Aportes patronales de ley (si > 0)
+ * Haber: 2105 (Retenciones y Aportes por Pagar) = (ISSS/AFP/ISR empleado) + (ISSS/AFP/INCAF patronal)
  * Haber: 1103 (Recuperación Préstamos a Empleados) = Cuotas descontadas
  * Haber: 4103 (Otros Descuentos / Recuperaciones) = Otros descuentos si existen
  * Haber: 1102/1101 (Bancos o Efectivo) = Neto Pagado
@@ -292,6 +301,9 @@ export async function postPayrollAccountingEntry(params: {
   loansTotal: number;
   otherDeductionsTotal: number;
   netPaidTotal: number;
+  employerIsssTotal?: number;
+  employerAfpTotal?: number;
+  employerIncafTotal?: number;
 }): Promise<string | null> {
   const gross = Number(params.grossTotal.toFixed(2));
   if (gross <= 0) return null;
@@ -299,17 +311,41 @@ export async function postPayrollAccountingEntry(params: {
   const retentions = Number(params.retentionsTotal.toFixed(2));
   const loans = Number(params.loansTotal.toFixed(2));
   const otherDed = Number(params.otherDeductionsTotal.toFixed(2));
-  // Asegurar cuadre exacto al centavo contra el total bruto
-  const computedNet = Number(Math.max(0, gross - retentions - loans - otherDed).toFixed(2));
+  const empIsss = Number(Math.max(0, Number(params.employerIsssTotal || 0)).toFixed(2));
+  const empAfp = Number(Math.max(0, Number(params.employerAfpTotal || 0)).toFixed(2));
+  const empIncaf = Number(Math.max(0, Number(params.employerIncafTotal || 0)).toFixed(2));
+  const employerTotal = Number((empIsss + empAfp + empIncaf).toFixed(2));
 
-  const description = `Planilla ${params.frequency} [${params.folio}] · Período ${params.period} (ISSS/AFP/ISR $${retentions.toFixed(2)}, Préstamos $${loans.toFixed(2)}, Neto $${computedNet.toFixed(2)})`;
+  // Asegurar cuadre exacto al centavo contra el total bruto + aportes patronales
+  const computedNet = Number(Math.max(0, gross - retentions - loans - otherDed).toFixed(2));
+  const totalPayableTaxes = Number((retentions + employerTotal).toFixed(2));
+  const totalEntryAmount = Number((gross + employerTotal).toFixed(2));
+
+  const employerNote =
+    employerTotal > 0
+      ? `, Patronal $${employerTotal.toFixed(2)} (ISSS $${empIsss.toFixed(2)} / AFP $${empAfp.toFixed(2)}${empIncaf > 0 ? ` / INCAF $${empIncaf.toFixed(2)}` : ''})`
+      : '';
+  const description = `Planilla ${params.frequency} [${params.folio}] · Período ${params.period} (Retenciones $${retentions.toFixed(2)}${employerNote}, Préstamos $${loans.toFixed(2)}, Neto $${computedNet.toFixed(2)})`;
 
   const lines: Array<{ account_code: string; account_name: string; debit: number; credit: number }> = [
     { account_code: '6103', account_name: 'Sueldos y Salarios', debit: gross, credit: 0 },
   ];
 
-  if (retentions > 0) {
-    lines.push({ account_code: '2105', account_name: 'Retenciones y Aportes por Pagar', debit: 0, credit: retentions });
+  if (employerTotal > 0) {
+    lines.push({
+      account_code: '6104',
+      account_name: 'Cuotas Patronales ISSS / AFP / INCAF',
+      debit: employerTotal,
+      credit: 0,
+    });
+  }
+  if (totalPayableTaxes > 0) {
+    lines.push({
+      account_code: '2105',
+      account_name: 'Retenciones y Aportes Patronales por Pagar',
+      debit: 0,
+      credit: totalPayableTaxes,
+    });
   }
   if (loans > 0) {
     lines.push({ account_code: '1103', account_name: 'Cuentas por Cobrar Empleados', debit: 0, credit: loans });
@@ -323,7 +359,7 @@ export async function postPayrollAccountingEntry(params: {
 
   const res = await postDoubleEntryJournal({
     description,
-    amount: gross,
+    amount: totalEntryAmount,
     type: 'Avanzado',
     lines,
   });
